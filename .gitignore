@@ -48,3 +48,15 @@ Thumbs.db
 
 # Local secrets reference — never commit
 KEYS.txt
+
+# Markdown docs — kept locally, not shipped to the repo
+*.md
+
+# local DB dumps / stream recordings — not part of the build
+db/
+recordings/
+files_list_src_clean.txt
+
+# archives / agent dirs
+*.zip
+.claude/
