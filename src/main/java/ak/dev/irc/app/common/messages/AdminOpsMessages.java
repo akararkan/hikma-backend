@@ -53,7 +53,6 @@ public final class AdminOpsMessages {
     public static final String STRIKE_NOT_ACTIVE       = "STRIKE_NOT_ACTIVE";
     public static final String STRIKE_TARGET_AMBIGUOUS = "STRIKE_TARGET_AMBIGUOUS";
     public static final String DM_BROWSE_FORBIDDEN     = "DM_BROWSE_FORBIDDEN";
-    public static final String STREAM_NOT_LIVE         = "STREAM_NOT_LIVE";
     public static final String LEGAL_HOLD_WRONG_STATE  = "LEGAL_HOLD_WRONG_STATE";
     public static final String IMPERSONATION_REASON_REQUIRED = "IMPERSONATION_REASON_REQUIRED";
     public static final String SELF_ACTION_FORBIDDEN   = "SELF_ACTION_FORBIDDEN";
@@ -77,12 +76,6 @@ public final class AdminOpsMessages {
     /** {@code INVALID_STATUS} on the admin media browse filter. */
     public static final String INVALID_STATUS_MSG =
             "Unknown status. Allowed: %s";
-    /** {@code INVALID_STATUS} on the call browse filter. */
-    public static final String INVALID_STATUS_CALL_MSG =
-            "Unknown call status. Allowed: %s";
-    /** {@code INVALID_STATUS} on the stream browse filter. */
-    public static final String INVALID_STATUS_STREAM_MSG =
-            "Unknown status. Allowed: LIVE, ENDED.";
     /** {@code INVALID_STATUS} on the legal-hold browse filter. */
     public static final String INVALID_STATUS_HOLD_MSG =
             "Unknown status. Allowed: OPEN, APPROVED, EXECUTED, REJECTED.";
@@ -132,9 +125,6 @@ public final class AdminOpsMessages {
     /** {@code INVALID_TYPE} on the conversation browse filter. */
     public static final String INVALID_TYPE_CONVERSATION_MSG =
             "Unknown type. Allowed: GROUP, CHANNEL.";
-    /** {@code INVALID_TYPE} on the call browse filter. */
-    public static final String INVALID_TYPE_CALL_MSG =
-            "Unknown call type. Allowed: VOICE, VIDEO.";
     public static final String MISSING_USER_MSG =
             "userId is required.";
     public static final String INVALID_ROLLOUT_MSG =
@@ -183,8 +173,6 @@ public final class AdminOpsMessages {
                     + "use POST /api/v1/admin/safety/users/{userId}/strikes for content authors.";
     public static final String DM_BROWSE_FORBIDDEN_MSG =
             "DM conversations are not browsable — aggregate stats only.";
-    public static final String STREAM_NOT_LIVE_MSG =
-            "Stream is not live.";
     public static final String LEGAL_HOLD_WRONG_STATE_MSG =
             "Cannot %s a %s hold — only %s holds can be %sd.";
     /** 409 with the default {@code ConflictException} code — no custom code at the throw site. */
@@ -260,8 +248,6 @@ public final class AdminOpsMessages {
                     + "collector is the planned successor source.";
     public static final String NOTE_NO_NOTIFICATION_KIND =
             "no NotificationKind — legacy/relational-only type";
-    public static final String NOTE_RECORDINGS_DETAIL_CAPPED =
-            "Detailed rows capped at %s of %s recordings; fleetBytes still covers everything.";
     public static final String WARN_LEGAL_HOLD_EXPORT =
             "This export contains private message content released under "
                     + "legal hold %s. Handle per your evidence-retention "
@@ -295,11 +281,6 @@ public final class AdminOpsMessages {
     public static final String NOTIF_CHANNEL_RESTORED_TITLE = "Your channel was restored";
     public static final String NOTIF_CHANNEL_RESTORED_BODY =
             "Your channel \"%s\" has been restored.";
-    public static final String NOTIF_STREAM_FORCE_STOP_TITLE =
-            "Your live stream was ended by moderation";
-    public static final String NOTIF_STREAM_KEY_ROTATED_TITLE = "Your stream key was rotated";
-    public static final String NOTIF_STREAM_KEY_ROTATED_BODY =
-            "For security, the stream key of \"%s\" was rotated. Your new key: %s";
     /** Email subject of the admin self-test email. */
     public static final String NOTIF_TEST_EMAIL_SUBJECT = "[TEST] %s";
 }

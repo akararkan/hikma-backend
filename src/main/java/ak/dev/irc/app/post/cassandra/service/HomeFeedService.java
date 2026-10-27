@@ -1,9 +1,7 @@
 package ak.dev.irc.app.post.cassandra.service;
 
-import ak.dev.irc.app.chat.dto.response.LiveStreamResponse;
 import ak.dev.irc.app.chat.service.ChannelFeedCandidateService;
 import ak.dev.irc.app.chat.service.ChannelFeedCandidateService.ChannelPostCandidate;
-import ak.dev.irc.app.chat.service.LiveStreamService;
 import ak.dev.irc.app.common.service.FollowingIdsCache;
 import ak.dev.irc.app.post.cassandra.entity.FeedByUserEntity;
 import ak.dev.irc.app.post.cassandra.entity.ReelsByDayEntity;
@@ -48,9 +46,6 @@ import java.util.concurrent.CompletableFuture;
  *       page; tops the page up whenever the social graph can't fill it, and
  *       expands to the whole page for cold-start users — a new account sees
  *       a real feed before following anyone, like any social network.</li>
- *   <li><b>Live rail</b> (first page only): streams from followed hosts,
- *       topped up with the most-watched public streams — returned beside
- *       the items, Instagram-stories-style, not competing for item slots.</li>
  * </ul>
  *
  * <h3>Stage 2 — safety filtering</h3>
@@ -75,7 +70,6 @@ import java.util.concurrent.CompletableFuture;
 @RequiredArgsConstructor
 public class HomeFeedService {
 
-    private static final int LIVE_RAIL_MAX      = 10;
     private static final int CHANNEL_ITEMS_MAX  = 8;
     private static final int EXPLORE_MIN        = 1;
     /** Normal ceiling ~a quarter of a 20-item page — visible discovery without
@@ -90,7 +84,6 @@ public class HomeFeedService {
     private final FeedRankingService          ranking;
     private final AuthorAffinityService       affinityService;
     private final ChannelFeedCandidateService channelCandidateService;
-    private final LiveStreamService           liveStreamService;
     private final FollowingIdsCache           followingIdsCache;
     private final UserBlockRepository         blockRepo;
     private final UserFollowRepository        followRepo;
@@ -98,9 +91,8 @@ public class HomeFeedService {
     private final ak.dev.irc.app.admin.feed.FeedTuningService feedTuning;
     private final ak.dev.irc.app.post.search.service.PostDiscoveryService discoveryService;
 
-    /** Ranked page + live rail + the stateless continuation cursor. */
+    /** Ranked page + the stateless continuation cursor. */
     public record RankedFeed(List<FeedItemResponse> items,
-                             List<LiveStreamResponse> liveNow,
                              Instant nextCursor) {}
 
     public RankedFeed rankedHomeFeed(UUID viewer, int pageSize, Instant cursor) {
@@ -125,13 +117,8 @@ public class HomeFeedService {
         CompletableFuture<List<ChannelPostCandidate>> channelF = firstPage
                 ? CompletableFuture.supplyAsync(() -> channelCandidateService.recentChannelPosts(viewer), taskExecutor)
                 : CompletableFuture.completedFuture(List.of());
-        CompletableFuture<List<LiveStreamResponse>> liveF = firstPage
-                ? CompletableFuture.supplyAsync(() -> liveRail(viewer), taskExecutor)
-                : CompletableFuture.completedFuture(List.of());
-
         List<FeedByUserEntity> timelineRows = joinOrEmpty(timelineF, "timeline");
         List<ChannelPostCandidate> channelCandidates = joinOrEmpty(channelF, "channels");
-        List<LiveStreamResponse> liveNow = joinOrEmpty(liveF, "live-rail");
 
         // Continuation cursor from the RAW window — rank order never leaks
         // into pagination (rows are createdAt DESC; last = oldest).
@@ -192,7 +179,7 @@ public class HomeFeedService {
                 .map(s -> s.item().withRanking(s.source(), s.score()))
                 .toList();
 
-        return new RankedFeed(items, liveNow, nextCursor);
+        return new RankedFeed(items, nextCursor);
     }
 
     /**
@@ -250,41 +237,7 @@ public class HomeFeedService {
 
         Instant next = null;
         for (FeedItemResponse i : merged) { if (i.createdAt() != null) next = i.createdAt(); }
-        return new RankedFeed(merged, firstPage ? liveRail(viewer) : List.of(), next);
-    }
-
-    // ── Live rail ────────────────────────────────────────────────────────────
-
-    /**
-     * "Live now" rail: followed hosts first (most recently started), filled
-     * up to {@value #LIVE_RAIL_MAX} with the most-watched public streams —
-     * discovery without drowning the social signal. Blocked hosts dropped.
-     */
-    public List<LiveStreamResponse> liveRail(UUID viewer) {
-        List<LiveStreamResponse> rail = new ArrayList<>(LIVE_RAIL_MAX);
-        Set<UUID> seen = new HashSet<>();
-        try {
-            for (LiveStreamResponse s : liveStreamService.listFollowingLive(viewer)) {
-                if (rail.size() >= LIVE_RAIL_MAX) break;
-                if (seen.add(s.id())) rail.add(s);
-            }
-            if (rail.size() < LIVE_RAIL_MAX) {
-                for (LiveStreamResponse s : liveStreamService.listLive()) {
-                    if (rail.size() >= LIVE_RAIL_MAX) break;
-                    if (seen.add(s.id())) rail.add(s);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("[HOME-FEED] live rail unavailable: {}", e.getMessage());
-            return rail;
-        }
-        if (rail.isEmpty()) return rail;
-
-        Set<UUID> hostIds = new HashSet<>();
-        rail.forEach(s -> { if (s.hostId() != null) hostIds.add(s.hostId()); });
-        Set<UUID> blockedHosts = blockedAmong(viewer, hostIds);
-        if (blockedHosts.isEmpty()) return rail;
-        return rail.stream().filter(s -> !blockedHosts.contains(s.hostId())).toList();
+        return new RankedFeed(merged, next);
     }
 
     // ── Legacy array-shape compatibility ─────────────────────────────────────

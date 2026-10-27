@@ -352,8 +352,8 @@ public class AdminAutoModerationController {
     }
 
     /**
-     * Private correspondence is never rendered to staff — chat and DM bodies,
-     * live-stream chat lines. That is an absolute boundary in this codebase
+     * Private correspondence is never rendered to staff — chat and DM bodies.
+     * That is an absolute boundary in this codebase
      * (docs/admin/architecture.md), and a moderation queue is not an exception
      * to it: the whole point of scoring these automatically is that nobody has
      * to read them.
@@ -364,7 +364,7 @@ public class AdminAutoModerationController {
      * a human when the model was unsure or unavailable.</p>
      */
     private static final java.util.Set<ModeratedEntityType> PRIVATE_TEXT =
-            java.util.EnumSet.of(ModeratedEntityType.CHAT_MESSAGE, ModeratedEntityType.LIVE_CHAT);
+            java.util.EnumSet.of(ModeratedEntityType.CHAT_MESSAGE);
 
     private static final String REDACTED =
             "[private message — body withheld from staff by policy]";

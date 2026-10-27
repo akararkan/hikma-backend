@@ -30,8 +30,8 @@ import java.util.Map;
  * its rows.
  *
  * <p>Built on the JDK's {@code java.net.http.HttpClient}, matching
- * {@code ModerationInferenceClient} / {@code MediaControlClient} — the
- * project's only other outbound HTTP clients.</p>
+ * {@code ModerationInferenceClient} — the project's only other outbound
+ * HTTP client.</p>
  *
  * <p>Failure semantics (the part that matters): only a provider ticket that
  * says {@code DeviceNotRegistered} marks a token dead — that is the caller's

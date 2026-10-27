@@ -7,7 +7,7 @@ import java.util.UUID;
 
 /**
  * Reads and writes the {@code moderation_status} marker the chat surfaces share
- * (messages in Cassandra, conversations and live streams in Postgres).
+ * (messages in Cassandra, conversations in Postgres).
  *
  * <p>The vocabulary is {@link ModerationStatus}, stored as its name. {@code null}
  * is the important value: it means either "written before automated moderation

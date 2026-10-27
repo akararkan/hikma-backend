@@ -579,7 +579,6 @@ public class ChannelService {
         if (req.getCanApproveJoinRequests() != null) r.setCanApproveJoinRequests(req.getCanApproveJoinRequests());
         if (req.getCanChangeInfo() != null) r.setCanChangeInfo(req.getCanChangeInfo());
         if (req.getCanAddAdmins() != null) r.setCanAddAdmins(req.getCanAddAdmins());
-        if (req.getCanManageLive() != null) r.setCanManageLive(req.getCanManageLive());
         if (StringUtils.hasText(req.getCustomTitle())) r.setCustomTitle(req.getCustomTitle().trim());
         return r;
     }

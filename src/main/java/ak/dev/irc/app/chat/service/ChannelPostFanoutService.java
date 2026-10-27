@@ -18,8 +18,7 @@ import java.util.UUID;
  * SSE event is already broadcast by {@code MessageService.dispatch} — this
  * service only owns the bell).
  *
- * <p>Design notes, mirroring {@link LiveStreamFanoutService} (the
- * {@code STREAM_STARTED} fan-out):</p>
+ * <p>Design notes for the fan-out:</p>
  * <ul>
  *   <li><b>Keyset scan</b> over subscriber ids in {@value #FANOUT_BATCH}-row
  *       pages ({@code findNotifiableMemberIdsAfter}), capped at

@@ -392,8 +392,8 @@ public class CassandraFeedController {
      * keep the bare-array response shape. Ranked pages are tail-pinned
      * (oldest timeline item last) so legacy clients that derive
      * {@code ?cursor=} from the last element keep paginating correctly.
-     * New clients should prefer {@code GET /feed/home}, which adds the
-     * live rail and an explicit {@code nextCursor}.</p>
+     * New clients should prefer {@code GET /feed/home}, which adds an
+     * explicit {@code nextCursor}.</p>
      */
     @GetMapping({"/feed", "/feed/cursor"})
     public List<FeedItemResponse> homeFeed(@RequestParam(required = false) UUID userId,
@@ -417,9 +417,9 @@ public class CassandraFeedController {
 
     /**
      * Composite home feed (v2, canonical for new clients): ranked items +
-     * the "live now" rail + an explicit {@code nextCursor} — one request
-     * renders the whole home screen. Auth required (a home feed is
-     * inherently personal); anonymous callers get an empty page.
+     * an explicit {@code nextCursor} — one request renders the whole home
+     * screen. Auth required (a home feed is inherently personal);
+     * anonymous callers get an empty page.
      */
     @GetMapping("/feed/home")
     public ak.dev.irc.app.post.dto.HomeFeedResponse homeFeedComposite(
@@ -428,7 +428,7 @@ public class CassandraFeedController {
             @RequestParam(defaultValue = "true") boolean ranked,
             @AuthenticationPrincipal User user) {
         if (user == null) {
-            return new ak.dev.irc.app.post.dto.HomeFeedResponse(List.of(), List.of(), null, ranked);
+            return new ak.dev.irc.app.post.dto.HomeFeedResponse(List.of(), null, ranked);
         }
         int size = Pages.clamp(pageSize);
         if (!ranked) {
@@ -436,23 +436,11 @@ public class CassandraFeedController {
             // public-content discovery pool — see HomeFeedService.latestFeed.
             HomeFeedService.RankedFeed latest = homeFeedService.latestFeed(user.getId(), size, cursor);
             return new ak.dev.irc.app.post.dto.HomeFeedResponse(
-                    latest.items(), latest.liveNow(), latest.nextCursor(), false);
+                    latest.items(), latest.nextCursor(), false);
         }
         HomeFeedService.RankedFeed feed = homeFeedService.rankedHomeFeed(user.getId(), size, cursor);
         return new ak.dev.irc.app.post.dto.HomeFeedResponse(
-                feed.items(), feed.liveNow(), feed.nextCursor(), true);
-    }
-
-    /**
-     * The "live now" rail alone — followed hosts first, filled with the
-     * most-watched public streams, blocked hosts removed. For clients that
-     * refresh the rail more often than the feed body.
-     */
-    @GetMapping("/feed/live-now")
-    public List<ak.dev.irc.app.chat.dto.response.LiveStreamResponse> liveNow(
-            @AuthenticationPrincipal User user) {
-        if (user == null) return List.of();
-        return homeFeedService.liveRail(user.getId());
+                feed.items(), feed.nextCursor(), true);
     }
 
     /**

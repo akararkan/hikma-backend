@@ -26,8 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * The Java side of the {@code /v1/score} contract (MODERATION_ROADMAP.md §7.4).
  *
  * <p>Built on the JDK's {@code java.net.http.HttpClient} rather than WebClient or
- * Feign, matching {@code MediaControlClient} — the project's only other outbound
- * HTTP client — because neither spring-webflux nor Resilience4j is a dependency
+ * Feign, because neither spring-webflux nor Resilience4j is a dependency
  * here and the build runs offline. Timeout, bounded retry and the circuit
  * breaker the roadmap asks for are therefore hand-rolled in
  * {@link ModerationCircuitBreaker} and in {@link #post}.</p>

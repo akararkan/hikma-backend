@@ -70,7 +70,6 @@ public class AdminFeedController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("userId", userId);
         body.put("items", items);
-        body.put("liveRailSize", ranked.liveNow() == null ? 0 : ranked.liveNow().size());
         body.put("nextCursor", ranked.nextCursor());
         return ResponseEntity.ok(body);
     }

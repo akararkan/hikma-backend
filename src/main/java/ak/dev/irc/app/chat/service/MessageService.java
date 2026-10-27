@@ -1088,7 +1088,7 @@ public class MessageService {
             }
         } else if (decision == SendDecision.ALLOW && convo.isChannel()) {
             // Channel posts bell EVERY active, non-muted subscriber at any channel
-            // size (aggregated per channel) — like POST_NEW / STREAM_STARTED, a
+            // size (aggregated per channel) — like POST_NEW, a
             // channel post is content, not a conversation turn, so it is not
             // gated on presence or the small-conversation cutoff. The fan-out
             // service pages by keyset and honors mute in the query itself.

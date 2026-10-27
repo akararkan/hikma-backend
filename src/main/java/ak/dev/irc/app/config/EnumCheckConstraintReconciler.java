@@ -44,10 +44,8 @@ public class EnumCheckConstraintReconciler {
     private final JdbcTemplate jdbc;
 
     /** Enum {@code CHECK} constraints that have been widened since a table was first
-     *  created. {@code recording_status} gained {@code PAUSED} + {@code PROCESSING}
-     *  when live-stream recording learned to record in takes. */
+     *  created. */
     private static final List<String[]> STALE_ENUM_CHECKS = List.<String[]>of(
-            new String[]{"live_streams", "live_streams_recording_status_check"},
             // media_assets.type gained DOCUMENT when the ingest facade learned
             // to account for research/QnA attachments and sources.
             new String[]{"media_assets", "media_assets_type_check"},

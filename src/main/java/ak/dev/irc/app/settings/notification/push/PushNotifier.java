@@ -35,8 +35,7 @@ import java.util.UUID;
  *
  * <p>Android channel ids are a contract with the mobile client, which creates
  * the channels (and picks per-channel sounds) on its side: {@code default_v2}
- * for general notifications, {@code messages_v2} for chat, {@code calls_v1}
- * for incoming calls.</p>
+ * for general notifications, {@code messages_v2} for chat.</p>
  */
 @Slf4j
 @Service
@@ -45,7 +44,6 @@ public class PushNotifier {
 
     public static final String CHANNEL_DEFAULT  = "default_v2";
     public static final String CHANNEL_MESSAGES = "messages_v2";
-    public static final String CHANNEL_CALLS    = "calls_v1";
 
     private final PushSender               pushSender;
     private final PushTokenRepository      tokenRepo;
@@ -91,32 +89,6 @@ public class PushNotifier {
         }
     }
 
-    /**
-     * Direct push that skips the matrix and DND — used for incoming-call
-     * rings, which have no {@link NotificationKind} row and are ephemeral: a
-     * ring the callee sleeps through simply times out to MISSED (and the
-     * missed-call bell honours DND like everything else). The spec gates only
-     * pipeline notifications, so this is a deliberate carve-out.
-     *
-     * @param dataOnly see {@link PushSender#send} — the call-ring push passes
-     *                 {@code true} so a killed Android app's background task
-     *                 gets a chance to build the full-screen ringing UI
-     *                 instead of the OS auto-rendering a plain heads-up
-     *                 notification. {@code title}/{@code body} must already be
-     *                 present in {@code data} when {@code dataOnly} is
-     *                 {@code true} — the client has nothing else to read them
-     *                 from.
-     */
-    @Async
-    public void deliverDirectAsync(UUID userId, String title, String body,
-                                   Map<String, String> data, String channelId, boolean dataOnly) {
-        try {
-            dispatch(userId, title, body, data, channelId, null, dataOnly);
-        } catch (Exception e) {
-            log.debug("[PUSH] direct deliver → user {} skipped: {}", userId, e.getMessage());
-        }
-    }
-
     // ── internals ──────────────────────────────────────────────────────────
 
     private void dispatch(UUID userId, String title, String body,
@@ -136,11 +108,10 @@ public class PushNotifier {
     }
 
     /** Kind → Android channel: chat/message kinds ring the messages channel,
-     *  the missed-call bell the calls channel, everything else default. */
+     *  everything else default. */
     private static String channelFor(NotificationKind kind) {
         return switch (kind) {
             case NEW_MESSAGE, MESSAGE_REQUEST, MESSAGE_MENTION, CHANNEL_NEW_POST -> CHANNEL_MESSAGES;
-            case CALL_MISSED -> CHANNEL_CALLS;
             default -> CHANNEL_DEFAULT;
         };
     }

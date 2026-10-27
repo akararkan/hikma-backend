@@ -1,6 +1,5 @@
 package ak.dev.irc.app.admin.ops;
 
-import ak.dev.irc.app.chat.service.MediaControlClient;
 import ak.dev.irc.app.common.messages.AdminOpsMessages;
 import ak.dev.irc.app.email.EmailService;
 import ak.dev.irc.app.rabbitmq.constants.RabbitMQConstants;
@@ -38,7 +37,6 @@ public class OpsHealthService {
     private final ObjectProvider<RabbitAdmin> rabbitAdmin;
     private final ElasticsearchOperations esOps;
     private final ObjectProvider<S3Client> s3Client;
-    private final MediaControlClient mediaControlClient;
     private final EmailService emailService;
 
     @Value("${app.storage.bucket-name:}")
@@ -61,9 +59,6 @@ public class OpsHealthService {
         out.put("elasticsearch", probe(() -> esOps.indexOps(
                 ak.dev.irc.app.user.search.document.UserSearchDocument.class).exists()));
         out.put("r2", probeR2());
-        out.put("mediamtx", probe(() -> {
-            if (!mediaControlClient.ping()) throw new IllegalStateException("control API unreachable");
-        }));
         out.put("mail", Map.of("status", emailService.isEnabled() ? "UP" : "DISABLED"));
         return out;
     }

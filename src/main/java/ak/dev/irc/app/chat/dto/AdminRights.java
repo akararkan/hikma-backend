@@ -50,9 +50,6 @@ public class AdminRights {
     /** Promote members to admin / edit other admins' rights. */
     @Builder.Default private boolean canAddAdmins = true;
 
-    /** Start / manage live streams and video chats. */
-    @Builder.Default private boolean canManageLive = true;
-
     /** Custom rank label shown next to the admin's name (e.g. "Editor"). */
     private String customTitle;
 

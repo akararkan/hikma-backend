@@ -13,8 +13,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * Central ffmpeg/ffprobe process helper for the media pipeline. Owns the
  * cached availability probes (so uploads never spawn {@code ffmpeg -version}
- * per request) and the run-with-hard-timeout pattern proven in
- * {@code RecordingStorageService}: output is drained on a separate thread so a
+ * per request) and the run-with-hard-timeout pattern: output is drained on a
+ * separate thread so a
  * chatty transcode can never deadlock on a full pipe buffer, and a timeout
  * {@code destroyForcibly()}s the process.
  */

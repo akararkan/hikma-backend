@@ -52,9 +52,8 @@ KEYS.txt
 # Markdown docs — kept locally, not shipped to the repo
 *.md
 
-# local DB dumps / stream recordings — not part of the build
+# local DB dumps — not part of the build
 db/
-recordings/
 files_list_src_clean.txt
 
 # archives / agent dirs

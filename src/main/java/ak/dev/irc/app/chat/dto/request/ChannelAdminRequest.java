@@ -18,7 +18,6 @@ public class ChannelAdminRequest {
     private Boolean canApproveJoinRequests;
     private Boolean canChangeInfo;
     private Boolean canAddAdmins;
-    private Boolean canManageLive;
 
     /** Custom rank label (e.g. "Editor"). */
     @Size(max = 32)

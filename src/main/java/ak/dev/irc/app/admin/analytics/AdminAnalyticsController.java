@@ -3,10 +3,7 @@ package ak.dev.irc.app.admin.analytics;
 import ak.dev.irc.app.admin.support.AdminAuditor;
 import ak.dev.irc.app.audit.enums.AuditOperation;
 import ak.dev.irc.app.chat.enums.ConversationType;
-import ak.dev.irc.app.chat.enums.LiveStreamStatus;
 import ak.dev.irc.app.chat.repository.ConversationRepository;
-import ak.dev.irc.app.chat.repository.LiveStreamRepository;
-import ak.dev.irc.app.chat.repository.StreamGiftTallyRepository;
 import ak.dev.irc.app.common.exception.BadRequestException;
 import ak.dev.irc.app.common.messages.AdminOpsMessages;
 import ak.dev.irc.app.common.tag.repository.TrendingTagRepository;
@@ -52,8 +49,6 @@ public class AdminAnalyticsController {
     private final ResearchRepository researchRepository;
     private final QuestionRepository questionRepository;
     private final ConversationRepository conversationRepository;
-    private final LiveStreamRepository liveStreamRepository;
-    private final StreamGiftTallyRepository giftTallyRepository;
     private final MediaAssetRepository mediaAssetRepository;
     private final ReportRepository reportRepository;
     private final ReelsByDayRepository reelsByDayRepository;
@@ -86,9 +81,7 @@ public class AdminAnalyticsController {
             conversations.put(String.valueOf(row[0]), ((Number) row[1]).longValue());
         }
         tiles.put("conversationsByType", conversations);
-        tiles.put("liveNow", liveStreamRepository.countByStatus(LiveStreamStatus.LIVE));
         tiles.put("storageBytes", mediaAssetRepository.sumStoredBytesPlatform());
-        tiles.put("giftCoinsAllTime", giftTallyRepository.totalCoins());
         tiles.put("openReports", reportRepository.countByStateIn(
                 EnumSet.of(ReportState.SUBMITTED, ReportState.TRIAGED)));
         tiles.put("appealBacklog", reportRepository.countByState(ReportState.APPEALED));

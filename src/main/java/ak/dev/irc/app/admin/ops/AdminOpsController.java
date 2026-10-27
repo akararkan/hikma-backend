@@ -3,10 +3,6 @@ package ak.dev.irc.app.admin.ops;
 import ak.dev.irc.app.admin.support.AdminAuditor;
 import ak.dev.irc.app.admin.support.RequiresStepUp;
 import ak.dev.irc.app.audit.enums.AuditOperation;
-import ak.dev.irc.app.chat.enums.LiveStreamStatus;
-import ak.dev.irc.app.chat.repository.LiveStreamRepository;
-import ak.dev.irc.app.chat.service.LiveStreamService;
-import ak.dev.irc.app.chat.service.MediaControlClient;
 import ak.dev.irc.app.common.exception.BadRequestException;
 import ak.dev.irc.app.common.messages.AdminOpsMessages;
 import ak.dev.irc.app.common.util.Pages;
@@ -26,7 +22,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,9 +32,8 @@ import java.util.UUID;
  * Operations console (blueprint §3.12, operations.md): composite dependency
  * health, the scheduled-jobs inventory backed by the new {@code job_runs}
  * ledger, whitelisted manual job triggers (Redis-locked so a manual run can't
- * overlap the scheduled one), queue depths, the SSE fleet summary, the
- * sanitized config registry, the MediaMTX view, and the orphaned-LIVE-stream
- * sweep that never existed (a crash used to leave LIVE rows forever).
+ * overlap the scheduled one), queue depths, the SSE fleet summary, and the
+ * sanitized config registry.
  */
 @Slf4j
 @RestController
@@ -59,9 +53,6 @@ public class AdminOpsController {
     private final ak.dev.irc.app.chat.cassandra.ChatMessageByIdBackfill chatMessageByIdBackfill;
     private final ak.dev.irc.app.config.EnumCheckConstraintReconciler enumCheckConstraintReconciler;
     private final org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor taskExecutor;
-    private final MediaControlClient mediaControlClient;
-    private final LiveStreamRepository liveStreamRepository;
-    private final LiveStreamService liveStreamService;
     private final AdminAuditor adminAuditor;
 
     // manual-trigger targets
@@ -70,7 +61,6 @@ public class AdminOpsController {
     private final ak.dev.irc.app.settings.data.service.AccountLifecycleService accountLifecycleService;
     private final ak.dev.irc.app.user.service.NotificationCleanupJob notificationCleanupJob;
     private final ak.dev.irc.app.research.job.ScheduledPublishJob scheduledPublishJob;
-    private final ak.dev.irc.app.chat.service.CallService callService;
     private final ak.dev.irc.app.chat.service.ScheduledMessageService scheduledMessageService;
 
     // SSE fleet
@@ -88,11 +78,6 @@ public class AdminOpsController {
     @Value("${app.security.permit-all:false}") private boolean permitAll;
     @Value("${app.security.step-up.ttl-seconds:300}") private long stepUpTtlSeconds;
     @Value("${media.processing.enabled:false}") private boolean transcodeEnabled;
-    @Value("${app.streaming.control-api-base:http://localhost:9997}") private String streamControlBase;
-    @Value("${app.streaming.webrtc-base:http://localhost:8889}") private String streamWebrtcBase;
-    @Value("${app.streaming.playback-base:http://localhost:8888}") private String streamPlaybackBase;
-    @Value("${app.streaming.ingest-base:rtmp://localhost:1935}") private String streamIngestBase;
-    @Value("${app.streaming.recordings-dir:./recordings}") private String recordingsDir;
     @Value("${irc.email.provider:smtp}") private String emailProvider;
     @Value("${irc.email.enabled:true}") private boolean emailEnabled;
     @Value("${spring.cassandra.keyspace-name:irc_keyspace}") private String cassandraKeyspace;
@@ -106,7 +91,7 @@ public class AdminOpsController {
     /** jobKey → runnable, for the whitelisted manual triggers. */
     private static final List<String> TRIGGERABLE = List.of(
             "trending-rebuild", "trending-digest", "account-purge", "notification-cleanup",
-            "research-scheduled-publish", "calls-sweep-missed", "chat-scheduled-messages");
+            "research-scheduled-publish", "chat-scheduled-messages");
 
     static {
         JOB_REGISTRY.put("research-scheduled-publish", new String[]{
@@ -126,8 +111,6 @@ public class AdminOpsController {
                 "Rebuild trending_tags top-100 per scope (honors PIN/BAN overrides)"});
         JOB_REGISTRY.put("chat-scheduled-messages", new String[]{
                 "fixedDelay 15s", "Send due scheduled chat messages"});
-        JOB_REGISTRY.put("calls-sweep-missed", new String[]{
-                "fixedDelay 20s", "Flip RINGING calls past ring timeout to MISSED"});
         JOB_REGISTRY.put("search-reindex-all", new String[]{
                 "manual only", "Sequential reindex of the 7 hook-equipped ES indices"});
         JOB_REGISTRY.put("sse-heartbeats", new String[]{
@@ -213,10 +196,6 @@ public class AdminOpsController {
                             scheduledPublishJob.publishDueResearch();
                             return JobRunRecorder.JobStats.NONE;
                         });
-                case "calls-sweep-missed" -> jobRunRecorder.record("calls-sweep-missed", adminId, () -> {
-                    callService.sweepMissed();
-                    return JobRunRecorder.JobStats.NONE;
-                });
                 case "chat-scheduled-messages" ->
                         jobRunRecorder.record("chat-scheduled-messages", adminId, () -> {
                             scheduledMessageService.fireDue();
@@ -536,11 +515,6 @@ public class AdminOpsController {
                 : null);
         out.put("app.security.step-up.ttl-seconds", stepUpTtlSeconds);
         out.put("media.processing.enabled (MEDIA_TRANSCODE_ENABLED)", transcodeEnabled);
-        out.put("app.streaming.control-api-base", streamControlBase);
-        out.put("app.streaming.webrtc-base", streamWebrtcBase);
-        out.put("app.streaming.playback-base", streamPlaybackBase);
-        out.put("app.streaming.ingest-base", streamIngestBase);
-        out.put("app.streaming.recordings-dir", recordingsDir);
         out.put("irc.email.provider", emailProvider);
         out.put("irc.email.enabled", emailEnabled);
         out.put("spring.cassandra.keyspace-name", cassandraKeyspace);
@@ -548,75 +522,5 @@ public class AdminOpsController {
         out.put("app.tags.trending-refresh-ms", trendingRefreshMs);
         out.put("irc.base-url", frontendBaseUrl);
         return ResponseEntity.ok(out);
-    }
-
-    @GetMapping("/media-plane")
-    public ResponseEntity<Map<String, Object>> mediaPlane() {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("controlApi", streamControlBase);
-        out.put("reachable", mediaControlClient.ping());
-        out.put("paths", raw(mediaControlClient.listPaths()));
-        out.put("webrtcSessions", raw(mediaControlClient.listWebrtcSessions()));
-        out.put("rtmpConns", raw(mediaControlClient.listRtmpConns()));
-        return ResponseEntity.ok(out);
-    }
-
-    /**
-     * Ends LIVE rows orphaned by a crash: no MediaMTX publisher session and
-     * past the grace window, or LIVE beyond the hard age cap.
-     */
-    @PostMapping("/streams/sweep-orphans")
-    @RequiresStepUp
-    public ResponseEntity<Map<String, Object>> sweepOrphans(
-            @RequestParam(defaultValue = "30") int graceMinutes,
-            @RequestParam(defaultValue = "12") int maxAgeHours,
-            @RequestParam(defaultValue = "false") boolean dryRun) {
-        String sessions = mediaControlClient.listWebrtcSessions();
-        String rtmp = mediaControlClient.listRtmpConns();
-        Instant graceCutoff = Instant.now().minus(Duration.ofMinutes(Math.max(1, graceMinutes)));
-        Instant hardCutoff = Instant.now().minus(Duration.ofHours(Math.max(1, maxAgeHours)));
-
-        List<Map<String, Object>> swept = new ArrayList<>();
-        for (var stream : liveStreamRepository.findByStatusAndStartedAtBefore(
-                LiveStreamStatus.LIVE, graceCutoff)) {
-            boolean hasPublisher = containsPath(sessions, stream.getId())
-                    || containsPath(rtmp, stream.getId());
-            boolean tooOld = stream.getStartedAt() != null
-                    && stream.getStartedAt().isBefore(hardCutoff);
-            if (hasPublisher && !tooOld) continue;
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("streamId", stream.getId());
-            row.put("hostId", stream.getHostId());
-            row.put("startedAt", stream.getStartedAt());
-            row.put("reason", tooOld ? "LIVE beyond " + maxAgeHours + "h"
-                    : "no publisher session past grace");
-            if (!dryRun) {
-                try {
-                    liveStreamService.end(stream.getId(), stream.getHostId());
-                    row.put("ended", true);
-                } catch (Exception e) {
-                    row.put("ended", false);
-                    row.put("error", e.getMessage());
-                }
-            }
-            swept.add(row);
-        }
-        if (!dryRun && !swept.isEmpty()) {
-            adminAuditor.record(AuditOperation.UPDATE, "LiveStream", null,
-                    "ADMIN_STREAM_SWEEP", "ended=" + swept.size());
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("dryRun", dryRun);
-        body.put("mediamtxReachable", sessions != null || rtmp != null);
-        body.put("swept", swept);
-        return ResponseEntity.ok(body);
-    }
-
-    private static boolean containsPath(String json, UUID streamId) {
-        return json != null && json.contains(streamId.toString());
-    }
-
-    private static Object raw(String json) {
-        return json == null ? "unreachable" : json;
     }
 }

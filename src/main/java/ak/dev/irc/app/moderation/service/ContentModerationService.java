@@ -164,18 +164,8 @@ public class ContentModerationService {
             persistFields(moderationCase, submission, blocklist);
             caseRepository.save(moderationCase);
 
-            if (type.ephemeral()) {
-                // Live chat has no queue and no row to revisit: apply the fallback
-                // now or the message is lost in limbo (§6).
-                ModerationStatus resolved = settings.fallback(type) == FallbackPolicy.FAIL_OPEN_SHADOW
-                        ? ModerationStatus.APPROVED
-                        : ModerationStatus.IN_REVIEW;
-                finalizeStatusOnly(moderationCase, resolved,
-                        ModerationOutcome.REASON_INFERENCE_DOWN, "system");
-            } else {
-                eventPublisher.publishModerationRequested(moderationCase.getId(), type,
-                        submission.entityRef());
-            }
+            eventPublisher.publishModerationRequested(moderationCase.getId(), type,
+                    submission.entityRef());
             return toOutcome(moderationCase);
         }
     }

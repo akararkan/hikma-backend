@@ -310,50 +310,6 @@ app:
     terms-version: "2026-08-01"
     guidelines-version: "2026-08-01"
 
-  # Live-streaming media plane. The app never proxies audio/video — it only hands
-  # clients these origins and authorizes the media server's publish/read calls.
-  # Local dev: the `mediamtx` service in docker-compose.yml. Four surfaces:
-  #   webrtc-base  (:8889) — browser camera publishes via WHIP; viewers watch via WHEP
-  #   ingest-base  (:1935) — OBS/ffmpeg publish via RTMP
-  #   playback-base(:8888) — viewers watch via HLS
-  # Publish + playback share the public stream-id path; the publish URLs (WHIP/RTMP)
-  # additionally carry the secret streamKey (?pass=), which the media server forwards
-  # to the auth hook — so only the host can publish. See MediaAuthController +
-  # LiveStreamService.authorizeMediaAccess.
-  streaming:
-    # LAN IP, not localhost: these origins are handed VERBATIM to clients, and
-    # on a phone `localhost` is the phone. Keep in sync with the machine's
-    # address (same value as EXPO_PUBLIC_API_BASE_URL in the mobile app's .env
-    # and webrtcAdditionalHosts in mediamtx.yml); env vars still override.
-    webrtc-base: ${STREAM_WEBRTC_BASE:http://192.168.33.19:8889}
-    ingest-base: ${STREAM_INGEST_BASE:rtmp://192.168.33.19:1935}
-    playback-base: ${STREAM_PLAYBACK_BASE:http://192.168.33.19:8888}
-    # Shared secret in the media-auth hook URL — MediaMTX (mediamtx.yml
-    # authHTTPAddress) MUST use the same value. Keep the two in sync; override
-    # both in production.
-    auth-secret: ${STREAM_AUTH_SECRET:dev-media-auth-secret}
-    # Where MediaMTX writes recordings (mediamtx.yml recordPath → /recordings,
-    # bind-mounted here). The backend reads/serves owner downloads from this dir.
-    recordings-dir: ${STREAM_RECORDINGS_DIR:./recordings}
-    # ffmpeg binary used to JOIN a multi-take recording into one file at stream end
-    # (re-encode, not stream-copy — see RecordingStorageService.combineParts). MUST
-    # be on the backend host's PATH, or set an absolute path here. Missing ⇒ the
-    # join silently no-ops and the recording stays multi-part (degraded, not broken).
-    ffmpeg-bin: ${STREAM_FFMPEG_BIN:ffmpeg}
-    # MediaMTX Control API (mediamtx.yml api: yes → :9997, published to localhost).
-    # The backend calls it to enable recording PER STREAM (only opted-in streams
-    # ever touch disk). Keep this reachable only from the app, never public.
-    control-api-base: ${STREAM_CONTROL_API_BASE:http://localhost:9997}
-    recording:
-      # Default when a go-live request omits `record`. Opt-in by default.
-      default-on: ${STREAM_RECORDING_DEFAULT_ON:false}
-    stage:
-      # TikTok-style multi-guest "stage": how many guests can be UP and talking
-      # beside the host at once (the host is always on and does not count). Each
-      # guest publishes their own camera to their own media path; everyone
-      # subscribes to every active guest, so keep this modest.
-      max-guests: ${STREAM_STAGE_MAX_GUESTS:6}
-
   # ── Automated text moderation (docs/moderation/MODERATION_ROADMAP.md §20) ────
   # Everything here is a BOOTSTRAP default. Thresholds, hold durations, fallback
   # policy and per-entity enablement are all overridable at runtime from
@@ -415,12 +371,6 @@ app:
       require-human-promote: true
       min-examples: 20
       poll-interval-ms: 15000
-
-    # §6 real-time exception. Borderline live-chat lines default to HIDDEN:
-    # there is no review queue that catches up later for a live stream.
-    live-chat:
-      buffer-ms: 3000
-      borderline-hidden: true
 
     # ── NSFW image screening (docs/moderation/image-moderation.md) ──────────
     # The scorer runs as a third Python container (docker-compose.yml):
@@ -615,7 +565,7 @@ media:
   processing:
     # Video transcode uses these binaries when enabled=true; otherwise the
     # passthrough transcoder stores the validated original (self-contained dev).
-    ffmpeg-bin: ${MEDIA_FFMPEG_BIN:${app.streaming.ffmpeg-bin:ffmpeg}}
+    ffmpeg-bin: ${MEDIA_FFMPEG_BIN:ffmpeg}
     ffprobe-bin: ${MEDIA_FFPROBE_BIN:ffprobe}
     enabled: ${MEDIA_TRANSCODE_ENABLED:false}
     timeout-seconds: 600

@@ -9,8 +9,6 @@ import ak.dev.irc.app.chat.cassandra.repository.MessageByConversationRepository;
 import ak.dev.irc.app.chat.cassandra.repository.MessageByIdRepository;
 import ak.dev.irc.app.chat.entity.Conversation;
 import ak.dev.irc.app.chat.enums.MessageType;
-import ak.dev.irc.app.chat.repository.CallParticipantRepository;
-import ak.dev.irc.app.chat.repository.CallSessionRepository;
 import ak.dev.irc.app.chat.repository.ConversationDraftRepository;
 import ak.dev.irc.app.chat.repository.ConversationInviteRepository;
 import ak.dev.irc.app.chat.repository.ConversationJoinRequestRepository;
@@ -90,8 +88,6 @@ public class ConversationPurgeService {
     private final MessageRequestRepository requestRepo;
     private final ConversationInviteRepository inviteRepo;
     private final ConversationJoinRequestRepository joinRequestRepo;
-    private final CallSessionRepository callRepo;
-    private final CallParticipantRepository callParticipantRepo;
     private final ReactionService reactionService;
     private final PollService pollService;
     private final ChatSearchService chatSearch;
@@ -378,9 +374,6 @@ public class ConversationPurgeService {
             log.info("[CHAT-PURGE] {} was revived mid-purge — leaving the row alone", conversationId);
             return false;
         }
-        List<UUID> callIds = callRepo.findIdsByConversationId(conversationId);
-        if (!callIds.isEmpty()) callParticipantRepo.deleteAllForCalls(callIds);
-        callRepo.deleteAllForConversation(conversationId);
         starRepo.deleteAllForConversation(conversationId);
         hiddenRepo.deleteAllForConversation(conversationId);
         pinRepo.deleteAllForConversation(conversationId);

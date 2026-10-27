@@ -50,21 +50,15 @@ public class ModerationNotifier {
         LABELS.put(ModeratedEntityType.QNA_ANSWER, "answer");
         LABELS.put(ModeratedEntityType.CHAT_MESSAGE, "message");
         LABELS.put(ModeratedEntityType.CHANNEL, "channel details");
-        LABELS.put(ModeratedEntityType.STREAM_META, "stream details");
-        LABELS.put(ModeratedEntityType.LIVE_CHAT, "live chat message");
         LABELS.put(ModeratedEntityType.CONTENT_ANNOTATION, "content");
         LABELS.put(ModeratedEntityType.MEDIA_IMAGE, "image");
     }
 
     /**
      * One notification per terminal or review transition.
-     *
-     * <p>Live chat is skipped: those lines are ephemeral by design and a bell for
-     * every dropped chat message would be its own kind of abuse.</p>
      */
     public void notifyAuthor(ModerationCase moderationCase) {
         if (moderationCase == null || moderationCase.getAuthorId() == null) return;
-        if (moderationCase.getEntityType().ephemeral()) return;
 
         String label = LABELS.getOrDefault(moderationCase.getEntityType(), "content");
         try {

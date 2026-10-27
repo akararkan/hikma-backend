@@ -220,7 +220,6 @@ public final class ChatMessages {
     public static final String NOTIF_MESSAGE_REQUEST_TITLE = "Message request";
     public static final String NOTIF_MESSAGE_REQUEST_BODY  = "%s wants to send you a message";
     public static final String NOTIF_ADDED_TO_GROUP_TITLE  = "Added to a group";
-    public static final String NOTIF_MISSED_CALL_TITLE     = "Missed call";
     public static final String NOTIF_MENTIONED_TITLE       = "You were mentioned";
     public static final String NOTIF_CHANNEL_POST_TITLE    = "New channel post";
     public static final String NOTIF_JOIN_REQUEST_TITLE    = "Join request";

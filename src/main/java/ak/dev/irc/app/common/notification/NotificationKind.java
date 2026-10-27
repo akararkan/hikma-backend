@@ -140,12 +140,6 @@ public enum NotificationKind {
     /** Someone added you to a group conversation. */
     ADDED_TO_GROUP       (PrefCategory.SOCIAL,   false, false),
 
-    /** You missed a call — it rang out unanswered, or the caller hung up
-     *  while it was still ringing. Aggregates per conversation via
-     *  {@code CALL_MISSED:{conversationId}} so three missed calls from the
-     *  same person render as one "3 missed calls" row. */
-    CALL_MISSED          (PrefCategory.SOCIAL,   true,  false),
-
     /** You were {@code @}-mentioned in a chat message or channel post.
      *  High-signal: delivered regardless of the conversation's mute state,
      *  the recipient's presence, or the group size — the whole point of a
@@ -295,17 +289,6 @@ public enum NotificationKind {
 
     /** Your join request was approved — you're in. */
     CHANNEL_JOIN_APPROVED(PrefCategory.SOCIAL, false, false),
-
-    // ────────────────────────────────────────────────────────────────────────
-    //  LIVE STREAMING
-    // ────────────────────────────────────────────────────────────────────────
-
-    /** A user you follow went live. Fanned out per follower from
-     *  {@code LiveStreamFanoutService} when a stream starts. In-app + realtime
-     *  only ({@code emailEligible=false}) — emailing every follower on each
-     *  go-live would spam, same reasoning as {@link #POST_NEW}. One row per
-     *  go-live via the {@code STREAM_STARTED:{streamId}} group key. */
-    STREAM_STARTED       (PrefCategory.SOCIAL, false, false),
 
     // ────────────────────────────────────────────────────────────────────────
     //  ADMIN / OPS — delivered to staff accounts only

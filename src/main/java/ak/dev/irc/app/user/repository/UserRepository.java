@@ -196,8 +196,8 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     /**
      * Batch fetch active users <em>with their profile eagerly joined</em> — one
-     * round trip that also carries the avatar, so identity enrichment (live-stream
-     * host row, watch page) never triggers an N+1 on the LAZY profile.
+     * round trip that also carries the avatar, so identity enrichment never
+     * triggers an N+1 on the LAZY profile.
      */
     @Query("""
         SELECT u FROM User u

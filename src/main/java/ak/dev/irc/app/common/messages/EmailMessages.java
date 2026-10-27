@@ -80,12 +80,10 @@ public final class EmailMessages {
     public static final String NOTIF_VERB_NEW_MESSAGE                 = "sent you a message";
     public static final String NOTIF_VERB_MESSAGE_REQUEST             = "wants to send you a message";
     public static final String NOTIF_VERB_ADDED_TO_GROUP              = "added you to a group";
-    public static final String NOTIF_VERB_CALL_MISSED                 = "tried to call you";
     public static final String NOTIF_VERB_MESSAGE_MENTION             = "mentioned you in a chat";
     public static final String NOTIF_VERB_CHANNEL_NEW_POST            = "posted in a channel you follow";
     public static final String NOTIF_VERB_CHANNEL_JOIN_REQUEST        = "requested to join your channel";
     public static final String NOTIF_VERB_CHANNEL_JOIN_APPROVED       = "approved your channel join request";
-    public static final String NOTIF_VERB_STREAM_STARTED              = "went live";
 
     public static final String NOTIF_VERB_STORY_PUBLISHED             = "published a new story";
     public static final String NOTIF_VERB_STORY_REACTED               = "reacted to your story";

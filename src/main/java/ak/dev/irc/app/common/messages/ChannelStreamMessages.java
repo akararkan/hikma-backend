@@ -1,12 +1,10 @@
 package ak.dev.irc.app.common.messages;
 
 /**
- * User-facing messages emitted by the chat live layer — broadcast channels,
- * voice/video calls, live streams, the multi-guest stage, gifts and
- * recordings ({@code app/chat} — Channel/Call/Stream/Stage/Gift services and
- * controllers). Catalog: docs/errors/user-facing-messages.md §1.62–§1.85
- * {@code chat} sections. Conventions: see
- * {@link ak.dev.irc.app.common.messages} package javadoc.
+ * User-facing messages emitted by the chat live layer — broadcast channels
+ * ({@code app/chat} — Channel services and controllers). Catalog:
+ * docs/errors/user-facing-messages.md §1.62–§1.85 {@code chat} sections.
+ * Conventions: see {@link ak.dev.irc.app.common.messages} package javadoc.
  */
 public final class ChannelStreamMessages {
 
@@ -19,7 +17,6 @@ public final class ChannelStreamMessages {
     public static final String NOT_A_MEMBER     = "NOT_A_MEMBER";
     public static final String NOT_OWNER        = "NOT_OWNER";
     public static final String READ_ONLY        = "READ_ONLY";
-    public static final String STREAM_NOT_LIVE  = "STREAM_NOT_LIVE";
 
     // ── message text: auth guard (controllers' requireId) ───────────────
     public static final String AUTH_REQUIRED_MSG =
@@ -79,62 +76,6 @@ public final class ChannelStreamMessages {
     public static final String JOIN_REQUESTS_MANAGE_FORBIDDEN_MSG =
             "You cannot manage join requests here.";
 
-    // ── message text: calls ─────────────────────────────────────────────
-    public static final String CALL_BLOCKED_MSG =
-            "This interaction is not allowed.";
-    public static final String CALL_TARGET_NOT_IN_CALL_MSG =
-            "Target is not part of this call.";
-    public static final String CALL_NOT_ACTIVE_MSG =
-            "This call is no longer active.";
-    public static final String NOT_IN_CALL_MSG =
-            "You are not part of this call.";
-    public static final String NOT_ACTIVE_CONVERSATION_MEMBER_MSG =
-            "You are not an active member of this conversation.";
-
-    // ── message text: live streams / recordings ─────────────────────────
-    public static final String STREAM_TITLE_REQUIRED_MSG =
-            "A stream requires a title.";
-    public static final String STREAM_END_HOST_ONLY_MSG =
-            "Only the host can end this stream.";
-    public static final String STREAM_MANAGE_HOST_ONLY_MSG =
-            "Only the host can manage this stream.";
-    public static final String RECORDING_CONTROL_HOST_ONLY_MSG =
-            "Only the host can control this recording.";
-    public static final String STREAM_NOT_LIVE_MSG =
-            "This stream is not live.";
-    public static final String STREAM_CHAT_TEXT_REQUIRED_MSG =
-            "Message text is required.";
-    public static final String STREAM_CHAT_JOIN_FIRST_MSG =
-            "Join the stream before chatting.";
-
-    // ── message text: multi-guest stage ─────────────────────────────────
-    public static final String STAGE_HOST_SELF_MSG =
-            "You are the host of this stream.";
-    public static final String STAGE_JOIN_BEFORE_REQUEST_MSG =
-            "Join the stream before asking to come up.";
-    public static final String STAGE_ALREADY_ON_MSG =
-            "You are already on stage.";
-    public static final String STAGE_NO_PENDING_INVITE_MSG =
-            "You have no pending invite to come up.";
-    public static final String STAGE_NO_PENDING_REQUEST_MSG =
-            "No pending request from this user.";
-    public static final String STAGE_TARGET_ALREADY_ON_MSG =
-            "They are already on stage.";
-    public static final String STAGE_TARGET_NOT_ON_MSG =
-            "That user is not on stage.";
-    public static final String STAGE_FULL_MSG =
-            "The stage is full (%s guests).";
-    public static final String STAGE_MANAGE_HOST_ONLY_MSG =
-            "Only the host can manage this stream's stage.";
-    public static final String STAGE_JOIN_STREAM_FIRST_MSG =
-            "Join the stream first.";
-
-    // ── message text: gifts ─────────────────────────────────────────────
-    public static final String GIFT_ID_REQUIRED_MSG =
-            "A gift id is required.";
-    public static final String GIFT_UNKNOWN_MSG =
-            "Unknown gift '%s'.";
-
     // ── validation copy (plain literals — annotation values) ────────────
     public static final String VAL_CHANNEL_TITLE_MAX =
             "channel title must not exceed 120 characters";
@@ -144,12 +85,4 @@ public final class ChannelStreamMessages {
             "media kind is required";
     public static final String VAL_STORAGE_KEY_REQUIRED =
             "storageKey is required";
-
-    // ── notification copy ───────────────────────────────────────────────
-    /** Title of the STREAM_STARTED follower notification; %s = host label (e.g. "@alice"). */
-    public static final String NOTIF_STREAM_STARTED_TITLE =
-            "%s is live";
-    /** Body fallback when the stream has no title. */
-    public static final String NOTIF_STREAM_STARTED_BODY_FALLBACK =
-            "Tap to watch the stream.";
 }

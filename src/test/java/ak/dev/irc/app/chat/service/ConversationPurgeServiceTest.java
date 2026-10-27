@@ -13,8 +13,6 @@ import ak.dev.irc.app.chat.cassandra.repository.MessageByIdRepository;
 import ak.dev.irc.app.chat.entity.Conversation;
 import ak.dev.irc.app.chat.enums.ConversationType;
 import ak.dev.irc.app.chat.enums.ScheduledMessageStatus;
-import ak.dev.irc.app.chat.repository.CallParticipantRepository;
-import ak.dev.irc.app.chat.repository.CallSessionRepository;
 import ak.dev.irc.app.chat.repository.ConversationDraftRepository;
 import ak.dev.irc.app.chat.repository.ConversationInviteRepository;
 import ak.dev.irc.app.chat.repository.ConversationJoinRequestRepository;
@@ -79,8 +77,6 @@ class ConversationPurgeServiceTest {
     @Mock private MessageRequestRepository requestRepo;
     @Mock private ConversationInviteRepository inviteRepo;
     @Mock private ConversationJoinRequestRepository joinRequestRepo;
-    @Mock private CallSessionRepository callRepo;
-    @Mock private CallParticipantRepository callParticipantRepo;
     @Mock private ReactionService reactionService;
     @Mock private PollService pollService;
     @Mock private ChatSearchService chatSearch;
@@ -243,18 +239,14 @@ class ConversationPurgeServiceTest {
     }
 
     @Test
-    @DisplayName("finalizePurge: children go before the row; participants before their sessions")
+    @DisplayName("finalizePurge: children go before the row")
     void finalize_deletesChildrenThenRow() {
         Conversation retired = retired(ConversationType.DIRECT);
         when(conversationRepo.lockById(convId)).thenReturn(Optional.of(retired));
-        UUID callId = UUID.randomUUID();
-        when(callRepo.findIdsByConversationId(convId)).thenReturn(List.of(callId));
 
         assertThat(service.finalizePurge(convId)).isTrue();
 
-        InOrder order = inOrder(callParticipantRepo, callRepo, memberRepo, conversationRepo);
-        order.verify(callParticipantRepo).deleteAllForCalls(List.of(callId));
-        order.verify(callRepo).deleteAllForConversation(convId);
+        InOrder order = inOrder(memberRepo, conversationRepo);
         order.verify(memberRepo).deleteAllForConversation(convId);
         order.verify(conversationRepo).delete(retired);
         verify(starRepo).deleteAllForConversation(convId);
@@ -272,7 +264,6 @@ class ConversationPurgeServiceTest {
     void finalize_unlinksDiscussionChannel() {
         Conversation group = retired(ConversationType.GROUP);
         when(conversationRepo.lockById(convId)).thenReturn(Optional.of(group));
-        when(callRepo.findIdsByConversationId(convId)).thenReturn(List.of());
         Conversation channel = Conversation.builder()
                 .id(UUID.randomUUID()).type(ConversationType.CHANNEL).linkedGroupId(convId).build();
         when(conversationRepo.findByLinkedGroupId(convId)).thenReturn(Optional.of(channel));

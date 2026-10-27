@@ -310,12 +310,10 @@ public class EmailTemplate {
             case NEW_MESSAGE      -> EmailMessages.NOTIF_VERB_NEW_MESSAGE;
             case MESSAGE_REQUEST  -> EmailMessages.NOTIF_VERB_MESSAGE_REQUEST;
             case ADDED_TO_GROUP   -> EmailMessages.NOTIF_VERB_ADDED_TO_GROUP;
-            case CALL_MISSED      -> EmailMessages.NOTIF_VERB_CALL_MISSED;
             case MESSAGE_MENTION  -> EmailMessages.NOTIF_VERB_MESSAGE_MENTION;
             case CHANNEL_NEW_POST      -> EmailMessages.NOTIF_VERB_CHANNEL_NEW_POST;
             case CHANNEL_JOIN_REQUEST  -> EmailMessages.NOTIF_VERB_CHANNEL_JOIN_REQUEST;
             case CHANNEL_JOIN_APPROVED -> EmailMessages.NOTIF_VERB_CHANNEL_JOIN_APPROVED;
-            case STREAM_STARTED        -> EmailMessages.NOTIF_VERB_STREAM_STARTED;
 
             case STORY_PUBLISHED  -> EmailMessages.NOTIF_VERB_STORY_PUBLISHED;
             case STORY_REACTED    -> EmailMessages.NOTIF_VERB_STORY_REACTED;

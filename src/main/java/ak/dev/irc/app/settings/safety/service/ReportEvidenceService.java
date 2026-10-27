@@ -17,9 +17,7 @@ import java.util.UUID;
  * <p>
  * MESSAGE targets are the one sanctioned crossing of the chat-content
  * boundary: a snapshot of the SINGLE reported message, reachable only through
- * the report-scoped evidence panel, never as a browse capability. Live-stream
- * chat is never persisted, so those reports carry an explicit
- * "no retroactive evidence" marker instead of an empty panel.
+ * the report-scoped evidence panel, never as a browse capability.
  */
 @Slf4j
 @Service

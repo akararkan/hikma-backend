@@ -51,8 +51,6 @@ public class ModerationSettingsService {
     private static final String PREFIX_HOLD = "hold.";
     private static final String PREFIX_INLINE = "inline.";
     private static final String PREFIX_FALLBACK = "fallback.";
-    public static final String KEY_LIVECHAT_BUFFER_MS = "livechat.buffer.ms";
-    public static final String KEY_LIVECHAT_BORDERLINE_HIDDEN = "livechat.borderline.hidden";
     public static final String KEY_RETRAIN_MAX_F1_DROP = "retrain.max-f1-drop";
     public static final String KEY_RETRAIN_REQUIRE_HUMAN_PROMOTE = "retrain.require-human-promote";
     public static final String KEY_MIN_SCORABLE_WORDS = "text.min-scorable-words";
@@ -139,14 +137,6 @@ public class ModerationSettingsService {
         return parsePolicy(snapshot().get(PREFIX_FALLBACK + type.key()), bootstrap);
     }
 
-    public long liveChatBufferMs() {
-        return readLong(snapshot(), KEY_LIVECHAT_BUFFER_MS, properties.getLiveChat().getBufferMs());
-    }
-
-    public boolean liveChatBorderlineHidden() {
-        return bool(KEY_LIVECHAT_BORDERLINE_HIDDEN, properties.getLiveChat().isBorderlineHidden());
-    }
-
     public double retrainMaxF1Drop() {
         return readDouble(snapshot(), KEY_RETRAIN_MAX_F1_DROP, properties.getRetrain().getMaxF1Drop());
     }
@@ -213,8 +203,6 @@ public class ModerationSettingsService {
     public Map<String, Object> effective() {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put(KEY_ENABLED, globallyEnabled());
-        out.put(KEY_LIVECHAT_BUFFER_MS, liveChatBufferMs());
-        out.put(KEY_LIVECHAT_BORDERLINE_HIDDEN, liveChatBorderlineHidden());
         out.put(KEY_RETRAIN_MAX_F1_DROP, retrainMaxF1Drop());
         out.put(KEY_RETRAIN_REQUIRE_HUMAN_PROMOTE, retrainRequiresHumanPromote());
         out.put(KEY_MIN_SCORABLE_WORDS, minScorableWords());
@@ -237,7 +225,6 @@ public class ModerationSettingsService {
             entry.put("holdMs", holdCeiling(type).toMillis());
             entry.put("inlineMs", inlineBudget(type).toMillis());
             entry.put("fallback", fallback(type).name());
-            entry.put("ephemeral", type.ephemeral());
             Map<String, Object> bands = new LinkedHashMap<>();
             ModerationThresholds thresholds = thresholds(type);
             for (ModerationLabel label : ModerationLabel.values()) {

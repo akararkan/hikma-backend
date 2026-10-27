@@ -48,7 +48,6 @@ public class ModerationProperties {
     private final Inference inference = new Inference();
     private final Training training = new Training();
     private final Retrain retrain = new Retrain();
-    private final LiveChat liveChat = new LiveChat();
     private final Image image = new Image();
 
     /**
@@ -140,19 +139,6 @@ public class ModerationProperties {
         private int minExamples = 20;
         /** How often Spring Boot polls a running job for status, in milliseconds. */
         private long pollIntervalMs = 15_000;
-    }
-
-    @Getter
-    @Setter
-    public static class LiveChat {
-        /** The §6 rolling buffer: how long a message is withheld before release. */
-        private long bufferMs = 3_000;
-        /**
-         * Borderline live-chat lines default to hidden (§6). For live chat a false
-         * negative is far worse than a dropped message — there is no review queue
-         * that catches up later.
-         */
-        private boolean borderlineHidden = true;
     }
 
     /**
