@@ -33,7 +33,7 @@ public interface MessageRequestRepository extends JpaRepository<MessageRequest, 
     @Query("UPDATE MessageRequest r SET r.messageCount = r.messageCount + 1 WHERE r.id = :id")
     void incrementMessageCount(@Param("id") UUID id);
 
-    // ── Admin quarantine stats (chat-channels-live.md §5.2) ───────────────
+    // ── Admin quarantine stats ────────────────────────────────────────────
 
     @Query("SELECT COUNT(r) FROM MessageRequest r WHERE r.status = :status")
     long countByStatus(@Param("status") ak.dev.nibras.app.chat.enums.MessageRequestStatus status);

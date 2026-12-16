@@ -229,29 +229,9 @@ def main():
     if on("chat"):
         check("chat", "chat overview", "/api/v1/admin/chat/overview")
         check("chat", "conversations", "/api/v1/admin/chat/conversations", dict(size=20))
-        check("chat", "calls", "/api/v1/admin/chat/calls", dict(size=20))
-        check("chat", "call stats", "/api/v1/admin/chat/calls/stats")
         check("chat", "message request stats",
               "/api/v1/admin/chat/message-requests/stats")
         check("chat", "legal holds", "/api/v1/admin/chat/legal-holds")
-
-    if on("channels"):
-        chs = check("channels", "channels", "/api/v1/admin/channels", dict(size=20))
-        cid = first_id(chs, "id")
-        if cid:
-            check("channels", "channel detail", "/api/v1/admin/channels/%s" % cid)
-            check("channels", "channel stats", "/api/v1/admin/channels/%s/stats" % cid)
-            check("channels", "channel invite links",
-                  "/api/v1/admin/channels/%s/invite-links" % cid)
-
-    if on("streams"):
-        st = check("streams", "streams", "/api/v1/admin/streams", dict(size=20))
-        sid = first_id(st, "id")
-        check("streams", "recordings", "/api/v1/admin/streams/recordings")
-        check("streams", "top gifts", "/api/v1/admin/streams/gifts/top")
-        if sid:
-            check("streams", "stream detail", "/api/v1/admin/streams/%s" % sid)
-            check("streams", "stream recording", "/api/v1/admin/streams/%s/recording" % sid)
 
     if on("moderation"):
         check("moderation", "moderation queue", "/api/v1/admin/moderation/queue",

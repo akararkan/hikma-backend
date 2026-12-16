@@ -106,7 +106,7 @@ public class UserActivityController {
     }
 
     /**
-     * Live-stream this user's activity to the client. Every search, mention
+     * Stream this user's activity to the client in real time. Every search, mention
      * lookup, reaction, comment, share and reel-watch is pushed as an SSE
      * event the moment its database row is committed — across every running
      * application instance via the Redis pub/sub fan-out.

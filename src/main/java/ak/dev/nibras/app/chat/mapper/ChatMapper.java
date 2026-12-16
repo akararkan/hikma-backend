@@ -82,11 +82,9 @@ public class ChatMapper {
 
     // ── Messages ────────────────────────────────────────────────────────────────
 
-    /** Per-message hydration extras (channel view/forward/comment counters +
-     *  poll state); every field nullable — plain conversations pass {@code null}. */
-    public record MessageExtras(Long views, Long forwards, Long comments,
-                                ak.dev.nibras.app.chat.dto.response.PollResponse poll) {
-        public static final MessageExtras NONE = new MessageExtras(null, null, null, null);
+    /** Per-message hydration extras (poll state); every field nullable. */
+    public record MessageExtras(ak.dev.nibras.app.chat.dto.response.PollResponse poll) {
+        public static final MessageExtras NONE = new MessageExtras(null);
     }
 
     public MessageResponse toMessage(MessageByConversationEntity e,
@@ -153,11 +151,6 @@ public class ChatMapper {
                 e.getSystemEvent(),
                 e.getCreatedAt(),
                 starred,
-                redacted ? null : e.getTags(),
-                e.getAuthorSignature(),
-                x.views(),
-                x.forwards(),
-                x.comments(),
                 redacted ? null : x.poll(),
                 redacted ? null : parseLocation(e.getLocation()),
                 redacted ? null : parseContact(e.getContact()));
@@ -219,11 +212,6 @@ public class ChatMapper {
                 e.getSystemEvent(),
                 e.getCreatedAt(),
                 starred,
-                redacted ? null : e.getTags(),
-                e.getAuthorSignature(),
-                x.views(),
-                x.forwards(),
-                x.comments(),
                 redacted ? null : x.poll(),
                 redacted ? null : parseLocation(e.getLocation()),
                 redacted ? null : parseContact(e.getContact()));
@@ -291,10 +279,8 @@ public class ChatMapper {
         boolean hasUnread = marked || (me != null && c.getLastMessageId() != null
                 && c.getLastMessageId() > Math.max(me.getLastReadMessageId(), me.getClearedBeforeMessageId()));
         // A group's title/description is held for automated moderation exactly like
-        // a message body. Unlike a channel — whose audience only ever arrives through
-        // discovery, and so is fully gated by de-indexing — a group's members are
-        // added directly by its creator and see the row in their inbox the instant
-        // it exists. Suppressing the title in the invite notification is not enough:
+        // a message body. A group's members are added directly by its creator and
+        // see the row in their inbox the instant it exists. Suppressing the title in the invite notification is not enough:
         // this list is where they would read it. Its author still sees their own text.
         boolean redactInfo = ChatModeration.held(c.getModerationStatus())
                 && (me == null || !me.isOwner());

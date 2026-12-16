@@ -124,7 +124,7 @@ public final class AdminOpsMessages {
             "Unknown type. Allowed: %s";
     /** {@code INVALID_TYPE} on the conversation browse filter. */
     public static final String INVALID_TYPE_CONVERSATION_MSG =
-            "Unknown type. Allowed: GROUP, CHANNEL.";
+            "Unknown type. Allowed: GROUP.";
     public static final String MISSING_USER_MSG =
             "userId is required.";
     public static final String INVALID_ROLLOUT_MSG =
@@ -277,10 +277,6 @@ public final class AdminOpsMessages {
     public static final String NOTIF_STRIKE_BODY =
             "A moderation strike was recorded on your account: %s. "
                     + "Strikes expire automatically after 90 days.";
-    public static final String NOTIF_CHANNEL_TAKEDOWN_TITLE = "Your channel was taken down";
-    public static final String NOTIF_CHANNEL_RESTORED_TITLE = "Your channel was restored";
-    public static final String NOTIF_CHANNEL_RESTORED_BODY =
-            "Your channel \"%s\" has been restored.";
     /** Email subject of the admin self-test email. */
     public static final String NOTIF_TEST_EMAIL_SUBJECT = "[TEST] %s";
 }

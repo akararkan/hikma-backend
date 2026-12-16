@@ -34,10 +34,17 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ReelViewServiceImpl implements ReelViewService {
 
+    /** Watch-signal thresholds: ≤3 s is a swipe-away (negative signal),
+     *  ≥10 s is an engaged watch (positive). Between them is a plain view,
+     *  already counted by the dedupe'd view bump. */
+    private static final int QUICK_SKIP_SECONDS = 3;
+    private static final int ENGAGED_SECONDS    = 10;
+
     private final ReelViewCassandraRepository reelRepo;
     private final ReelViewMapper              mapper;
     private final UserActivityService         userActivityService;
     private final CassandraViewService        viewService;
+    private final ak.dev.nibras.app.post.cassandra.service.AuthorAffinityService affinityService;
 
     @Override
     public ReelViewResponse recordWatch(UUID userId, UUID postId, Integer watchedSeconds) {
@@ -52,6 +59,20 @@ public class ReelViewServiceImpl implements ReelViewService {
         // within the dedupe window), then log the watch in activity history.
         viewService.recordView(postId, userId);
         userActivityService.recordReelWatch(userId, postId, watchedSeconds);
+
+        // Watch-quality signal into the interest graph — the strongest
+        // implicit signal short-form feeds train on. Best-effort: affinity
+        // writes never fail the watch itself. Progress pings from one
+        // session can repeat; the counter tolerates that noise.
+        if (watchedSeconds != null) {
+            if (watchedSeconds <= QUICK_SKIP_SECONDS) {
+                affinityService.recordForPost(userId, postId,
+                        ak.dev.nibras.app.post.cassandra.service.AuthorAffinityService.WEIGHT_QUICK_SKIP);
+            } else if (watchedSeconds >= ENGAGED_SECONDS) {
+                affinityService.recordForPost(userId, postId,
+                        ak.dev.nibras.app.post.cassandra.service.AuthorAffinityService.WEIGHT_WATCH);
+            }
+        }
 
         return mapper.toResponse(row);
     }

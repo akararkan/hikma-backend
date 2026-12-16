@@ -93,6 +93,7 @@ public class CassandraFeedController {
     private final PostRealtimeService      postRealtimeService;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
     private final JwtTokenProvider         jwtTokenProvider;
+    private final ak.dev.nibras.app.admin.analytics.AnalyticsEventService analyticsEvents;
     /** Per-user write throttling; fail-open if Redis is down. */
     private final RateLimiter              rateLimiter;
 
@@ -411,8 +412,10 @@ public class CassandraFeedController {
                     ? feedService.homeFeed(viewer, size)
                     : feedService.homeFeedAfter(viewer, cursor, size));
         }
-        return HomeFeedService.pinOldestTimelineLast(
+        List<FeedItemResponse> page = HomeFeedService.pinOldestTimelineLast(
                 homeFeedService.rankedHomeFeed(viewer, size, cursor).items());
+        logFeedImpressions(viewer, page, "home", cursor == null);
+        return page;
     }
 
     /**
@@ -435,10 +438,12 @@ public class CassandraFeedController {
             // "Latest": still chronological, but merged by time with the
             // public-content discovery pool — see HomeFeedService.latestFeed.
             HomeFeedService.RankedFeed latest = homeFeedService.latestFeed(user.getId(), size, cursor);
+            logFeedImpressions(user.getId(), latest.items(), "latest", cursor == null);
             return new ak.dev.nibras.app.post.dto.HomeFeedResponse(
                     latest.items(), latest.nextCursor(), false);
         }
         HomeFeedService.RankedFeed feed = homeFeedService.rankedHomeFeed(user.getId(), size, cursor);
+        logFeedImpressions(user.getId(), feed.items(), "home", cursor == null);
         return new ak.dev.nibras.app.post.dto.HomeFeedResponse(
                 feed.items(), feed.nextCursor(), true);
     }
@@ -829,5 +834,29 @@ public class CassandraFeedController {
         return ResponseEntity.ok(shareService.recordShareLink(
                 postId, user.getId(), caption,
                 ak.dev.nibras.app.share.OriginUtil.origin(request)));
+    }
+
+    /**
+     * Impression logging — one {@code feed.impression} analytics event per
+     * served page carrying "id@pos:SOURCE" per item. This is the ground
+     * truth every feed iteration needs ("log impressions from day one");
+     * joins against view/reaction/comment events to derive per-position
+     * CTR and skip signals without a dedicated schema. Fail-open by design
+     * — the analytics service swallows its own errors.
+     */
+    private void logFeedImpressions(UUID viewer, List<FeedItemResponse> items,
+                                    String surface, boolean firstPage) {
+        if (viewer == null || items == null || items.isEmpty()) return;
+        StringBuilder sb = new StringBuilder(items.size() * 48);
+        for (int i = 0; i < items.size(); i++) {
+            FeedItemResponse it = items.get(i);
+            if (it.id() == null) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(it.id()).append('@').append(i);
+            if (it.source() != null) sb.append(':').append(it.source());
+        }
+        analyticsEvents.record("feed.impression", viewer, "feed", surface,
+                Map.of("page", firstPage ? "0" : "n",
+                       "items", sb.toString()));
     }
 }

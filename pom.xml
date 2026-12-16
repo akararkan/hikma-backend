@@ -37,7 +37,7 @@
 	-->
 	<properties>
 		<java.version>21</java.version>
-		<app.jvm.arguments>--enable-native-access=ALL-UNNAMED</app.jvm.arguments>
+		<app.jvm.arguments></app.jvm.arguments>
 		<!-- AWS SDK v2 BOM version — keep in sync manually -->
 		<aws.sdk.version>2.25.60</aws.sdk.version>
 		<!-- Lombok 1.18.42+ supports the JDK 21–25 host range. We pin the
@@ -386,6 +386,16 @@
          SPRING_PROFILES_ACTIVE=prod env var, NOT by this Maven profile).
          ═══════════════════════════════════════════════════════════ -->
 	<profiles>
+		<profile>
+			<id>jdk-22-dev-runtime</id>
+			<activation>
+				<jdk>[22,)</jdk>
+			</activation>
+			<properties>
+				<app.jvm.arguments>--enable-native-access=ALL-UNNAMED</app.jvm.arguments>
+			</properties>
+		</profile>
+
 		<profile>
 			<id>jdk-25-dev-runtime</id>
 			<activation>

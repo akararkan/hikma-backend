@@ -46,13 +46,11 @@ public class AdminSearchOpsController {
     private final ak.dev.nibras.app.qna.search.service.QnaSearchService qnaSearchService;
     private final ak.dev.nibras.app.qna.search.service.AnswerSearchService answerSearchService;
     private final ak.dev.nibras.app.user.search.service.UserSearchService userSearchService;
-    private final ak.dev.nibras.app.chat.search.service.ChannelSearchService channelSearchService;
     private final ak.dev.nibras.app.post.search.service.SoundSearchService soundSearchService;
     private final ak.dev.nibras.app.common.search.service.SearchQueryLogService queryLogService;
     private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
     private final ak.dev.nibras.app.research.repository.ResearchRepository researchRepository;
     private final ak.dev.nibras.app.qna.repository.QuestionRepository questionRepository;
-    private final ak.dev.nibras.app.chat.repository.ConversationRepository conversationRepository;
 
     private static final Map<String, Class<?>> INDICES = new LinkedHashMap<>();
 
@@ -62,12 +60,11 @@ public class AdminSearchOpsController {
         INDICES.put("irc-answers", ak.dev.nibras.app.qna.search.document.AnswerSearchDocument.class);
         INDICES.put("irc-research", ak.dev.nibras.app.research.search.document.ResearchSearchDocument.class);
         INDICES.put("irc-users", ak.dev.nibras.app.user.search.document.UserSearchDocument.class);
-        INDICES.put("irc-channels", ak.dev.nibras.app.chat.search.document.ChannelSearchDocument.class);
         INDICES.put("irc-sounds", ak.dev.nibras.app.post.search.document.SoundSearchDocument.class);
         INDICES.put("irc-chat-messages", ak.dev.nibras.app.chat.search.document.ChatMessageDocument.class);
     }
 
-    /** Per-index existence + doc count for the 8 platform indices. */
+    /** Per-index existence + doc count for the 7 platform indices. */
     @GetMapping("/indices")
     @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")   // observability read (§6 matrix)
     public ResponseEntity<List<Map<String, Object>>> indices() {
@@ -117,10 +114,8 @@ public class AdminSearchOpsController {
             ok = countOk(ok, failed, 4);
             failed += reindexStep("users", () -> userSearchService.reindexAll(true)) ? 0 : 1;
             ok = countOk(ok, failed, 5);
-            failed += reindexStep("channels", () -> channelSearchService.reindexAll(true)) ? 0 : 1;
-            ok = countOk(ok, failed, 6);
             failed += reindexStep("sounds", () -> soundSearchService.reindexAll(true)) ? 0 : 1;
-            ok = countOk(ok, failed, 7);
+            ok = countOk(ok, failed, 6);
             jobRunRecorder.finish(run, new JobRunRecorder.JobStats(ok, failed), null);
         });
         return ResponseEntity.accepted().body(Map.of(
@@ -221,8 +216,6 @@ public class AdminSearchOpsController {
                 case "irc-research" -> researchRepository.countByStatusAndDeletedAtIsNull(
                         ak.dev.nibras.app.research.enums.ResearchStatus.PUBLISHED);
                 case "irc-qna" -> questionRepository.countByDeletedAtIsNull();
-                case "irc-channels" -> conversationRepository.countByTypeAndDeletedAtIsNull(
-                        ak.dev.nibras.app.chat.enums.ConversationType.CHANNEL);
                 default -> null;
             };
         } catch (Exception e) {

@@ -29,8 +29,8 @@ import java.util.UUID;
  *       {@code createDirect} may revive one (the pair reopening an empty
  *       thread) any time before the purge lands.</li>
  *   <li><b>Purge</b> — soft-deleted conversations whose grace has elapsed
- *       (DMs: {@code chat.purge.direct-grace-days}; owner-deleted groups and
- *       channels: {@code chat.purge.room-grace-days}, longer so moderation
+ *       (DMs: {@code chat.purge.direct-grace-days}; owner-deleted groups:
+ *       {@code chat.purge.room-grace-days}, longer so moderation
  *       keeps its evidence window) are storage-swept and, only after a fully
  *       clean sweep, hard-deleted. A failed step leaves the row retired and
  *       the next night re-sweeps — idempotent by construction.</li>
@@ -45,8 +45,7 @@ import java.util.UUID;
  * this codebase (no ShedLock/leader election exists): on a multi-node deploy
  * every node fires this cron. The guarded transitions (retire / beginPurge /
  * finalize) make concurrent runs safe against data loss, but duplicate sweeps
- * waste work and can double-decrement a surviving channel's comment counters —
- * add a distributed lock to the whole job family before scaling out.</p>
+ * waste work — add a distributed lock to the whole job family before scaling out.</p>
  */
 @Slf4j
 @Component
@@ -63,7 +62,7 @@ public class ConversationPurgeJob {
     @Value("${chat.purge.direct-grace-days:7}")
     private int directGraceDays;
 
-    /** Days an owner-deleted group/channel waits. Longer: admins/moderation can
+    /** Days an owner-deleted group waits. Longer: admins/moderation can
      *  still reach the soft-deleted row while an abuse case is open. */
     @Value("${chat.purge.room-grace-days:30}")
     private int roomGraceDays;

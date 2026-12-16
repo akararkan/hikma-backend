@@ -69,7 +69,6 @@ public class ConversationService {
     private final UserRepository userRepository;
     private final UnreadBadgeCache unreadBadge;
     private final ChatSettingsService chatSettings;
-    private final ChannelService channelService;
     /** Automated text moderation of the group's title/description (docs/moderation/). */
     private final ContentModerationService contentModeration;
 
@@ -148,13 +147,13 @@ public class ConversationService {
                 .memberCount(1 + toAdd.size())
                 .build());
 
-        // Group titles and descriptions are moderated as CHANNEL units — same
-        // long-lived, widely-rendered piece of text, same policy. The id is
+        // Group titles and descriptions are moderated as one unit — a
+        // long-lived, widely-rendered piece of text. The id is
         // JPA-generated so the row exists first; a rejection throws out of this
         // @Transactional method and takes the insert with it, before any member row
         // or notification exists.
         ModerationOutcome moderation = contentModeration.submitOrThrow(
-                ModerationSubmission.of(ModeratedEntityType.CHANNEL, c.getId().toString(), creatorId)
+                ModerationSubmission.of(ModeratedEntityType.CONVERSATION, c.getId().toString(), creatorId)
                         .field("title", c.getTitle())
                         .field("description", c.getDescription()));
         c.setModerationStatus(ChatModeration.marker(moderation));
@@ -282,7 +281,7 @@ public class ConversationService {
             boolean descriptionChanged = req.getDescription() != null
                     && !req.getDescription().equals(c.getDescription());
             if (titleChanged || descriptionChanged) {
-                // §5.5 STRICT, as for channels: the TITLE_CHANGED system message
+                // §5.5 STRICT, as for group creation: the TITLE_CHANGED system message
                 // quotes the new name into every member's timeline the instant it is
                 // applied, so an unresolved verdict refuses the change rather than
                 // publishing text nobody has cleared.
@@ -444,11 +443,7 @@ public class ConversationService {
 
     /**
      * {@code DELETE /conversations/{id}}. The <b>group owner</b> deletes the whole
-     * group for everyone (destructive soft-delete), and the <b>channel owner</b>
-     * likewise deletes the whole channel. A channel <b>subscriber</b> leaves the
-     * channel instead — the chat drops off their list for good rather than
-     * resurfacing on the channel's next post (Telegram "delete and leave").
-     * <b>Everyone else</b> — a DM participant or a non-owner group member —
+     * group for everyone (destructive soft-delete). <b>Everyone else</b> — a DM participant or a non-owner group member —
      * performs a per-user <b>"delete conversation for me"</b>: the thread is
      * cleared and hidden on their side and re-surfaces (showing only newer
      * messages) the next time the peer sends. See {@link #deleteForMe}.
@@ -459,12 +454,6 @@ public class ConversationService {
                 .filter(x -> x.getDeletedAt() == null)
                 .orElseThrow(() -> new ResourceNotFoundException("Conversation", "id", conversationId));
         ConversationMember me = requireMember(conversationId, userId);
-
-        if (c.isChannel()) {
-            if (me.isOwner()) channelService.deleteChannel(conversationId, userId);
-            else channelService.unsubscribe(conversationId, userId);
-            return;
-        }
 
         if (c.isGroup()
                 && GroupPermissions.can(me.getRole(), GroupAction.DELETE_GROUP, null, c.getGroupSettings())) {
@@ -579,7 +568,7 @@ public class ConversationService {
     private void requireModeratedInfo(UUID conversationId, UUID actorId,
                                       String title, String description) {
         ModerationOutcome moderation = contentModeration.submit(
-                ModerationSubmission.of(ModeratedEntityType.CHANNEL,
+                ModerationSubmission.of(ModeratedEntityType.CONVERSATION,
                                 conversationId.toString(), actorId)
                         .field("title", title)
                         .field("description", description));

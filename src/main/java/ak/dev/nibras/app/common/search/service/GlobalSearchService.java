@@ -32,7 +32,7 @@ import java.util.*;
 
 /**
  * Multi-index global search across posts (+reels), questions, answers,
- * research, users, public channels and the sound library.
+ * research, users and the sound library.
  *
  * <p>One ES query hits N indices in parallel — same shard-level latency as
  * searching a single index but lets each entity keep its own field schema
@@ -51,26 +51,25 @@ import java.util.*;
 @RequiredArgsConstructor
 public class GlobalSearchService {
 
-    public enum EntityType { POST, REEL, QUESTION, RESEARCH, ANSWER, USER, CHANNEL, SOUND }
+    public enum EntityType { POST, REEL, QUESTION, RESEARCH, ANSWER, USER, SOUND }
 
     private static final String IDX_POSTS    = "irc-posts";
     private static final String IDX_QNA      = "irc-qna";
     private static final String IDX_RESEARCH = "irc-research";
     private static final String IDX_ANSWERS  = "irc-answers";
     private static final String IDX_USERS    = "irc-users";
-    private static final String IDX_CHANNELS = "irc-channels";
     private static final String IDX_SOUNDS   = "irc-sounds";
 
     /**
      * Indices whose documents represent long-lived entities (people,
-     * channels, sounds) or evergreen knowledge (accepted answers) rather
+     * sounds) or evergreen knowledge (accepted answers) rather
      * than a feed of fresh content. They get a constant weight-1 baseline
      * in the function_score instead of relying on recency decay — without
      * it, an account created a year ago with no followers would multiply
      * BM25 by ~0 and vanish from results.
      */
     private static final List<String> ENTITY_INDICES =
-            List.of(IDX_USERS, IDX_CHANNELS, IDX_SOUNDS, IDX_ANSWERS);
+            List.of(IDX_USERS, IDX_SOUNDS, IDX_ANSWERS);
 
     private final ElasticsearchOperations esOps;
     private final SearchQueryLogService   queryLog;
@@ -86,7 +85,7 @@ public class GlobalSearchService {
     private static final String[] SOURCE_EXPANDED = {
             "postType", "questionId", "createdAt",
             "title", "textContent", "body",
-            "displayName", "fname", "lname", "username", "handle",
+            "displayName", "fname", "lname", "username",
             "artistName", "authorName", "authorUsername",
             "researcherName", "researcherUsername"
     };
@@ -223,7 +222,6 @@ public class GlobalSearchService {
         if (active.contains(EntityType.RESEARCH)) indices.add(IDX_RESEARCH);
         if (active.contains(EntityType.ANSWER))   indices.add(IDX_ANSWERS);
         if (active.contains(EntityType.USER))     indices.add(IDX_USERS);
-        if (active.contains(EntityType.CHANNEL))  indices.add(IDX_CHANNELS);
         if (active.contains(EntityType.SOUND))    indices.add(IDX_SOUNDS);
         return indices;
     }
@@ -246,7 +244,7 @@ public class GlobalSearchService {
      * not even to the owner (search is a public discovery surface; private
      * content is reached through its own feeds). Same silent-no-op trick as
      * {@link #DEAD_STATUSES}: indices without a {@code visibility} field
-     * (Q&amp;A, users, channels, sounds) are unaffected.
+     * (Q&amp;A, users, sounds) are unaffected.
      */
     private static final List<String> NON_PUBLIC_VISIBILITIES = List.of(
             "FOLLOWERS_ONLY", "ONLY_ME",        // PostVisibility
@@ -302,11 +300,11 @@ public class GlobalSearchService {
                             "title^4", "textContent^3",
                             "abstractText^2", "keywords^2", "body^2",
                             // Identity handles — a handle search should nail
-                            // the account/channel it names. The *Tokens
+                            // the account it names. The *Tokens
                             // variants carry the handle pre-split on ._- so
                             // individual segments match too.
-                            "username^4", "handle^4", "displayName^3",
-                            "usernameTokens^3", "handleTokens^3",
+                            "username^4", "displayName^3",
+                            "usernameTokens^3",
                             // Tags / hashtags — useful but partial
                             "tags^2", "hashtags^2",
                             // People-index name parts + affiliation
@@ -338,7 +336,7 @@ public class GlobalSearchService {
             //    without a dedicated ngram field on every doc.
             b.should(m -> m.multiMatch(mm -> mm
                     .query(query)
-                    .fields("title^3", "username^3", "handle^3",
+                    .fields("title^3", "username^3",
                             "displayName^2", "textContent^2", "body",
                             "abstractText", "artistName",
                             "authorName", "authorUsername",
@@ -462,7 +460,7 @@ public class GlobalSearchService {
                                 .factor(0.5)
                                 .modifier(FieldValueFactorModifier.Log1p)
                                 .missing(0.0)))
-                // Entity-index baseline — people / channels / sounds /
+                // Entity-index baseline — people / sounds /
                 // answers are long-lived, so they get a constant 1.0 instead
                 // of living or dying by the recency gauss. Without this, a
                 // year-old account with no followers multiplies BM25 by ~0.
@@ -476,17 +474,10 @@ public class GlobalSearchService {
                 // drowning an exact-handle match on a small one.
                 //
                 //   users:    followerCount    — reach
-                //   channels: subscriberCount  — reach
                 //   sounds:   useCount         — adoption
                 .functions(fn -> fn
                         .fieldValueFactor(fv -> fv
                                 .field("followerCount")
-                                .factor(1.0)
-                                .modifier(FieldValueFactorModifier.Log1p)
-                                .missing(0.0)))
-                .functions(fn -> fn
-                        .fieldValueFactor(fv -> fv
-                                .field("subscriberCount")
                                 .factor(1.0)
                                 .modifier(FieldValueFactorModifier.Log1p)
                                 .missing(0.0)))
@@ -530,7 +521,6 @@ public class GlobalSearchService {
             case IDX_RESEARCH -> EntityType.RESEARCH.name();
             case IDX_ANSWERS  -> EntityType.ANSWER.name();
             case IDX_USERS    -> EntityType.USER.name();
-            case IDX_CHANNELS -> EntityType.CHANNEL.name();
             case IDX_SOUNDS   -> EntityType.SOUND.name();
             default           -> null;
         };
@@ -581,10 +571,6 @@ public class GlobalSearchService {
                 b.authorName(firstNonBlank(
                         str(m.get("displayName")),
                         joinNames(str(m.get("fname")), str(m.get("lname")))));
-            }
-            case "CHANNEL" -> {
-                b.titlePreview(trimPreview(str(m.get("title"))));
-                b.authorUsername(str(m.get("handle")));   // channel @handle
             }
             case "SOUND" -> {
                 b.titlePreview(trimPreview(str(m.get("title"))));

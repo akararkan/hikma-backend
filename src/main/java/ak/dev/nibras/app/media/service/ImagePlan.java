@@ -15,7 +15,7 @@ import java.util.List;
  * @param name          plan name for logs
  * @param rungs         display rungs, descending long edge
  * @param squarePrimary when true the single rung is a center-square crop
- *                      (avatars/channel photos)
+ *                      (avatars)
  * @param thumb         produce the {@code thumb_320} list thumbnail
  * @param squareThumb   produce the {@code thumb_sq150} square micro thumb
  * @param webp          produce WebP twins for display rungs (ffmpeg permitting)
@@ -49,7 +49,7 @@ public record ImagePlan(String name, List<Rung> rungs, boolean squarePrimary,
                 false, true, true, p.getImage().isWebpEnabled());
     }
 
-    /** Square profile crop ({@code profile-edge}) + micro thumb — avatars, channel photos. */
+    /** Square profile crop ({@code profile-edge}) + micro thumb — avatars. */
     public static ImagePlan profile(MediaProperties p) {
         return new ImagePlan("profile", List.of(
                 new Rung(RenditionLabels.AVATAR_512, null, p.getImage().getProfileEdge())),

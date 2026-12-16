@@ -2,7 +2,7 @@ package ak.dev.nibras.app.common.search.dto;
 
 /**
  * Result envelope shared by the admin reindex endpoints for the
- * user / channel / answer / sound indices ({@code SearchAdminController}).
+ * user / answer / sound indices ({@code SearchAdminController}).
  * Mirrors the shape of {@code ResearchSearchService.ReindexResult} so every
  * reindex endpoint returns the same JSON contract.
  *

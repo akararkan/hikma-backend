@@ -29,25 +29,13 @@ public interface PushSender {
      *                  same {@code href} grammar the inbox rows use so one
      *                  client-side mapping routes both surfaces (may be null)
      * @param channelId Android notification channel ({@code default_v2},
-     *                  {@code messages_v2}, {@code calls_v1}); the client
+     *                  {@code messages_v2}); the client
      *                  creates the channels and picks sounds per channel
      * @param badge     the recipient's unread count for the app icon, or null
      *                  when the pipeline doesn't know it
-     * @param dataOnly  when {@code true}, send NO title/body block at all —
-     *                  {@code title}/{@code body} still travel inside
-     *                  {@code data} so the client can render its own UI. A
-     *                  killed Android app only gets a chance to run JS for a
-     *                  push when the FCM message carries no top-level
-     *                  {@code notification} block; otherwise the OS renders
-     *                  the tray entry itself and no client code — including a
-     *                  full-screen incoming-call UI — ever runs. Reserved for
-     *                  pushes the client must build custom UI for (today:
-     *                  {@code CALL_INCOMING} only) — everything else keeps a
-     *                  real notification block so it still shows on a killed
-     *                  app even with no background task registered for it.
      */
     boolean send(PushToken token, String title, String body,
-                 Map<String, String> data, String channelId, Integer badge, boolean dataOnly);
+                 Map<String, String> data, String channelId, Integer badge);
 
     /**
      * Deliver the same message to every token of one recipient. Returns the
@@ -57,11 +45,10 @@ public interface PushSender {
      * loops {@link #send}.
      */
     default List<PushToken> sendAll(List<PushToken> tokens, String title, String body,
-                                    Map<String, String> data, String channelId, Integer badge,
-                                    boolean dataOnly) {
+                                    Map<String, String> data, String channelId, Integer badge) {
         List<PushToken> dead = new ArrayList<>();
         for (PushToken t : tokens) {
-            if (!send(t, title, body, data, channelId, badge, dataOnly)) dead.add(t);
+            if (!send(t, title, body, data, channelId, badge)) dead.add(t);
         }
         return dead;
     }

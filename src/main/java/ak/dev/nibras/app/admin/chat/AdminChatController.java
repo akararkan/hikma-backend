@@ -27,8 +27,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Chat-plane metadata oversight (blueprint §3.5, chat-channels-live.md
- * §4.8/§5): conversation aggregates + metadata browse (channels/groups —
+ * Chat-plane metadata oversight (blueprint §3.5):
+ * conversation aggregates + metadata browse (groups —
  * never a DM enumeration, never {@code last_message_preview}) and
  * message-request quarantine stats (the platform's best organic spam signal).
  */
@@ -42,20 +42,19 @@ public class AdminChatController {
     private final MessageRequestRepository messageRequestRepository;
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record AdminConversationRow(UUID id, String type, String title, String handle,
-                                       boolean publicChannel, boolean verified, int memberCount,
-                                       int postCount, UUID ownerId, Integer disappearingSeconds,
+    public record AdminConversationRow(UUID id, String type, String title,
+                                       int memberCount, UUID ownerId, Integer disappearingSeconds,
                                        LocalDateTime createdAt, LocalDateTime deletedAt) {
     }
 
     /**
-     * Metadata browse over GROUP/CHANNEL conversations. DIRECT conversations
+     * Metadata browse over GROUP conversations. DIRECT conversations
      * are deliberately not enumerable ("who talks to whom" is surveillance
      * metadata — aggregate-only per §5.1); requesting them 400s.
      */
     @GetMapping("/conversations")
     public ResponseEntity<Page<AdminConversationRow>> conversations(
-            @RequestParam(defaultValue = "CHANNEL") String type,
+            @RequestParam(defaultValue = "GROUP") String type,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) UUID ownerId,
             @RequestParam(defaultValue = "false") boolean includeDeleted,
@@ -67,14 +66,13 @@ public class AdminChatController {
                     AdminOpsMessages.DM_BROWSE_FORBIDDEN);
         }
         Page<Conversation> page = conversationRepository.adminBrowse(parsed,
-                q == null || q.isBlank() ? null : q.trim(), null, null, null,
+                q == null || q.isBlank() ? null : q.trim(),
                 includeDeleted, ownerId,
                 PageRequest.of(Math.max(0, pageable.getPageNumber()),
                         Pages.clamp(pageable.getPageSize())));
         return ResponseEntity.ok(page.map(c -> new AdminConversationRow(
                 c.getId(), c.getType() != null ? c.getType().name() : null,
-                c.getTitle(), c.getHandle(), c.isPublicChannel(), c.isVerified(),
-                c.getMemberCount(), c.getPostCount(), c.getOwnerId(),
+                c.getTitle(), c.getMemberCount(), c.getOwnerId(),
                 c.getDisappearingSeconds() > 0 ? c.getDisappearingSeconds() : null,
                 c.getCreatedAt(), c.getDeletedAt())));
     }
@@ -89,8 +87,6 @@ public class AdminChatController {
             byType.put(String.valueOf(row[0]), ((Number) row[1]).longValue());
         }
         body.put("conversationsByType", byType);
-        body.put("verifiedChannels",
-                conversationRepository.countByTypeAndVerifiedTrueAndDeletedAtIsNull(ConversationType.CHANNEL));
         body.put("pendingMessageRequests",
                 messageRequestRepository.countByStatus(MessageRequestStatus.PENDING));
         return ResponseEntity.ok(body);

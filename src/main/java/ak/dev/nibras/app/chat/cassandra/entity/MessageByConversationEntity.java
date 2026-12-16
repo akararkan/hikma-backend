@@ -53,10 +53,6 @@ public class MessageByConversationEntity {
     /** Source conversation for a forwarded message, nullable. */
     @Column("forwarded_from")  private UUID forwardedFrom;
     @Column("mentions")        private Set<UUID> mentions;
-    /** Lowercased #hashtags extracted from the body/caption. */
-    @Column("tags")            private Set<String> tags;
-    /** Posting admin's display label on channel posts when "sign messages" is on. */
-    @Column("author_signature") private String authorSignature;
     /** JSON poll payload for {@code POLL} messages (question/options/flags). */
     @Column("poll")            private String poll;
     /** JSON location payload for {@code LOCATION} messages. */
@@ -79,7 +75,7 @@ public class MessageByConversationEntity {
 
     /**
      * True once the message has actually been fanned out — broadcast, bells,
-     * inbox preview, gallery rows, channel counters.
+     * inbox preview, gallery rows.
      *
      * <p>Not derivable from {@code moderationStatus} or {@code editedAt}: a
      * message held at send and later edited looks identical to one that was

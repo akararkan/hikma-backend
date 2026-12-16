@@ -56,8 +56,6 @@ public class GroupMemberService {
     private final ChatMapper mapper;
     private final UserRepository userRepository;
     private final ConversationService conversationService;
-    private final ChannelJoinRequestService joinRequestService;
-    private final ChannelService channelService;
 
     /** Web origin invite share links point at (frontend routes /join/{token}). */
     @org.springframework.beans.factory.annotation.Value("${irc.base-url:https://irc.example.com}")
@@ -67,14 +65,8 @@ public class GroupMemberService {
 
     @Transactional(readOnly = true)
     public Page<MemberResponse> listMembers(UUID conversationId, UUID userId, Pageable pageable) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember me = requireReadableMember(conversationId, userId);
-        // Channels can hide their subscriber list from non-admins (count stays public).
-        if (c.isChannel() && c.channelSettingsOrDefaults().isHiddenSubscribers()
-                && !me.isAdminOrOwner()) {
-            throw new ForbiddenException(
-                    ChatMessages.SUBSCRIBERS_HIDDEN_MSG, ChatMessages.SUBSCRIBERS_HIDDEN);
-        }
         Page<ConversationMember> page = memberRepo.findByConversation(conversationId, pageable);
         Set<UUID> ids = page.getContent().stream().map(m -> m.getId().getUserId()).collect(Collectors.toSet());
         Map<UUID, User> users = ids.isEmpty() ? Map.of()
@@ -86,16 +78,11 @@ public class GroupMemberService {
 
     @Transactional
     public void addMembers(UUID conversationId, UUID actorId, List<UUID> userIds) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
         if (!GroupPermissions.can(actor.getRole(), GroupAction.ADD_MEMBERS, null, c.getGroupSettings())) {
             throw new ForbiddenException(
                     ChatMessages.ADD_MEMBERS_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
-        }
-        if (c.isChannel() && !ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                actor, ak.dev.nibras.app.chat.dto.AdminRights::isCanInviteUsers)) {
-            throw new ForbiddenException(
-                    ChatMessages.ADD_SUBSCRIBERS_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
         }
 
         LinkedHashSet<UUID> candidates = new LinkedHashSet<>(userIds);
@@ -152,7 +139,7 @@ public class GroupMemberService {
 
     @Transactional
     public void removeMember(UUID conversationId, UUID actorId, UUID targetId) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
         ConversationMember target = memberRepo.findMember(conversationId, targetId)
                 .orElseThrow(() -> new ResourceNotFoundException("Member", "userId", targetId));
@@ -177,7 +164,7 @@ public class GroupMemberService {
         if (newRole != MemberRole.ADMIN && newRole != MemberRole.MEMBER) {
             throw new BadRequestException(ChatMessages.ROLE_MUST_BE_ADMIN_OR_MEMBER_MSG);
         }
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
         ConversationMember target = memberRepo.findMember(conversationId, targetId)
                 .orElseThrow(() -> new ResourceNotFoundException("Member", "userId", targetId));
@@ -204,7 +191,7 @@ public class GroupMemberService {
 
     @Transactional
     public void restrictMember(UUID conversationId, UUID actorId, UUID targetId, boolean restricted) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
         ConversationMember target = memberRepo.findMember(conversationId, targetId)
                 .orElseThrow(() -> new ResourceNotFoundException("Member", "userId", targetId));
@@ -223,13 +210,7 @@ public class GroupMemberService {
 
     @Transactional
     public void leave(UUID conversationId, UUID userId) {
-        Conversation c = requireGroupOrChannel(conversationId);
-        if (c.isChannel()) {
-            // Leaving a channel IS unsubscribing — same membership removal,
-            // count decrement and fan-out as DELETE /channels/{id}/subscribe.
-            channelService.unsubscribe(conversationId, userId);
-            return;
-        }
+        Conversation c = requireGroup(conversationId);
         ConversationMember me = requireActiveMember(conversationId, userId);
         if (me.isOwner() && c.getMemberCount() > 1) {
             throw new BadRequestException(ChatMessages.LEAVE_TRANSFER_FIRST_MSG);
@@ -254,7 +235,7 @@ public class GroupMemberService {
 
     @Transactional
     public void transferOwnership(UUID conversationId, UUID actorId, UUID newOwnerId) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = memberRepo.findMember(conversationId, actorId)
                 .orElseThrow(() -> new ForbiddenException(
                         ChatMessages.NOT_A_MEMBER_SHORT_MSG, ChatMessages.NOT_A_MEMBER));
@@ -306,7 +287,6 @@ public class GroupMemberService {
                 .map(i -> new ak.dev.nibras.app.chat.dto.response.InviteLinkInfoResponse(
                         i.getId(), i.getConversationId(), i.getCreatedByUser(), i.getCreatedAt(),
                         i.getExpiresAt(), i.getMaxUses(), i.getUseCount(), i.isRevoked(),
-                        i.isRequiresApproval(),
                         i.getExpiresAt() == null && i.getMaxUses() == null))
                 .toList();
     }
@@ -353,11 +333,6 @@ public class GroupMemberService {
         if (inviteRepo.consumeUse(invite.getId()) == 0) {
             throw new ForbiddenException(ChatMessages.INVITE_INVALID_MSG, ChatMessages.INVITE_INVALID);
         }
-        // Approval-gated link → file a join request instead of joining now.
-        if (invite.isRequiresApproval()) {
-            joinRequestService.file(c, userId, invite.getId());
-            return new ak.dev.nibras.app.chat.dto.response.JoinByTokenResponse("PENDING_APPROVAL", null);
-        }
         if (existing != null) {
             existing.setStatus(MemberStatus.ACTIVE);
             existing.setRole(MemberRole.MEMBER);
@@ -374,17 +349,11 @@ public class GroupMemberService {
                 "JOINED", conversationService.get(c.getId(), userId));
     }
 
-    /** Groups: the permission matrix's CREATE_INVITE; channels additionally need
-     *  the granular {@code canInviteUsers} right. */
+    /** The permission matrix's CREATE_INVITE. */
     private void requireInviteManager(UUID conversationId, UUID actorId) {
-        Conversation c = requireGroupOrChannel(conversationId);
+        Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
         if (!GroupPermissions.can(actor.getRole(), GroupAction.CREATE_INVITE, null, c.getGroupSettings())) {
-            throw new ForbiddenException(
-                    ChatMessages.MANAGE_INVITES_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
-        }
-        if (c.isChannel() && !ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                actor, ak.dev.nibras.app.chat.dto.AdminRights::isCanInviteUsers)) {
             throw new ForbiddenException(
                     ChatMessages.MANAGE_INVITES_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
         }
@@ -400,7 +369,6 @@ public class GroupMemberService {
                 .createdByUser(actorId)
                 .expiresAt(expiresAt)
                 .maxUses(req.getMaxUses())
-                .requiresApproval(req.isRequiresApproval())
                 .build());
         return new InviteLinkResponse(conversationId, token, invite.getExpiresAt(), invite.getMaxUses(),
                 invite.getUseCount(), ak.dev.nibras.app.chat.util.ShareLinks.of(baseUrl, "/join/" + token));
@@ -429,14 +397,13 @@ public class GroupMemberService {
         broadcaster.broadcastTo(userId, evt);
     }
 
-    /** Invite links apply to groups AND channels (a private channel is shared by
-     *  invite link — it has no public @handle URL). */
-    private Conversation requireGroupOrChannel(UUID conversationId) {
+    /** Group-only guard: membership operations don't apply to DIRECT conversations. */
+    private Conversation requireGroup(UUID conversationId) {
         Conversation c = conversationRepo.findById(conversationId)
                 .filter(x -> x.getDeletedAt() == null)
                 .orElseThrow(() -> new ResourceNotFoundException("Conversation", "id", conversationId));
-        if (!c.isGroup() && !c.isChannel()) {
-            throw new BadRequestException(ChatMessages.GROUP_OR_CHANNEL_ONLY_ACTION_MSG);
+        if (!c.isGroup()) {
+            throw new BadRequestException(ChatMessages.GROUP_ONLY_ACTION_MSG);
         }
         return c;
     }

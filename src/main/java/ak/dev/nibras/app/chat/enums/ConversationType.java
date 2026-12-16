@@ -7,7 +7,5 @@ package ak.dev.nibras.app.chat.enums;
  */
 public enum ConversationType {
     DIRECT,
-    GROUP,
-    /** Telegram-style broadcast channel: admins post, everyone else subscribes and reads. */
-    CHANNEL
+    GROUP
 }

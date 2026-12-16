@@ -65,9 +65,6 @@ public class ChatRealtimeEvent {
     // poll.updated — the poll's fresh aggregate state (viewer-neutral)
     private ak.dev.nibras.app.chat.dto.response.PollResponse poll;
 
-    // channel.join_request — sent to admins who can approve
-    private ak.dev.nibras.app.chat.dto.response.JoinRequestResponse joinRequest;
-
     @Builder.Default
     private Instant timestamp = Instant.now();
 }

@@ -31,7 +31,7 @@ public class AnalyticsEventTapConsumer {
 
     private static final String[] ACTOR_KEYS = {
             "actorId", "userId", "followerId", "reactorId", "sharerId", "commenterId",
-            "mentionerId", "uploaderId", "authorId", "initiatorId", "hostId"};
+            "mentionerId", "uploaderId", "authorId"};
 
     private static final Map<String, String> TARGET_KEYS = Map.of(
             "postId", "POST",
@@ -40,9 +40,7 @@ public class AnalyticsEventTapConsumer {
             "answerId", "ANSWER",
             "soundId", "SOUND",
             "commentId", "COMMENT",
-            "channelId", "CHANNEL",
-            "conversationId", "CONVERSATION",
-            "streamId", "STREAM");
+            "conversationId", "CONVERSATION");
 
     private final AnalyticsEventService analyticsEventService;
     private final ObjectMapper objectMapper;

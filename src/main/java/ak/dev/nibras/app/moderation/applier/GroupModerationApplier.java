@@ -2,7 +2,6 @@ package ak.dev.nibras.app.moderation.applier;
 
 import ak.dev.nibras.app.chat.entity.Conversation;
 import ak.dev.nibras.app.chat.repository.ConversationRepository;
-import ak.dev.nibras.app.chat.search.service.ChannelSearchService;
 import ak.dev.nibras.app.chat.util.ChatModeration;
 import ak.dev.nibras.app.moderation.entity.ModerationCase;
 import ak.dev.nibras.app.moderation.enums.ModeratedEntityType;
@@ -16,30 +15,26 @@ import org.springframework.stereotype.Component;
 import java.util.UUID;
 
 /**
- * Releases or hides a channel (or group) whose title/description was held at
- * creation time. Both surfaces share this applier because both are the same unit
- * of text on the same {@code conversations} row — a group is simply a channel
- * nobody can discover.
+ * Releases or hides a group whose title/description was held at creation time.
  *
- * <p>Only the held-on-<em>create</em> case reaches here. Channel and group
- * <em>edits</em> follow the roadmap's strict policy (§5.5) and are refused
- * outright when the verdict is anything but a clear pass, so an edit never leaves
- * unpublished text on a live channel for an applier to resolve. Such a case still
- * settles and still drives this applier — and correctly finds nothing to do,
- * because the wording it scored was never written.</p>
+ * <p>Only the held-on-<em>create</em> case reaches here. Group <em>edits</em>
+ * follow the roadmap's strict policy (§5.5) and are refused outright when the
+ * verdict is anything but a clear pass, so an edit never leaves unpublished text
+ * on a live group for an applier to resolve. Such a case still settles and still
+ * drives this applier — and correctly finds nothing to do, because the wording it
+ * scored was never written.</p>
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class ChannelModerationApplier implements ModerationApplier {
+public class GroupModerationApplier implements ModerationApplier {
 
     private final ConversationRepository conversationRepo;
-    private final ChannelSearchService channelSearch;
     private final ModerationCaseRepository caseRepository;
 
     @Override
     public ModeratedEntityType supports() {
-        return ModeratedEntityType.CHANNEL;
+        return ModeratedEntityType.CONVERSATION;
     }
 
     @Override
@@ -51,10 +46,7 @@ public class ChannelModerationApplier implements ModerationApplier {
 
         c.setModerationStatus(null);
         conversationRepo.save(c);
-        // Deferred publication for a channel is exactly one thing: becoming
-        // discoverable. Members could always see it — it is their own channel.
-        channelSearch.indexAsync(c);
-        log.info("[MODERATION] channel {} approved and listed", c.getId());
+        log.info("[MODERATION] group {} approved", c.getId());
     }
 
     @Override
@@ -63,23 +55,15 @@ public class ChannelModerationApplier implements ModerationApplier {
         if (c == null) return;
         // The strict §5.5 edit policy refuses a title/description that does not
         // clear inline, so the row still carries the PREVIOUSLY APPROVED wording
-        // while that refused revision goes on to settle. Rejecting it must not
-        // de-list a live channel over text nobody ever saw — only content that is
-        // actually held (i.e. whose stored wording is the wording under review)
-        // may be taken down here. An admin reversing an already-applied approval
-        // cannot reach this method at all: ContentModerationService.applyIfNeeded
-        // short-circuits on appliedAt.
+        // while that refused revision goes on to settle. Only content that is
+        // actually held may be taken down here.
         if (!ChatModeration.held(c.getModerationStatus())) return;
         if (ModerationStatus.REJECTED.name().equals(c.getModerationStatus())) return;
         if (superseded(moderationCase)) return;
 
         c.setModerationStatus(ModerationStatus.REJECTED.name());
         conversationRepo.save(c);
-        // The channel is not deleted — its owner and subscribers keep their message
-        // history, and an owner who disputes the call has something to appeal about.
-        // What it loses is reach: no directory entry, no search hit.
-        channelSearch.deleteAsync(c.getId());
-        log.info("[MODERATION] channel {} rejected and de-listed", c.getId());
+        log.info("[MODERATION] group {} rejected", c.getId());
     }
 
     /** A later edit that cleared inline supersedes an older pending verdict. */

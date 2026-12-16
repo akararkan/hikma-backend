@@ -21,8 +21,7 @@ public enum NotificationCategory {
     MENTIONS,
     /** Social: follows, blocks, unblocks, restrictions, connection requests. */
     SOCIAL,
-    /** Chat: new messages, message requests, group adds,
-     *  channel posts and channel membership. */
+    /** Chat: new messages, message requests and group adds. */
     CHAT,
     /** System / account / announcements. */
     SYSTEM;
@@ -64,10 +63,7 @@ public enum NotificationCategory {
     private static final Set<NotificationType> CHAT_TYPES = EnumSet.of(
             NotificationType.NEW_MESSAGE,
             NotificationType.MESSAGE_REQUEST,
-            NotificationType.ADDED_TO_GROUP,
-            NotificationType.CHANNEL_NEW_POST,
-            NotificationType.CHANNEL_JOIN_REQUEST,
-            NotificationType.CHANNEL_JOIN_APPROVED
+            NotificationType.ADDED_TO_GROUP
     );
 
     private static final Set<NotificationType> SYSTEM_TYPES = EnumSet.of(

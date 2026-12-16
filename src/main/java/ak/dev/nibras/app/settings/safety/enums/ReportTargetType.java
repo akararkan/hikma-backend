@@ -12,6 +12,5 @@ public enum ReportTargetType {
     QUESTION,
     ANSWER,
     MESSAGE,
-    CHANNEL,
     STORY
 }

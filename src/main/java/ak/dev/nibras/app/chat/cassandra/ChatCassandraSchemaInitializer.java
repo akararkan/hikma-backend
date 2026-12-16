@@ -65,8 +65,6 @@ public class ChatCassandraSchemaInitializer {
                     reply_to_id     bigint,
                     forwarded_from  uuid,
                     mentions        set<uuid>,
-                    tags            set<text>,
-                    author_signature text,
                     poll            text,
                     location        text,
                     contact         text,
@@ -91,8 +89,6 @@ public class ChatCassandraSchemaInitializer {
                     reply_to_id     bigint,
                     forwarded_from  uuid,
                     mentions        set<uuid>,
-                    tags            set<text>,
-                    author_signature text,
                     poll            text,
                     location        text,
                     contact         text,
@@ -133,7 +129,7 @@ public class ChatCassandraSchemaInitializer {
                 )""".formatted(keyspace));
 
             // Shared-media gallery index: one partition per (conversation, kind),
-            // newest first — "all photos of this channel" without a timeline scan.
+            // newest first — "all photos of this conversation" without a timeline scan.
             session.execute("""
                 CREATE TABLE IF NOT EXISTS %s.media_by_conversation (
                     conversation_id uuid,
@@ -144,28 +140,14 @@ public class ChatCassandraSchemaInitializer {
                     PRIMARY KEY ((conversation_id, kind), message_id, media_index)
                 ) WITH CLUSTERING ORDER BY (message_id DESC, media_index ASC)""".formatted(keyspace));
 
-            // Discussion-group comment index: comments on a channel post are the
-            // linked group's replies to it — one partition per post, newest first.
-            session.execute("""
-                CREATE TABLE IF NOT EXISTS %s.chat_comments_by_post (
-                    post_message_id    bigint,
-                    comment_message_id bigint,
-                    created_at         timestamp,
-                    PRIMARY KEY ((post_message_id), comment_message_id)
-                ) WITH CLUSTERING ORDER BY (comment_message_id DESC)""".formatted(keyspace));
-
             repairMessageByIdColumn();
 
-            // Channel-post columns added after the tables first shipped —
+            // Message columns added after the tables first shipped —
             // CREATE TABLE IF NOT EXISTS never alters an existing table, so an
             // existing keyspace needs an explicit, idempotent ALTER per column.
-            ensureColumn("messages_by_conversation", "tags", "set<text>");
-            ensureColumn("messages_by_conversation", "author_signature", "text");
             ensureColumn("messages_by_conversation", "poll", "text");
             ensureColumn("messages_by_conversation", "location", "text");
             ensureColumn("messages_by_conversation", "contact", "text");
-            ensureColumn("message_by_id", "tags", "set<text>");
-            ensureColumn("message_by_id", "author_signature", "text");
             ensureColumn("message_by_id", "poll", "text");
             ensureColumn("message_by_id", "location", "text");
             ensureColumn("message_by_id", "contact", "text");

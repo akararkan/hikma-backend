@@ -193,7 +193,7 @@ irc:
   doi:
     prefix: "10.12345"
 
-  # The FRONTEND origin that share links (live streams, channels, …) point at —
+  # The FRONTEND origin that share links (group invite links, …) point at —
   # NOT the API. Dev default targets the Vite dev server; override IRC_BASE_URL to
   # the real web origin in prod. A wrong value here mints dead share links.
   base-url: ${IRC_BASE_URL:http://localhost:5173}
@@ -284,8 +284,7 @@ app:
   #          the FCM HTTP v1 API; tokens the provider reports as unregistered
   #          are pruned (token hygiene)
   #   noop — log the intended delivery only (no credentials needed)
-  # Delivery is gated per event by the §8 preference matrix + DND window;
-  # incoming-call rings push directly on the calls_v1 channel.
+  # Delivery is gated per event by the §8 preference matrix + DND window.
   push:
     provider: ${PUSH_PROVIDER:expo}
     expo:
@@ -439,9 +438,7 @@ app:
       qna_question: 30000
       qna_answer: 30000
       chat_message: 10000
-      channel: 30000
-      stream_meta: 30000
-      live_chat: 5000
+      conversation: 30000
       content_annotation: 10000
 
     # §5.3 target auto-decision times — the synchronous budget on the request
@@ -456,9 +453,7 @@ app:
       qna_question: 2000
       qna_answer: 2000
       chat_message: 500
-      channel: 2000
-      stream_meta: 2000
-      live_chat: 300
+      conversation: 2000
       content_annotation: 500
 
     # §5.6 / §20 fallback when the hold window expires with no verdict.
@@ -474,9 +469,7 @@ app:
       qna_question: fail_closed
       qna_answer: fail_closed
       chat_message: fail_closed
-      channel: fail_closed
-      stream_meta: fail_closed
-      live_chat: fail_closed
+      conversation: fail_closed
       content_annotation: fail_closed
 
   cors:

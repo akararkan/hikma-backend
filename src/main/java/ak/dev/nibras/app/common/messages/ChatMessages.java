@@ -19,11 +19,7 @@ public final class ChatMessages {
     public static final String READ_ONLY             = "READ_ONLY";
     public static final String NOT_OWNER             = "NOT_OWNER";
     public static final String CANNOT_ACT_ON_ADMIN   = "CANNOT_ACT_ON_ADMIN";
-    public static final String SUBSCRIBERS_HIDDEN    = "SUBSCRIBERS_HIDDEN";
     public static final String INVITE_INVALID        = "INVITE_INVALID";
-    public static final String PROTECTED_CONTENT     = "PROTECTED_CONTENT";
-    public static final String REACTIONS_DISABLED    = "REACTIONS_DISABLED";
-    public static final String CHANNEL_FROZEN        = "CHANNEL_FROZEN";
     public static final String REQUEST_LIMIT_REACHED = "REQUEST_LIMIT_REACHED";
 
     // ── message text: auth ──────────────────────────────────────────────
@@ -50,10 +46,6 @@ public final class ChatMessages {
             "You are restricted from interacting here.";
     public static final String ADMINS_ONLY_SEND_MSG =
             "Only admins can send messages here.";
-    public static final String CHANNEL_POST_RIGHT_MSG =
-            "You do not have the right to post in this channel.";
-    public static final String CHANNEL_FROZEN_MSG =
-            "Posting in this channel has been suspended by platform moderation.";
     public static final String INTERACTION_NOT_ALLOWED_MSG =
             "This interaction is not allowed.";
     public static final String STRANGER_CAP_REACHED_MSG =
@@ -74,8 +66,6 @@ public final class ChatMessages {
             "A group can start with at most %s members.";
     public static final String GROUP_ONLY_ACTION_MSG =
             "This action applies only to group conversations.";
-    public static final String GROUP_OR_CHANNEL_ONLY_ACTION_MSG =
-            "This action applies only to group or channel conversations.";
     public static final String EDIT_GROUP_INFO_FORBIDDEN_MSG =
             "You cannot edit this group's info.";
     public static final String CHANGE_GROUP_SETTINGS_FORBIDDEN_MSG =
@@ -104,18 +94,10 @@ public final class ChatMessages {
             "A %s payload requires type %s.";
     public static final String TYPED_PAYLOAD_STORE_FAILED_MSG =
             "Could not store the %s payload.";
-    public static final String PROTECTED_CONTENT_MSG =
-            "This channel's content is protected and cannot be forwarded.";
 
     // ── message text: pin / reactions ───────────────────────────────────
     public static final String PIN_GROUP_FORBIDDEN_MSG =
             "You cannot pin messages in this group.";
-    public static final String PIN_CHANNEL_FORBIDDEN_MSG =
-            "You cannot pin posts in this channel.";
-    public static final String REACTIONS_DISABLED_MSG =
-            "Reactions are disabled in this channel.";
-    public static final String REACTION_NOT_ALLOWED_MSG =
-            "This reaction is not allowed in this channel.";
 
     // ── message text: polls ─────────────────────────────────────────────
     public static final String QUIZ_MULTIPLE_ANSWERS_MSG =
@@ -144,10 +126,6 @@ public final class ChatMessages {
     // ── message text: members / roles ───────────────────────────────────
     public static final String ADD_MEMBERS_FORBIDDEN_MSG =
             "You cannot add members to this group.";
-    public static final String ADD_SUBSCRIBERS_FORBIDDEN_MSG =
-            "You cannot add subscribers to this channel.";
-    public static final String SUBSCRIBERS_HIDDEN_MSG =
-            "This channel's subscriber list is hidden.";
     public static final String OWNER_NOT_REMOVABLE_MSG =
             "The owner cannot be removed.";
     public static final String REMOVE_MEMBER_FORBIDDEN_MSG =
@@ -207,7 +185,6 @@ public final class ChatMessages {
     public static final String VAL_STORAGE_KEY_REQUIRED        = "storageKey is required";
     public static final String VAL_EXPIRES_IN_HOURS_POSITIVE   = "expiresInHours must be positive";
     public static final String VAL_MAX_USES_POSITIVE           = "maxUses must be positive";
-    public static final String VAL_VIEWS_BATCH_MAX             = "at most 100 posts per batch";
     public static final String VAL_ROLE_REQUIRED               = "role is required (ADMIN | MEMBER)";
     public static final String VAL_LAST_READ_REQUIRED          = "lastReadMessageId is required";
     public static final String VAL_NEW_OWNER_REQUIRED          = "newOwnerId is required";
@@ -221,7 +198,4 @@ public final class ChatMessages {
     public static final String NOTIF_MESSAGE_REQUEST_BODY  = "%s wants to send you a message";
     public static final String NOTIF_ADDED_TO_GROUP_TITLE  = "Added to a group";
     public static final String NOTIF_MENTIONED_TITLE       = "You were mentioned";
-    public static final String NOTIF_CHANNEL_POST_TITLE    = "New channel post";
-    public static final String NOTIF_JOIN_REQUEST_TITLE    = "Join request";
-    public static final String NOTIF_JOIN_APPROVED_TITLE   = "Request approved";
 }

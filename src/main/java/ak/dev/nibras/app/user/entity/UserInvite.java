@@ -22,7 +22,7 @@ import java.util.UUID;
 
 /**
  * Admin-issued onboarding invite (user-administration.md §3.4) — the platform
- * previously had no user-onboarding invite of any kind (only channel invites).
+ * previously had no user-onboarding invite of any kind.
  * Consuming the opaque token creates the account pre-verified with the
  * invited role via the shared provisioning path.
  */

@@ -21,9 +21,9 @@ public class NoOpPushSender implements PushSender {
 
     @Override
     public boolean send(PushToken token, String title, String body,
-                        Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
-        log.debug("[PUSH-NOOP] would push to {}/{} on channel {} : {} — {} (data {}, dataOnly {})",
-                token.getProvider(), token.getPlatform(), channelId, title, body, data, dataOnly);
+                        Map<String, String> data, String channelId, Integer badge) {
+        log.debug("[PUSH-NOOP] would push to {}/{} on channel {} : {} — {} (data {})",
+                token.getProvider(), token.getPlatform(), channelId, title, body, data);
         return true; // treat as delivered; no provider means no UNREGISTERED signal
     }
 }

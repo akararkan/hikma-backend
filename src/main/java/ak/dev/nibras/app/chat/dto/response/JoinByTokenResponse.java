@@ -1,9 +1,8 @@
 package ak.dev.nibras.app.chat.dto.response;
 
-/** Result of using an invite link: joined immediately, or a join request was
- *  filed and awaits admin approval ({@code conversation} is null then). */
+/** Result of using an invite link: the caller joined the group. */
 public record JoinByTokenResponse(
-        /** JOINED | PENDING_APPROVAL */
+        /** Always JOINED. */
         String status,
         ConversationResponse conversation
 ) {}

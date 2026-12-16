@@ -17,7 +17,6 @@ public record InviteLinkInfoResponse(
         Integer maxUses,
         int useCount,
         boolean revoked,
-        boolean requiresApproval,
         /** No expiry and no use limit. */
         boolean permanent
 ) {}

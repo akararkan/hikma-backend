@@ -40,8 +40,6 @@ public final class PostMessages {
             "Not the post author";
     public static final String STORY_DELETE_AUTHOR_ONLY_MSG =
             "Only the author can delete this story";
-    public static final String VIEWER_LOG_CHANNEL_ADMINS_ONLY_MSG =
-            "Only channel admins can view the viewer log";
     public static final String VIEWER_LOG_AUTHOR_ONLY_MSG =
             "Only the story author can view the viewer log";
     public static final String COMMENT_NOT_FOUND_MSG =

@@ -140,7 +140,7 @@ public enum NotificationKind {
     /** Someone added you to a group conversation. */
     ADDED_TO_GROUP       (PrefCategory.SOCIAL,   false, false),
 
-    /** You were {@code @}-mentioned in a chat message or channel post.
+    /** You were {@code @}-mentioned in a chat message.
      *  High-signal: delivered regardless of the conversation's mute state,
      *  the recipient's presence, or the group size — the whole point of a
      *  ping is to cut through those filters (Telegram semantics). Each
@@ -269,26 +269,6 @@ public enum NotificationKind {
      * per user per day max via the {@code TRENDING_DIGEST:{date}} group key.
      */
     TRENDING_DIGEST     (PrefCategory.TRENDING, false, true),
-
-    // ────────────────────────────────────────────────────────────────────────
-    //  CHAT — CHANNELS (in-app only, like the other chat kinds)
-    // ────────────────────────────────────────────────────────────────────────
-
-    /** A channel you subscribe to published a new post. Fanned out to every
-     *  active, non-muted subscriber by {@code ChannelPostFanoutService}
-     *  (Telegram-style: mute the channel to silence it). Aggregates per
-     *  channel via {@code CHANNEL_NEW_POST:{channelId}} so a posting burst
-     *  renders as one "N new posts" row instead of N rows. In-app only —
-     *  emailing every subscriber per post would be spam. */
-    CHANNEL_NEW_POST     (PrefCategory.SOCIAL, true,  false),
-
-    /** Someone asked to join a channel you administer. Aggregates per channel
-     *  ("@alice and 3 others requested to join") via
-     *  {@code CHANNEL_JOIN_REQUEST:{channelId}}. */
-    CHANNEL_JOIN_REQUEST (PrefCategory.SOCIAL, true,  false),
-
-    /** Your join request was approved — you're in. */
-    CHANNEL_JOIN_APPROVED(PrefCategory.SOCIAL, false, false),
 
     // ────────────────────────────────────────────────────────────────────────
     //  ADMIN / OPS — delivered to staff accounts only

@@ -32,7 +32,7 @@ import ak.dev.nibras.app.chat.repository.MessageRequestRepository;
 import ak.dev.nibras.app.chat.search.service.ChatSearchService;
 import ak.dev.nibras.app.chat.util.ChatBuckets;
 import ak.dev.nibras.app.chat.util.ChatModeration;
-import ak.dev.nibras.app.chat.util.Hashtags;
+import ak.dev.nibras.app.chat.util.MessageLinks;
 import ak.dev.nibras.app.chat.util.SnowflakeIdGenerator;
 import ak.dev.nibras.app.moderation.enums.ModeratedEntityType;
 import ak.dev.nibras.app.moderation.service.ContentModerationService;
@@ -89,7 +89,6 @@ public class MessageService {
     private final ReactionService reactionService;
     private final ChatRealtimeBroadcaster broadcaster;
     private final ChatNotificationService chatNotifications;
-    private final ChannelPostFanoutService channelPostFanout;
     private final PresenceService presence;
     private final UnreadBadgeCache unreadBadge;
     private final ChatMapper mapper;
@@ -103,10 +102,8 @@ public class MessageService {
     private final ak.dev.nibras.app.chat.repository.MessageStarRepository starRepo;
     private final ChatSettingsService chatSettings;
     private final org.springframework.data.cassandra.core.CassandraOperations cassandraOps;
-    private final ChannelPostMetricsService channelMetrics;
     private final PollService pollService;
     private final ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository mediaGalleryRepo;
-    private final ak.dev.nibras.app.chat.cassandra.repository.ChatCommentByPostRepository commentRepo;
     private final ak.dev.nibras.app.chat.repository.ConversationDraftRepository draftRepo;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
     /** Automated text moderation (docs/moderation/) — every user-authored message
@@ -140,7 +137,7 @@ public class MessageService {
             // Permission — group vs direct.
             SendDecision decision = SendDecision.ALLOW;
             UUID directPeer = null;
-            if (convo.isGroup() || convo.isChannel()) {
+            if (convo.isGroup()) {
                 authorizeGroupSend(senderMember, convo);
             } else {
                 directPeer = otherDirectMember(conversationId, senderId);
@@ -199,19 +196,12 @@ public class MessageService {
             catch (Exception ignored) { /* best-effort */ }
 
             if (moderation.held()) {
-                // Everything below publishes the text — comment indexing bumps a
-                // public counter and broadcasts, dispatch delivers the body to every
+                // Everything below publishes the text — dispatch delivers the body to every
                 // member and fires bells. ChatMessageModerationApplier runs the same
                 // block if and when the verdict clears.
                 log.debug("[CHAT] message {} held for moderation ({}), delivery deferred",
                         messageId, moderation.status());
                 return response;
-            }
-
-            // Discussion-group comments: a reply in a channel's linked group to one
-            // of that channel's posts is a comment — index it and bump the count.
-            if (convo.isGroup() && req.getReplyToId() != null) {
-                indexCommentIfDiscussionReply(convo, req.getReplyToId(), messageId);
             }
 
             // Redact the notification/inbox preview for disappearing conversations so
@@ -253,8 +243,6 @@ public class MessageService {
                 .orElseThrow(() -> new ForbiddenException(
                         ChatMessages.SOURCE_MESSAGE_INACCESSIBLE_MSG, ChatMessages.NOT_A_MEMBER));
 
-        // Telegram "protected content": posts of a protected channel cannot be
-        // forwarded out of it.
         Conversation source = conversationRepo.findById(src.getConversationId()).orElse(null);
 
         /* …and must be able to read THIS message. Every read path floors at the
@@ -270,11 +258,6 @@ public class MessageService {
                 || ChatModeration.hiddenFrom(src.getModerationStatus(), src.getSenderId(), senderId)) {
             throw new ResourceNotFoundException("Message", "id", sourceMessageId);
         }
-        boolean sourceIsChannel = source != null && source.isChannel();
-        if (sourceIsChannel && source.channelSettingsOrDefaults().isProtectedContent()) {
-            throw new ForbiddenException(ChatMessages.PROTECTED_CONTENT_MSG,
-                    ChatMessages.PROTECTED_CONTENT);
-        }
 
         Conversation target = conversationRepo.findById(targetConversationId)
                 .filter(c -> c.getDeletedAt() == null)
@@ -285,7 +268,7 @@ public class MessageService {
 
         SendDecision decision = SendDecision.ALLOW;
         UUID directPeer = null;
-        if (target.isGroup() || target.isChannel()) {
+        if (target.isGroup()) {
             authorizeGroupSend(targetMember, target);
         } else {
             directPeer = otherDirectMember(targetConversationId, senderId);
@@ -325,17 +308,6 @@ public class MessageService {
                     src.getPoll(), // forwarded poll keeps the definition; votes start fresh
                     src.getLocation(), src.getContact(), moderation);
 
-            // Channel forward counter (the source post's "shares"). Bumped even when
-            // the copy is held: the applier CANNOT defer it. It resolves the message
-            // from message_by_id, and that row records only forwardedFrom — the
-            // source CONVERSATION — never the source message id, so once this frame
-            // returns the counter's subject is unrecoverable. Crediting a share for a
-            // forward that is later rejected overstates a cosmetic counter by one;
-            // deferring it to a hook that does not exist loses it on every held
-            // forward instead.
-            if (sourceIsChannel) {
-                channelMetrics.onForwarded(src.getConversationId(), sourceMessageId);
-            }
             if (moderation.held()) {
                 log.debug("[CHAT] forward {} held for moderation ({}), delivery deferred",
                         messageId, moderation.status());
@@ -373,17 +345,8 @@ public class MessageService {
             throw new BadRequestException(ChatMessages.EDIT_SYSTEM_MESSAGE_MSG);
         }
         if (!userId.equals(m.getSenderId())) {
-            // Channel posts belong to the channel: any admin with the edit right
-            // may edit them (Telegram's canEditMessages).
-            Conversation convo = conversationRepo.findById(m.getConversationId()).orElse(null);
-            ConversationMember me = memberRepo.findMember(m.getConversationId(), userId).orElse(null);
-            boolean channelAdminEdit = convo != null && convo.isChannel()
-                    && ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                            me, ak.dev.nibras.app.chat.dto.AdminRights::isCanEditMessages);
-            if (!channelAdminEdit) {
-                throw new ForbiddenException(
-                        ChatMessages.EDIT_OWN_MESSAGES_ONLY_MSG, ChatMessages.ACCESS_FORBIDDEN);
-            }
+            throw new ForbiddenException(
+                    ChatMessages.EDIT_OWN_MESSAGES_ONLY_MSG, ChatMessages.ACCESS_FORBIDDEN);
         }
         // §5.5 — an edit re-enters moderation. Without this, blocked text could be
         // laundered in by sending something benign and immediately PATCHing it.
@@ -408,14 +371,6 @@ public class MessageService {
         }
         m.setBody(body);
         m.setEditedAt(now);
-        // Hashtags follow the body. Skipped for disappearing rows (a no-TTL tags
-        // cell would outlive the message).
-        if (ttl <= 0) {
-            Set<String> tags = Hashtags.extract(body);
-            messageRepo.updateTags(m.getConversationId(), m.getBucket(), messageId, tags);
-            messageByIdRepo.updateTags(messageId, tags);
-            m.setTags(tags);
-        }
         // Cassandra keeps exactly one revision of the body, so a borderline edit
         // cannot keep serving the previously approved wording — the roadmap's
         // "strict" option has nothing to serve. The edit is applied and the message
@@ -443,7 +398,7 @@ public class MessageService {
         // A message that was held at send has never been fanned out, so an edit
         // that finally clears it is its FIRST delivery, not an edit broadcast.
         // Sending only MESSAGE_EDITED here would leave it readable on refresh but
-        // never actually delivered: no bell, no inbox preview, no channel counter.
+        // never actually delivered: no bell, no inbox preview.
         if (Boolean.FALSE.equals(m.getDelivered())) {
             publishModeratedMessage(messageId);
             return mapById(messageId, userId);
@@ -473,17 +428,10 @@ public class MessageService {
         Conversation convo = conversationRepo.findById(m.getConversationId()).orElse(null);
         boolean own = userId.equals(m.getSenderId());
         if (!own) {
-            // Group admins/owners may delete anyone's message; channel admins need
-            // the granular delete right.
+            // Group admins/owners may delete anyone's message.
             ConversationMember me = memberRepo.findMember(m.getConversationId(), userId).orElse(null);
-            boolean adminDelete;
-            if (convo != null && convo.isChannel()) {
-                adminDelete = ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                        me, ak.dev.nibras.app.chat.dto.AdminRights::isCanDeleteMessages);
-            } else {
-                adminDelete = convo != null && convo.isGroup() && me != null && me.isActive()
-                        && GroupPermissions.can(me.getRole(), GroupAction.DELETE_ANY_MESSAGE, null, convo.getGroupSettings());
-            }
+            boolean adminDelete = convo != null && convo.isGroup() && me != null && me.isActive()
+                    && GroupPermissions.can(me.getRole(), GroupAction.DELETE_ANY_MESSAGE, null, convo.getGroupSettings());
             if (!adminDelete) {
                 throw new ForbiddenException(
                         ChatMessages.DELETE_MESSAGE_FORBIDDEN_MSG, ChatMessages.ACCESS_FORBIDDEN);
@@ -498,17 +446,7 @@ public class MessageService {
         hiddenRepo.deleteByMessageId(messageId); // and its per-user "delete for me" rows
         if (StringUtils.hasText(m.getPoll())) pollService.clear(messageId); // poll votes + counts
         dropGalleryRows(m);                      // shared-media gallery index rows
-        dropCommentLinks(convo, m);              // discussion-comment index rows
         dropStoredMedia(m);                      // R2 objects (asset-aware, forwards excluded)
-        if (convo != null && convo.isChannel() && !MessageType.SYSTEM.name().equals(m.getType())) {
-            channelMetrics.clear(m.getConversationId(), messageId);          // views/forwards
-            // Only a post that actually counted may be decremented — a post deleted
-            // while still held for moderation was never added to either counter.
-            if (!ChatModeration.held(m.getModerationStatus())) {
-                channelMetrics.postTypeAdjust(m.getConversationId(), m.getType(), -1);
-                conversationRepo.adjustPostCount(m.getConversationId(), -1);
-            }
-        }
 
         List<UUID> recipients = memberRepo.findReadableMemberIds(m.getConversationId());
         broadcaster.broadcast(recipients, ChatRealtimeEvent.builder()
@@ -523,7 +461,6 @@ public class MessageService {
     @Transactional
     public List<ReactionSummary> react(long messageId, UUID userId, String emoji) {
         MessageByIdEntity m = requirePostableMessage(messageId, userId);
-        enforceReactionPolicy(m.getConversationId(), emoji);
         boolean changed = reactionService.react(messageId, userId, emoji);
         if (changed) {
             broadcastReaction(m.getConversationId(), messageId, userId, emoji, true);
@@ -650,28 +587,7 @@ public class MessageService {
             throw new ForbiddenException(
                     ChatMessages.PIN_GROUP_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
         }
-        if (convo.isChannel() && !ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                me, ak.dev.nibras.app.chat.dto.AdminRights::isCanPinMessages)) {
-            throw new ForbiddenException(
-                    ChatMessages.PIN_CHANNEL_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
-        }
         return convo;
-    }
-
-    /** Channel reaction policy — reactions can be disabled or limited to a set of
-     *  emoji by the channel's settings. */
-    private void enforceReactionPolicy(UUID conversationId, String emoji) {
-        Conversation convo = conversationRepo.findById(conversationId).orElse(null);
-        if (convo == null || !convo.isChannel()) return;
-        var settings = convo.channelSettingsOrDefaults();
-        if (!settings.isReactionsEnabled()) {
-            throw new ForbiddenException(
-                    ChatMessages.REACTIONS_DISABLED_MSG, ChatMessages.REACTIONS_DISABLED);
-        }
-        List<String> allowed = settings.getAllowedReactions();
-        if (allowed != null && !allowed.isEmpty() && !allowed.contains(emoji)) {
-            throw new BadRequestException(ChatMessages.REACTION_NOT_ALLOWED_MSG);
-        }
     }
 
     // ── internals ────────────────────────────────────────────────────────────────────
@@ -683,7 +599,7 @@ public class MessageService {
      * <p>{@code moderation} decides whether this is a publication or a hold. On a
      * hold the rows are written with the held marker and every step that pushes
      * the text outward — search indexing, the shared-media gallery, the real inbox
-     * preview, the channel post counters — is skipped;
+     * preview — is skipped;
      * {@code ChatMessageModerationApplier} runs them if the verdict clears.</p>
      */
     private MessageResponse persist(Conversation convo, UUID senderId, long messageId, String type,
@@ -696,24 +612,15 @@ public class MessageService {
         int bucket = ChatBuckets.bucketOf(messageId);
         Instant now = Instant.now();
 
-        // Sender loaded up-front: the response needs it anyway, and a signed
-        // channel post stamps the posting admin's label at write time.
+        // Sender loaded up-front: the response needs it anyway.
         Map<UUID, User> users = loadUsers(Set.of(senderId));
-        boolean channelPost = convo.isChannel() && !MessageType.SYSTEM.name().equals(type);
-        String signature = null;
-        if (channelPost && convo.channelSettingsOrDefaults().isSignMessages()) {
-            User sender = users.get(senderId);
-            signature = sender != null ? "@" + sender.getUsername() : null;
-        }
-        Set<String> tags = Hashtags.extract(body);
-
         MessageByConversationEntity row = MessageByConversationEntity.builder()
                 .conversationId(convo.getId()).bucket(bucket).messageId(messageId)
                 .senderId(senderId).type(type).body(emptyToNull(body))
                 .media(media == null || media.isEmpty() ? null : media)
                 .replyToId(replyToId).forwardedFrom(forwardedFrom)
                 .mentions(mentions == null || mentions.isEmpty() ? null : mentions)
-                .tags(tags).authorSignature(signature).poll(pollJson)
+                .poll(pollJson)
                 .location(locationJson).contact(contactJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
                 // A held row has not been fanned out; the applier flips this when it is.
@@ -725,7 +632,7 @@ public class MessageService {
                 .media(media == null || media.isEmpty() ? null : media)
                 .replyToId(replyToId).forwardedFrom(forwardedFrom)
                 .mentions(mentions == null || mentions.isEmpty() ? null : mentions)
-                .tags(tags).authorSignature(signature).poll(pollJson)
+                .poll(pollJson)
                 .location(locationJson).contact(contactJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
                 // A held row has not been fanned out; the applier flips this when it is.
@@ -769,19 +676,11 @@ public class MessageService {
         // gallery table has no TTL, so its rows must not outlive the message.
         if (ttl <= 0 && !held) writeGalleryRows(convo.getId(), messageId, body, media, now);
 
-        // Channel post accounting — live post count + per-type breakdown. Both are
-        // publicly rendered counts of *live* posts, so a held post is not one yet.
-        if (channelPost && !held) {
-            conversationRepo.adjustPostCount(convo.getId(), +1);
-            channelMetrics.postTypeAdjust(convo.getId(), type, +1);
-        }
-
         ReplyPreview replyPreview = replyToId == null ? null
                 : mapper.toReplyPreview(messageByIdRepo.findById(replyToId).orElse(null));
-        // The send echo carries the freshly-created poll (zero votes) and, for
-        // channel posts, zeroed counters — so clients render without a re-fetch.
+        // The send echo carries the freshly-created poll (zero votes) so clients
+        // render without a re-fetch.
         ChatMapper.MessageExtras extras = new ChatMapper.MessageExtras(
-                channelPost ? 0L : null, channelPost ? 0L : null, channelPost ? 0L : null,
                 pollJson != null ? pollService.renderFor(byId, senderId) : null);
         // The echo goes back to the sender, who always sees their own text even
         // while it is held.
@@ -796,9 +695,9 @@ public class MessageService {
      *
      * <p>{@code SystemMessageService.write} is deliberately absent from this
      * pipeline. It bypasses {@link #persist} and its bodies are platform-composed,
-     * with the only user-controlled part being an embedded group/channel title —
-     * and that title is moderated where it is set ({@code ConversationService} /
-     * {@code ChannelService}), so scoring it again here would double-charge the
+     * with the only user-controlled part being an embedded group title —
+     * and that title is moderated where it is set
+     * ({@code ConversationService}), so scoring it again here would double-charge the
      * same text and produce a second case nobody can act on.</p>
      */
     private ModerationSubmission submissionFor(long messageId, UUID senderId, Conversation convo,
@@ -826,8 +725,7 @@ public class MessageService {
     /**
      * Runs the publication side effects {@link #persist} skipped while a message
      * was held for automated moderation: search indexing, the shared-media gallery,
-     * the real inbox preview, channel post accounting, discussion-comment indexing,
-     * delivery and bells.
+     * the real inbox preview, delivery and bells.
      *
      * <p>Called by {@code ChatMessageModerationApplier} once a deferred verdict
      * lands, so there is exactly one implementation of the delivery fan-out rather
@@ -869,13 +767,6 @@ public class MessageService {
         Instant createdAt = m.getCreatedAt() != null ? m.getCreatedAt() : Instant.now();
         if (!disappearing) {
             writeGalleryRows(convo.getId(), messageId, m.getBody(), m.getMedia(), createdAt);
-        }
-        if (convo.isChannel() && !MessageType.SYSTEM.name().equals(m.getType())) {
-            conversationRepo.adjustPostCount(convo.getId(), +1);
-            channelMetrics.postTypeAdjust(convo.getId(), m.getType(), +1);
-        }
-        if (convo.isGroup() && m.getReplyToId() != null) {
-            indexCommentIfDiscussionReply(convo, m.getReplyToId(), messageId);
         }
 
         String preview = disappearing
@@ -923,7 +814,7 @@ public class MessageService {
                             .build());
                 }
             }
-            if (Hashtags.hasLink(body)) {
+            if (MessageLinks.hasLink(body)) {
                 rows.add(ak.dev.nibras.app.chat.cassandra.entity.MediaByConversationEntity.builder()
                         .conversationId(conversationId).kind("LINK")
                         .messageId(messageId).mediaIndex(0).createdAt(now)
@@ -932,35 +823,6 @@ public class MessageService {
             if (!rows.isEmpty()) mediaGalleryRepo.saveAll(rows);
         } catch (Exception e) {
             log.debug("[CHAT] gallery index write failed for {}: {}", messageId, e.getMessage());
-        }
-    }
-
-    /** Comment-index cleanup on delete: a deleted comment decrements its post's
-     *  count; a deleted channel post drops its whole comment index (the comment
-     *  messages themselves stay in the discussion group's log). */
-    private void dropCommentLinks(Conversation convo, MessageByIdEntity m) {
-        try {
-            if (convo == null) return;
-            if (convo.isChannel()) {
-                commentRepo.deleteAllForPost(m.getMessageId());
-                return;
-            }
-            if (convo.isGroup() && m.getReplyToId() != null) {
-                Conversation channel = conversationRepo.findByLinkedGroupId(convo.getId()).orElse(null);
-                if (channel == null) return;
-                MessageByIdEntity post = messageByIdRepo.findById(m.getReplyToId()).orElse(null);
-                if (post == null || !channel.getId().equals(post.getConversationId())) return;
-                commentRepo.deleteOne(m.getReplyToId(), m.getMessageId());
-                channelMetrics.onCommentDelta(m.getReplyToId(), -1);
-                broadcaster.broadcast(memberRepo.findActiveMemberIds(channel.getId()),
-                        ChatRealtimeEvent.builder()
-                                .eventType(ChatRealtimeEventType.MESSAGE_COMMENT)
-                                .conversationId(channel.getId())
-                                .messageId(m.getReplyToId()).added(false)
-                                .build());
-            }
-        } catch (Exception e) {
-            log.debug("[CHAT] comment index cleanup failed for {}: {}", m.getMessageId(), e.getMessage());
         }
     }
 
@@ -998,7 +860,7 @@ public class MessageService {
                     if (StringUtils.hasText(ref.getKind())) kinds.add(ref.getKind());
                 }
             }
-            if (Hashtags.hasLink(m.getBody())) kinds.add("LINK");
+            if (MessageLinks.hasLink(m.getBody())) kinds.add("LINK");
             for (String kind : kinds) {
                 mediaGalleryRepo.deleteForMessage(m.getConversationId(), kind, m.getMessageId());
             }
@@ -1074,7 +936,7 @@ public class MessageService {
                 String label = labelOf(response);
                 for (UUID r : targets) {
                     chatNotifications.notifyMessageMention(r, senderId, conversationId,
-                            label, preview, convo.isChannel(), convo.getTitle());
+                            label, preview);
                 }
                 mentionBelled = targets;
             }
@@ -1085,18 +947,6 @@ public class MessageService {
         if (decision == SendDecision.ROUTE_TO_REQUEST) {
             if (requestJustCreated) {
                 chatNotifications.notifyMessageRequest(directPeer, senderId, conversationId, labelOf(response));
-            }
-        } else if (decision == SendDecision.ALLOW && convo.isChannel()) {
-            // Channel posts bell EVERY active, non-muted subscriber at any channel
-            // size (aggregated per channel) — like POST_NEW, a
-            // channel post is content, not a conversation turn, so it is not
-            // gated on presence or the small-conversation cutoff. The fan-out
-            // service pages by keyset and honors mute in the query itself.
-            if (smallEnough) {
-                unreadBadge.invalidateAll(recipients.stream().filter(r -> !r.equals(senderId)).toList());
-            }
-            if (!silent) {
-                channelPostFanout.fanoutChannelPost(convo, senderId, preview, mentionBelled);
             }
         } else if (decision == SendDecision.ALLOW && smallEnough) {
             String label = labelOf(response);
@@ -1129,19 +979,6 @@ public class MessageService {
         if (!GroupPermissions.can(member.getRole(), GroupAction.SEND_MESSAGE, null, convo.getGroupSettings())) {
             throw new ForbiddenException(ChatMessages.ADMINS_ONLY_SEND_MSG, ChatMessages.ADMINS_ONLY);
         }
-        // Channels: an admin additionally needs the granular post right.
-        if (convo.isChannel() && !ak.dev.nibras.app.chat.permission.ChannelRights.can(
-                member, ak.dev.nibras.app.chat.dto.AdminRights::isCanPostMessages)) {
-            throw new ForbiddenException(ChatMessages.CHANNEL_POST_RIGHT_MSG, ChatMessages.ADMINS_ONLY);
-        }
-        // Platform-admin freeze (chat-channels-live.md §6): outranks every
-        // channel-local right, including the owner's.
-        if (convo.isChannel() && convo.getChannelSettings() != null
-                && convo.getChannelSettings().isFrozenByAdmin()) {
-            throw new ForbiddenException(
-                    ChatMessages.CHANNEL_FROZEN_MSG,
-                    ChatMessages.CHANNEL_FROZEN);
-        }
         // Slow mode: non-admin group members get one message per window.
         if (convo.isGroup() && convo.getGroupSettings() != null && !member.isAdminOrOwner()) {
             int slow = convo.getGroupSettings().getSlowModeSeconds();
@@ -1165,33 +1002,6 @@ public class MessageService {
             return objectMapper.writeValueAsString(payload);
         } catch (Exception e) {
             throw new BadRequestException(ChatMessages.TYPED_PAYLOAD_STORE_FAILED_MSG.formatted(field));
-        }
-    }
-
-    /** If {@code group} is a channel's discussion group and {@code replyToId} is a
-     *  post of that channel, index the new message as a comment on the post. */
-    private void indexCommentIfDiscussionReply(Conversation group, long replyToId, long commentId) {
-        try {
-            Conversation channel = conversationRepo.findByLinkedGroupId(group.getId()).orElse(null);
-            if (channel == null) return;
-            MessageByIdEntity post = messageByIdRepo.findById(replyToId).orElse(null);
-            if (post == null || !channel.getId().equals(post.getConversationId())
-                    || Boolean.TRUE.equals(post.getDeleted())) {
-                return;
-            }
-            commentRepo.save(ak.dev.nibras.app.chat.cassandra.entity.ChatCommentByPostEntity.builder()
-                    .postMessageId(replyToId).commentMessageId(commentId)
-                    .createdAt(Instant.now())
-                    .build());
-            channelMetrics.onCommentDelta(replyToId, +1);
-            broadcaster.broadcast(memberRepo.findActiveMemberIds(channel.getId()),
-                    ChatRealtimeEvent.builder()
-                            .eventType(ChatRealtimeEventType.MESSAGE_COMMENT)
-                            .conversationId(channel.getId())
-                            .messageId(replyToId).added(true)
-                            .build());
-        } catch (Exception e) {
-            log.debug("[CHAT] comment index failed for {}: {}", commentId, e.getMessage());
         }
     }
 
@@ -1343,7 +1153,7 @@ public class MessageService {
         return new MessageResponse(existingId, conversationId, senderId, null, null,
                 req.getType() != null ? req.getType().name() : MessageType.TEXT.name(),
                 req.getBody(), List.of(), req.getReplyToId(), null, null, null, List.of(),
-                null, false, null, Instant.now(), false, null, null, null, null, null, null, null, null);
+                null, false, null, Instant.now(), false, null, null, null);
     }
 
     private String previewOf(String body, String type, List<MediaRef> media) {

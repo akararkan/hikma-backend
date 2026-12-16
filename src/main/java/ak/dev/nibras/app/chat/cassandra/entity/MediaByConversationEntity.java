@@ -12,7 +12,7 @@ import java.util.UUID;
 
 /**
  * The shared-media gallery index — one partition per {@code (conversation, kind)}
- * clustered newest-first, so "all photos in this channel" is a single-partition
+ * clustered newest-first, so "all photos in this conversation" is a single-partition
  * slice with no timeline scan. A row is written per attachment on send (plus a
  * {@code LINK} row when the body contains a URL) and removed on delete.
  */

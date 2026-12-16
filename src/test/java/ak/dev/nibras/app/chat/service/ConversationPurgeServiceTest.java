@@ -2,11 +2,8 @@ package ak.dev.nibras.app.chat.service;
 
 import ak.dev.nibras.app.admin.chat.LegalHold;
 import ak.dev.nibras.app.admin.chat.LegalHoldRepository;
-import ak.dev.nibras.app.chat.cassandra.entity.ChatCommentByPostEntity;
 import ak.dev.nibras.app.chat.cassandra.entity.MediaRef;
 import ak.dev.nibras.app.chat.cassandra.entity.MessageByConversationEntity;
-import ak.dev.nibras.app.chat.cassandra.entity.MessageByIdEntity;
-import ak.dev.nibras.app.chat.cassandra.repository.ChatCommentByPostRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByConversationRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByIdRepository;
@@ -15,7 +12,6 @@ import ak.dev.nibras.app.chat.enums.ConversationType;
 import ak.dev.nibras.app.chat.enums.ScheduledMessageStatus;
 import ak.dev.nibras.app.chat.repository.ConversationDraftRepository;
 import ak.dev.nibras.app.chat.repository.ConversationInviteRepository;
-import ak.dev.nibras.app.chat.repository.ConversationJoinRequestRepository;
 import ak.dev.nibras.app.chat.repository.ConversationMemberRepository;
 import ak.dev.nibras.app.chat.repository.ConversationPinRepository;
 import ak.dev.nibras.app.chat.repository.ConversationRepository;
@@ -23,7 +19,6 @@ import ak.dev.nibras.app.chat.repository.HiddenMessageRepository;
 import ak.dev.nibras.app.chat.repository.MessageRequestRepository;
 import ak.dev.nibras.app.chat.repository.MessageStarRepository;
 import ak.dev.nibras.app.chat.repository.ScheduledMessageRepository;
-import ak.dev.nibras.app.chat.search.service.ChannelSearchService;
 import ak.dev.nibras.app.chat.search.service.ChatSearchService;
 import ak.dev.nibras.app.media.service.MediaIngestService;
 import org.junit.jupiter.api.DisplayName;
@@ -44,11 +39,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -58,7 +51,7 @@ import static org.mockito.Mockito.when;
  * The purge's DECISION logic — the retire vetoes, the revive escape hatches,
  * the {@code beginPurge} gate (including the directKey fence and the
  * legal-hold guard), the finalize guards, and the per-message storage fan-out
- * (most importantly: forwarded copies and channel media keep their objects).
+ * (most importantly: forwarded copies keep their objects).
  */
 @ExtendWith(MockitoExtension.class)
 class ConversationPurgeServiceTest {
@@ -68,7 +61,6 @@ class ConversationPurgeServiceTest {
     @Mock private MessageByConversationRepository messageRepo;
     @Mock private MessageByIdRepository messageByIdRepo;
     @Mock private MediaByConversationRepository mediaGalleryRepo;
-    @Mock private ChatCommentByPostRepository commentRepo;
     @Mock private ConversationPinRepository pinRepo;
     @Mock private MessageStarRepository starRepo;
     @Mock private HiddenMessageRepository hiddenRepo;
@@ -76,12 +68,9 @@ class ConversationPurgeServiceTest {
     @Mock private ScheduledMessageRepository scheduledRepo;
     @Mock private MessageRequestRepository requestRepo;
     @Mock private ConversationInviteRepository inviteRepo;
-    @Mock private ConversationJoinRequestRepository joinRequestRepo;
     @Mock private ReactionService reactionService;
     @Mock private PollService pollService;
     @Mock private ChatSearchService chatSearch;
-    @Mock private ChannelSearchService channelSearch;
-    @Mock private ChannelPostMetricsService channelMetrics;
     @Mock private MediaIngestService mediaIngest;
     @Mock private LegalHoldRepository legalHoldRepo;
 
@@ -199,7 +188,7 @@ class ConversationPurgeServiceTest {
     @Test
     @DisplayName("beginPurge: an OPEN/APPROVED legal hold retains the conversation")
     void begin_skipsHeldConversation() {
-        when(conversationRepo.lockById(convId)).thenReturn(Optional.of(retired(ConversationType.CHANNEL)));
+        when(conversationRepo.lockById(convId)).thenReturn(Optional.of(retired(ConversationType.GROUP)));
         when(legalHoldRepo.existsByConversationIdAndStatusIn(eq(convId), anyCollection())).thenReturn(true);
         assertThat(service.beginPurge(convId)).isEqualTo(ConversationPurgeService.PurgeGate.SKIP_HELD);
     }
@@ -256,25 +245,7 @@ class ConversationPurgeServiceTest {
         verify(scheduledRepo).deleteAllForConversation(convId);
         verify(requestRepo).deleteAllForConversation(convId);
         verify(inviteRepo).deleteAllForConversation(convId);
-        verify(joinRequestRepo).deleteAllForConversation(convId);
     }
-
-    @Test
-    @DisplayName("finalizePurge: purging a discussion group unlinks its surviving channel")
-    void finalize_unlinksDiscussionChannel() {
-        Conversation group = retired(ConversationType.GROUP);
-        when(conversationRepo.lockById(convId)).thenReturn(Optional.of(group));
-        Conversation channel = Conversation.builder()
-                .id(UUID.randomUUID()).type(ConversationType.CHANNEL).linkedGroupId(convId).build();
-        when(conversationRepo.findByLinkedGroupId(convId)).thenReturn(Optional.of(channel));
-
-        assertThat(service.finalizePurge(convId)).isTrue();
-
-        assertThat(channel.getLinkedGroupId()).isNull();
-        verify(conversationRepo).save(channel);
-    }
-
-    // ── sweepStorage ────────────────────────────────────────────────────────────
 
     @Test
     @DisplayName("sweep: forwarded messages keep their media objects; own messages lose theirs")
@@ -300,79 +271,6 @@ class ConversationPurgeServiceTest {
     }
 
     @Test
-    @DisplayName("sweep: channel media is NEVER deleted (forwards share the refs); comment index + metrics go, SYSTEM rows skipped")
-    void sweep_channelPostFanout() {
-        Conversation channel = convo(ConversationType.CHANNEL);
-        MessageByConversationEntity post = row(10L);
-        post.setMedia(List.of(MediaRef.builder().kind("IMAGE").storageKey("media/z/10.jpg").build()));
-        MessageByConversationEntity systemRow = row(11L);
-        systemRow.setType("SYSTEM");
-        when(messageRepo.firstPage(eq(convId), anyInt(), anyInt()))
-                .thenReturn(List.of(post, systemRow)).thenReturn(List.of());
-
-        assertThat(service.sweepStorage(channel)).isTrue();
-
-        verify(mediaIngest, never()).deleteByStorageKey(anyString());
-        verify(commentRepo).deleteAllForPost(10L);
-        verify(commentRepo, never()).deleteAllForPost(11L);
-        verify(channelMetrics).clearStrict(convId, 10L);
-        verify(channelMetrics, never()).clearStrict(convId, 11L);
-        verify(channelMetrics).purgeChannel(convId);
-        verify(channelSearch).deleteAsync(convId);
-    }
-
-    @Test
-    @DisplayName("sweep: a discussion-group comment retires its row in the CHANNEL's index (point-read guarded)")
-    void sweep_discussionCommentCleansChannelIndex() {
-        Conversation group = convo(ConversationType.GROUP);
-        UUID channelId = UUID.randomUUID();
-        Conversation channel = Conversation.builder().id(channelId).type(ConversationType.CHANNEL).build();
-        when(conversationRepo.findByLinkedGroupId(convId)).thenReturn(Optional.of(channel));
-
-        MessageByConversationEntity comment = row(21L);
-        comment.setReplyToId(20L);                        // the channel post
-        MessageByConversationEntity plainReply = row(23L);
-        plainReply.setReplyToId(22L);                     // an ordinary in-group reply
-        when(messageRepo.firstPage(eq(convId), anyInt(), anyInt()))
-                .thenReturn(List.of(comment, plainReply)).thenReturn(List.of());
-        MessageByIdEntity channelPost = new MessageByIdEntity();
-        channelPost.setConversationId(channelId);
-        MessageByIdEntity groupMessage = new MessageByIdEntity();
-        groupMessage.setConversationId(convId);
-        when(messageByIdRepo.findById(20L)).thenReturn(Optional.of(channelPost));
-        when(messageByIdRepo.findById(22L)).thenReturn(Optional.of(groupMessage));
-        when(commentRepo.findOne(20L, 21L)).thenReturn(Optional.of(new ChatCommentByPostEntity()));
-
-        assertThat(service.sweepStorage(group)).isTrue();
-
-        verify(commentRepo).deleteOne(20L, 21L);
-        verify(channelMetrics).onCommentDelta(20L, -1);
-        verify(commentRepo, never()).deleteOne(eq(22L), anyLong());
-    }
-
-    @Test
-    @DisplayName("sweep re-run: a comment whose index row is already gone must not re-decrement the counter")
-    void sweep_resweptCommentDoesNotDoubleDecrement() {
-        Conversation group = convo(ConversationType.GROUP);
-        UUID channelId = UUID.randomUUID();
-        when(conversationRepo.findByLinkedGroupId(convId))
-                .thenReturn(Optional.of(Conversation.builder().id(channelId).type(ConversationType.CHANNEL).build()));
-        MessageByConversationEntity comment = row(21L);
-        comment.setReplyToId(20L);
-        when(messageRepo.firstPage(eq(convId), anyInt(), anyInt()))
-                .thenReturn(List.of(comment)).thenReturn(List.of());
-        MessageByIdEntity channelPost = new MessageByIdEntity();
-        channelPost.setConversationId(channelId);
-        when(messageByIdRepo.findById(20L)).thenReturn(Optional.of(channelPost));
-        when(commentRepo.findOne(20L, 21L)).thenReturn(Optional.empty());   // first sweep took it
-
-        assertThat(service.sweepStorage(group)).isTrue();
-
-        verify(commentRepo, never()).deleteOne(anyLong(), anyLong());
-        verify(channelMetrics, never()).onCommentDelta(anyLong(), anyLong());
-    }
-
-    @Test
     @DisplayName("sweep: an ES delete failure defers the bucket — the ids survive for the re-sweep")
     void sweep_esFailureKeepsBucket() {
         Conversation dm = convo(ConversationType.DIRECT);
@@ -395,8 +293,6 @@ class ConversationPurgeServiceTest {
         Conversation dm = convo(ConversationType.DIRECT);
         when(messageRepo.firstPage(eq(convId), anyInt(), anyInt()))
                 .thenThrow(new RuntimeException("cassandra down"));
-        // Later steps still run (idempotent partial progress) — stub leniently.
-        lenient().when(conversationRepo.findByLinkedGroupId(any())).thenReturn(Optional.empty());
 
         assertThat(service.sweepStorage(dm)).isFalse();
 

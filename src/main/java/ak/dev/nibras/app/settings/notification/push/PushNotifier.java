@@ -83,7 +83,7 @@ public class PushNotifier {
             if (href != null) data.put("href", href);
 
             dispatch(userId, title, body, data, channelFor(kind),
-                    unreadCount == null ? null : unreadCount.intValue(), false);
+                    unreadCount == null ? null : unreadCount.intValue());
         } catch (Exception e) {
             log.debug("[PUSH] deliver {} → user {} skipped: {}", kind, userId, e.getMessage());
         }
@@ -92,10 +92,10 @@ public class PushNotifier {
     // ── internals ──────────────────────────────────────────────────────────
 
     private void dispatch(UUID userId, String title, String body,
-                          Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
+                          Map<String, String> data, String channelId, Integer badge) {
         List<PushToken> tokens = tokenRepo.findByUserId(userId);
         if (tokens.isEmpty()) return;
-        List<PushToken> dead = pushSender.sendAll(tokens, title, body, data, channelId, badge, dataOnly);
+        List<PushToken> dead = pushSender.sendAll(tokens, title, body, data, channelId, badge);
         for (PushToken t : dead) {
             try {
                 tokenService.deleteByToken(t.getToken());
@@ -111,7 +111,7 @@ public class PushNotifier {
      *  everything else default. */
     private static String channelFor(NotificationKind kind) {
         return switch (kind) {
-            case NEW_MESSAGE, MESSAGE_REQUEST, MESSAGE_MENTION, CHANNEL_NEW_POST -> CHANNEL_MESSAGES;
+            case NEW_MESSAGE, MESSAGE_REQUEST, MESSAGE_MENTION -> CHANNEL_MESSAGES;
             default -> CHANNEL_DEFAULT;
         };
     }

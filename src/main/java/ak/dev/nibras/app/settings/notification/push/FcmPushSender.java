@@ -119,7 +119,7 @@ public class FcmPushSender implements PushSender {
 
     @Override
     public boolean send(PushToken token, String title, String body,
-                        Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
+                        Map<String, String> data, String channelId, Integer badge) {
         if (!isFcmToken(token)) return true;   // not ours to deliver — or to prune
         if (privateKey == null) return true;   // unconfigured: warned once at startup
         String bearer;
@@ -141,7 +141,7 @@ public class FcmPushSender implements PushSender {
                     .header("Authorization", "Bearer " + bearer)
                     .POST(HttpRequest.BodyPublishers.ofString(
                             objectMapper.writeValueAsString(
-                                    message(token, title, body, data, channelId, badge, dataOnly))))
+                                    message(token, title, body, data, channelId, badge))))
                     .build();
             HttpResponse<String> http = httpClient.send(request,
                     HttpResponse.BodyHandlers.ofString());
@@ -192,37 +192,25 @@ public class FcmPushSender implements PushSender {
     // ── message body ───────────────────────────────────────────────────────
 
     /** One FCM v1 message. Sound is 'default' — per-channel sounds are the client's
-     *  Android channel configuration, keyed by {@code channel_id}.
-     *
-     *  <p>{@code dataOnly} omits the top-level {@code notification} block (and
-     *  the {@code android.notification} block, which only has meaning
-     *  alongside one) entirely — title/body still ride inside {@code data} so
-     *  a client background task can build its own UI. A message WITH a
-     *  {@code notification} block is auto-rendered by the OS on a killed
-     *  Android app, which never gives client JS a chance to run; a data-only
-     *  message is the only shape that does.</p> */
+     *  Android channel configuration, keyed by {@code channel_id}. */
     private ObjectNode message(PushToken t, String title, String body,
-                               Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
+                               Map<String, String> data, String channelId, Integer badge) {
         ObjectNode root = objectMapper.createObjectNode();
         ObjectNode msg = root.putObject("message");
         msg.put("token", t.getToken());
-        if (!dataOnly) {
-            ObjectNode notification = msg.putObject("notification");
-            notification.put("title", title);
-            notification.put("body", body);
-        }
+        ObjectNode notification = msg.putObject("notification");
+        notification.put("title", title);
+        notification.put("body", body);
         if (data != null && !data.isEmpty()) {
             ObjectNode d = msg.putObject("data");
             data.forEach((k, v) -> { if (v != null) d.put(k, v); });
         }
         ObjectNode android = msg.putObject("android");
         android.put("priority", "high");
-        if (!dataOnly) {
-            ObjectNode androidNotification = android.putObject("notification");
-            if (channelId != null) androidNotification.put("channel_id", channelId);
-            androidNotification.put("sound", "default");
-            if (badge != null) androidNotification.put("notification_count", badge);
-        }
+        ObjectNode androidNotification = android.putObject("notification");
+        if (channelId != null) androidNotification.put("channel_id", channelId);
+        androidNotification.put("sound", "default");
+        if (badge != null) androidNotification.put("notification_count", badge);
         return root;
     }
 

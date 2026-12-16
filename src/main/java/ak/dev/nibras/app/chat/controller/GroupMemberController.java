@@ -129,8 +129,7 @@ public class GroupMemberController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Join a group/channel via an invite token. {@code status} is JOINED, or
-     *  PENDING_APPROVAL when the link requires admin approval. */
+    /** Join a group via an invite token. {@code status} is JOINED. */
     @PostMapping("/join")
     public ResponseEntity<ak.dev.nibras.app.chat.dto.response.JoinByTokenResponse> join(
             @Valid @RequestBody JoinByTokenRequest req,

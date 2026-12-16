@@ -192,7 +192,7 @@ public class ContentModerationService {
 
     /**
      * For surfaces that have <b>no held representation</b> — share captions,
-     * highlight titles, story-poll prose, channel admin labels, research and Q&amp;A
+     * highlight titles, story-poll prose, research and Q&amp;A
      * sub-resource text. These rows carry no status column and have no
      * {@link ModerationApplier}, so nothing would ever revisit a held verdict:
      * anything but a clean pass has to be refused at the door or it publishes

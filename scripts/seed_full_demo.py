@@ -23,9 +23,6 @@ Covers, in order:
    8  qna              questions, answers, re-answers, sources, accept
    9  chat/direct      DMs, every MessageType, reactions, stars, pins, forwards
   10  chat/groups      groups, members, roles, invite links, restrictions
-  11  chat/channels    broadcast channels, subscribers, posts, views, comments
-  12  calls            voice/video: accepted, declined (missed), ended
-  13  live streams     go live, viewers, chat, gifts, stage guests, end
   14  safety           reports across every target type (moderation queue)
   15  settings         privacy, notifications, DND, consent, policies, presence
   16  traffic          feed/search/trending reads → analytics + search logs
@@ -753,42 +750,6 @@ GROUP_LINES = [
     "These are excellent, barakallahu feek.",
 ]
 
-CHANNEL_POSTS = [
-    "📢 **Reading room opening** — The IRC reading room opens on the 1st. Six "
-    "hundred catalogued volumes, forty rare Ottoman-period prints. Booking opens "
-    "next week.",
-    "📄 **New paper published** — 'Istihsan in the Hanafi School: A Reassessment' "
-    "is now live on the platform. Open access, full apparatus included.",
-    "🎓 **Call for papers** — The annual IRC conference is accepting abstracts on "
-    "Islamic legal theory and manuscript studies until the end of next month.",
-    "📚 **Acquisition** — We have acquired a complete set of the Süleymaniye "
-    "catalogue. Available in the reading room from next week.",
-    "🔴 **Live session tonight** — Prof. Al-Faruqi on the structure of legal "
-    "disagreement. 8pm, streamed on the platform.",
-    "📝 **Style guide update** — The citation guide has been revised. Manuscript "
-    "sigla now follow the Cairo convention throughout. Please update drafts in "
-    "progress.",
-    "🗓 **Reading circle** — The usul reading circle meets Thursdays at 7pm. "
-    "Currently working through al-Muwafaqat vol. 2.",
-    "🏅 **Congratulations** — Dr. Al-Ansari's hadith methodology paper has been "
-    "accepted for publication. A summary thread follows next week.",
-]
-
-LIVE_CHAT = [
-    "Assalamu alaikum from Cairo 🇪🇬",
-    "Can you repeat the last point about the isnad?",
-    "This is excellent, jazak Allah khayran",
-    "Audio is clear here 👍",
-    "Watching from Kuala Lumpur",
-    "Will this be recorded?",
-    "The slide reference please?",
-    "Barakallahu feek ya shaykh",
-    "Question: how does this apply to the Maliki position?",
-    "Salam from London",
-    "👏👏👏",
-    "Following from Istanbul",
-]
-
 SOUNDS = [
     ("Adhan — Makkah", "Sheikh Ali Mullah", "QURAN_RECITATION", 210),
     ("Surah Ar-Rahman", "Sheikh Abdul Basit", "QURAN_RECITATION", 780),
@@ -830,10 +791,7 @@ class World:
         self.answers = []
         self.dms = []            # conversation ids
         self.groups = []
-        self.channels = []
         self.messages = []       # dicts: id, convId, author
-        self.streams = []
-        self.calls = []
         self.highlights = []
 
     def u(self, key):
@@ -2148,266 +2106,6 @@ def phase10_groups():
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  PHASE 11 — CHANNELS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def phase11_channels():
-    phase("PHASE 11 — CHANNELS  ·  broadcast, subscribers, posts, views, comments")
-
-    W.channels.clear()    # this phase owns W.channels (see phase 9)
-
-    specs = [
-        ("IRC Announcements", "Official announcements from the Islamic Research Center.",
-         "ircnews", "Institutional", "admin"),
-        ("Usul al-Fiqh Daily", "One legal-theory note a day.",
-         "usuldaily", "Education", "sh_ahmad"),
-        ("Manuscript Finds", "Codicology, provenance, and new acquisitions.",
-         "mssfinds", "Research", "r_fatima"),
-    ]
-    reused = 0
-    for title, desc, handle, cat, owner in specs:
-        existing = API.get("/api/v1/channels/by-handle/%s" % handle, W.tok(owner),
-                           quiet=True)
-        if isinstance(existing, dict) and existing.get("id"):
-            W.channels.append(dict(id=existing["id"], owner=owner,
-                                   title=title, handle=handle))
-            reused += 1
-            continue
-        res = API.post("/api/v1/channels", W.tok(owner),
-                       json_body=dict(title=title, description=desc, handle=handle,
-                                      publicChannel=True, category=cat),
-                       label="channel %s" % title, quiet=True)
-        if res and res.get("id"):
-            W.channels.append(dict(id=res["id"], owner=owner, title=title, handle=handle))
-    ok("%d channels (%d new, %d reused)" % (len(W.channels),
-                                            len(W.channels) - reused, reused))
-
-    subs = 0
-    for ch in W.channels:
-        ch["subs"] = []
-        for k in [x for x in W.keys if x != ch["owner"]]:
-            if random.random() < 0.85:
-                if API.post("/api/v1/channels/%s/subscribe" % ch["id"], W.tok(k),
-                            quiet=True) is not None:
-                    subs += 1
-                    ch["subs"].append(k)
-    ok("%d channel subscriptions" % subs)
-
-    posts = views = comments = 0
-    for ch in W.channels:
-        ch["posts"] = []
-        for i, text in enumerate(CHANNEL_POSTS):
-            body = dict(clientNonce=nonce(), type="TEXT", body=text)
-            if i % 3 == 1:
-                body = dict(clientNonce=nonce(), type="IMAGE", body=text,
-                            media=[media_ref("IMAGE", 20 + i)])
-            res = API.post("/api/v1/conversations/%s/messages" % ch["id"],
-                           W.tok(ch["owner"]), json_body=body,
-                           label="channel post", quiet=True)
-            if mid(res):
-                posts += 1
-                ch["posts"].append(mid(res))
-        # a channel poll
-        pres = API.post("/api/v1/conversations/%s/messages" % ch["id"], W.tok(ch["owner"]),
-                        json_body=dict(clientNonce=nonce(), type="POLL",
-                                       poll=dict(question="What should we cover next?",
-                                                 options=["Usul", "Hadith", "Tafsir",
-                                                          "Manuscripts"],
-                                                 anonymous=True)),
-                        label="channel poll", quiet=True)
-        if mid(pres):
-            ch["posts"].append(mid(pres))
-            for voter in pick(ch.get("subs") or W.keys, 9):
-                API.post("/api/v1/messages/%s/poll/votes" % mid(pres), W.tok(voter),
-                         json_body=dict(optionIndexes=[random.randint(0, 3)]), quiet=True)
-
-        # views (batched, as the client does)
-        audience = ch.get("subs") or [x for x in W.keys if x != ch["owner"]]
-        if ch["posts"]:
-            for k in audience:
-                r = API.post("/api/v1/channels/%s/posts/views" % ch["id"], W.tok(k),
-                             json_body=dict(messageIds=ch["posts"][:20]), quiet=True)
-                if r is not None:
-                    views += 1
-        # reactions on channel posts
-        for pid in ch["posts"][:5]:
-            for k in pick(audience, random.randint(3, min(8, len(audience)))):
-                API.post("/api/v1/messages/%s/react" % pid, W.tok(k),
-                         json_body=dict(emoji=random.choice(["👍", "📚", "❤️", "🤲"])),
-                         rate="reaction", actor=k, quiet=True)
-
-    # discussion group linked to the first channel + comments on posts
-    if W.channels:
-        ch = W.channels[0]
-        dg_title = "IRC Announcements — Discussion"
-        dg_id = find_conversation(ch["owner"], dg_title, "GROUP")
-        if not dg_id:
-            dg = API.post("/api/v1/conversations", W.tok(ch["owner"]),
-                          json_body=dict(type="GROUP", title=dg_title,
-                                         description="Comments on channel posts.",
-                                         memberIds=[W.id(k) for k in W.keys
-                                                    if k != ch["owner"]][:10]),
-                          label="discussion group", quiet=True)
-            dg_id = (dg or {}).get("id")
-        if dg_id:
-            API.put("/api/v1/channels/%s/discussion-group/%s" % (ch["id"], dg_id),
-                    W.tok(ch["owner"]), label="link discussion", quiet=True)
-            for pid in ch["posts"][:4]:
-                for k in pick(ch.get("subs") or [x for x in W.keys
-                                                 if x != ch["owner"]], 3):
-                    r = API.post("/api/v1/channels/%s/posts/%s/comments" % (ch["id"], pid),
-                                 W.tok(k),
-                                 json_body=dict(clientNonce=nonce(), type="TEXT",
-                                                body=random.choice(COMMENTS)),
-                                 label="channel comment", quiet=True)
-                    if r is not None:
-                        comments += 1
-    ok("%d channel posts · %d viewer batches · %d comments" % (posts, views, comments))
-
-    # verify one channel + gather stats (admin surfaces)
-    if W.channels:
-        API.put("/api/v1/channels/%s/verified" % W.channels[0]["id"], W.tok("admin"),
-                params=dict(verified="true"), label="verify channel", quiet=True)
-        for ch in W.channels:
-            API.get("/api/v1/channels/%s/stats" % ch["id"], W.tok(ch["owner"]), quiet=True)
-    API.get("/api/v1/channels/discover", W.tok("u_hamza"), quiet=True)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  PHASE 12 — CALLS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def phase12_calls():
-    phase("PHASE 12 — CALLS  ·  answered, declined (missed), ended")
-
-    if not W.dms:
-        warn("no direct conversations — skipping")
-        return
-
-    scenarios = [("VOICE", "accept"), ("VIDEO", "accept"),
-                 ("VOICE", "decline"), ("VIDEO", "decline"), ("VOICE", "accept")]
-    for i, (ctype, outcome) in enumerate(scenarios):
-        c = W.dms[i % len(W.dms)]
-        caller, callee = c["a"], c["b"]
-        res = API.post("/api/v1/conversations/%s/calls" % c["id"], W.tok(caller),
-                       json_body=dict(type=ctype), label="call %s" % ctype, quiet=True)
-        if not res or not res.get("id"):
-            continue
-        cid = res["id"]
-        W.calls.append(dict(id=cid, type=ctype, outcome=outcome))
-        if outcome == "accept":
-            API.post("/api/v1/calls/%s/accept" % cid, W.tok(callee), quiet=True)
-            for who, kind in ((caller, "OFFER"), (callee, "ANSWER"),
-                              (caller, "ICE"), (callee, "ICE")):
-                peer = callee if who == caller else caller
-                API.post("/api/v1/calls/%s/signal" % cid, W.tok(who),
-                         json_body=dict(kind=kind, toUserId=W.id(peer),
-                                        payload=json.dumps(
-                                            {"sdp": "v=0 o=- seed 2 IN IP4 127.0.0.1"})),
-                         label="call signal %s" % kind, quiet=True)
-            time.sleep(0.4)
-            API.post("/api/v1/calls/%s/end" % cid, W.tok(caller), quiet=True)
-        else:
-            API.post("/api/v1/calls/%s/decline" % cid, W.tok(callee), quiet=True)
-    ok("%d calls (%d answered, %d declined→missed)" % (
-        len(W.calls),
-        sum(1 for c in W.calls if c["outcome"] == "accept"),
-        sum(1 for c in W.calls if c["outcome"] == "decline")))
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  PHASE 13 — LIVE STREAMS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def phase13_streams():
-    phase("PHASE 13 — LIVE STREAMS  ·  go live, viewers, chat, gifts, stage")
-
-    specs = [
-        ("sh_ahmad", "The Structure of Legal Disagreement",
-         "A live session on reading ikhtilaf without picking a side first.", True),
-        ("sh_maryam", "Isnad Criticism — Live Q&A",
-         "Bring your questions on the common-link theory.", False),
-        ("r_fatima", "Manuscript Show & Tell",
-         "Three folios, three provenance puzzles.", False),
-    ]
-    for host, title, desc, record in specs:
-        res = API.post("/api/v1/streams", W.tok(host),
-                       json_body=dict(title=title, description=desc, record=record),
-                       label="go live: %s" % title[:32], quiet=True)
-        if res and res.get("id"):
-            W.streams.append(dict(id=res["id"], host=host, title=title))
-    ok("%d live streams started" % len(W.streams))
-
-    gifts = API.get("/api/v1/streams/gifts/catalog", W.tok("u_hamza"), quiet=True) or []
-    gift_ids = [g.get("id") or g.get("giftId") for g in gifts if isinstance(g, dict)]
-    gift_ids = [g for g in gift_ids if g] or ["ROSE", "HEART", "CLAP", "STAR", "CROWN"]
-
-    joins = chats = gsent = reacts = 0
-    for s in W.streams:
-        viewers = [k for k in W.keys if k != s["host"]]
-        for v in viewers:
-            if API.post("/api/v1/streams/%s/join" % s["id"], W.tok(v), quiet=True) is not None:
-                joins += 1
-        for i in range(random.randint(8, 14)):
-            v = random.choice(viewers)
-            if API.post("/api/v1/streams/%s/chat" % s["id"], W.tok(v),
-                        json_body=dict(text=random.choice(LIVE_CHAT)), quiet=True) is not None:
-                chats += 1
-        for v in pick(viewers, random.randint(4, 8)):
-            if API.post("/api/v1/streams/%s/reactions" % s["id"], W.tok(v),
-                        json_body=dict(type=random.choice(["HEART", "CLAP", "FIRE", "WOW"])),
-                        rate="reaction", actor=v, quiet=True) is not None:
-                reacts += 1
-        for v in pick(viewers, random.randint(3, 6)):
-            if API.post("/api/v1/streams/%s/gifts" % s["id"], W.tok(v),
-                        json_body=dict(giftId=random.choice(gift_ids)), quiet=True) is not None:
-                gsent += 1
-        API.get("/api/v1/streams/%s/gifts/top" % s["id"], W.tok(s["host"]), quiet=True)
-
-    # multi-guest stage on the first stream
-    if W.streams:
-        s = W.streams[0]
-        guests = ["r_bilal", "u_hamza", "r_sara"]
-        for g in guests:
-            API.post("/api/v1/streams/%s/stage/requests" % s["id"], W.tok(g),
-                     label="stage request", quiet=True)
-        API.get("/api/v1/streams/%s/stage/requests" % s["id"], W.tok(s["host"]), quiet=True)
-        for g in guests[:2]:
-            API.post("/api/v1/streams/%s/stage/requests/%s/approve" % (s["id"], W.id(g)),
-                     W.tok(s["host"]), label="approve guest", quiet=True)
-        # host-initiated invite → the guest accepts
-        API.post("/api/v1/streams/%s/stage/invites/%s" % (s["id"], W.id("u_aisha")),
-                 W.tok(s["host"]), label="invite guest", quiet=True)
-        API.post("/api/v1/streams/%s/stage/accept" % s["id"], W.tok("u_aisha"),
-                 label="guest accepts invite", quiet=True)
-        API.post("/api/v1/streams/%s/stage/requests/%s/deny" % (s["id"], W.id(guests[2])),
-                 W.tok(s["host"]), quiet=True)
-        API.post("/api/v1/streams/%s/stage/%s/mute" % (s["id"], W.id(guests[0])),
-                 W.tok(s["host"]), quiet=True)
-        API.post("/api/v1/streams/%s/stage/%s/unmute" % (s["id"], W.id(guests[0])),
-                 W.tok(s["host"]), quiet=True)
-        API.get("/api/v1/streams/%s/stage" % s["id"], W.tok(s["host"]), quiet=True)
-        API.post("/api/v1/streams/%s/stage/leave" % s["id"], W.tok(guests[1]), quiet=True)
-    ok("%d joins · %d live chats · %d reactions · %d gifts · stage exercised"
-       % (joins, chats, reacts, gsent))
-
-    # the surviving stream records, so the recordings panel has a row
-    if W.streams:
-        last = W.streams[-1]
-        API.post("/api/v1/streams/%s/recording/start" % last["id"], W.tok(last["host"]),
-                 label="start recording", quiet=True, tolerate=(400, 409, 502, 503))
-        API.get("/api/v1/streams/%s/recording" % last["id"], W.tok(last["host"]),
-                quiet=True)
-
-    # end two, leave one live so the "live now" rail has content
-    for s in W.streams[:-1]:
-        API.post("/api/v1/streams/%s/end" % s["id"], W.tok(s["host"]),
-                 label="end stream", quiet=True)
-    ok("%d streams ended, 1 left live" % max(0, len(W.streams) - 1))
-    API.get("/api/v1/streams/live", W.tok("u_hamza"), quiet=True)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 #  PHASE 14 — SAFETY / MODERATION
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -2436,9 +2134,6 @@ def phase14_safety():
     if W.messages:
         targets.append(("MESSAGE", None, "HARASSMENT",
                         "Unwanted repeated contact after being asked to stop."))
-    if W.channels:
-        targets.append(("CHANNEL", W.channels[-1]["id"], "SPAM",
-                        "Channel is posting unrelated commercial content."))
     if W.stories:
         targets.append(("STORY", W.stories[0]["id"], "NUDITY_SEXUAL",
                         "Reported by a member for inappropriate imagery."))
@@ -2521,8 +2216,8 @@ def phase15_settings():
     # a couple of notification-matrix toggles
     for k in pick(W.keys, 5):
         for event in pick(["NEW_FOLLOWER", "POST_REACTED", "POST_COMMENTED",
-                           "ANSWER_ACCEPTED", "NEW_MESSAGE", "STREAM_STARTED",
-                           "TRENDING_DIGEST", "CHANNEL_NEW_POST"], 3):
+                           "ANSWER_ACCEPTED", "NEW_MESSAGE",
+                           "TRENDING_DIGEST"], 3):
             API.put("/api/v1/settings/notifications/%s/%s"
                     % (event, random.choice(["PUSH", "EMAIL", "IN_APP"])),
                     W.tok(k), json_body=dict(enabled=random.random() > 0.35),
@@ -2735,24 +2430,6 @@ def phase17_admin_ops():
                    label="archive sound")
     ok("sounds: reject / archive / trending-exclude applied")
 
-    # ── 6. channel moderation + channel-level invite links ───────────────
-    for ch in W.channels:
-        API.post("/api/v1/conversations/%s/invite-links" % ch["id"], W.tok(ch["owner"]),
-                 json_body=dict(expiresInHours=72, memberLimit=100),
-                 label="channel invite link", quiet=True, tolerate=(403, 400))
-    if W.channels:
-        step_up("admin")
-        API.patch("/api/v1/admin/channels/%s/verified" % W.channels[0]["id"], A,
-                  params=dict(verified="true"), label="verify channel", quiet=True)
-        sadmin("/api/v1/admin/channels/%s/unlist" % W.channels[-1]["id"],
-               dict(reason="Under review for off-topic commercial posts"),
-               label="unlist channel")
-        sadmin("/api/v1/admin/channels/%s/freeze" % W.channels[-1]["id"],
-               dict(reason="Posting paused pending review"), label="freeze channel")
-        sadmin("/api/v1/admin/channels/%s/unfreeze" % W.channels[-1]["id"],
-               dict(reason="Review closed, no action needed"), label="unfreeze channel")
-    ok("channels: verified / unlisted / frozen+unfrozen, invite links issued")
-
     # ── 7. break-glass dual-control case ─────────────────────────────────
     if A2:
         target = W.id("u_zayd")
@@ -2840,13 +2517,13 @@ def phase17_admin_ops():
     ok("media: per-role quotas set, storage reconcile run")
 
     # ── 13. search reindex + tag ops ─────────────────────────────────────
-    for idx in ("posts", "research", "questions", "users", "channels", "answers",
+    for idx in ("posts", "research", "questions", "users", "answers",
                 "sounds"):
         sadmin("/api/v1/admin/search/%s/reindex" % idx, None,
                label="reindex %s" % idx)
     sadmin("/api/v1/admin/tags/backfill-posts", None, label="tag backfill")
     sadmin("/api/v1/admin/tags/giveaway/hide", None, label="hide tag")
-    ok("search: 7 indices reindexed; tag backfill + one hidden tag")
+    ok("search: 6 indices reindexed; tag backfill + one hidden tag")
 
     # ── 14. ops: run jobs so job_runs has history ────────────────────────
     jobs = API.get("/api/v1/admin/ops/jobs", A, quiet=True) or []
@@ -2916,9 +2593,6 @@ def hydrate_world():
                     W.dms.append(dict(id=cid, a=k, b=other or k))
                 elif c.get("type") == "GROUP":
                     W.groups.append(dict(id=cid, owner=k, members=[], title=c.get("title")))
-                elif c.get("type") == "CHANNEL":
-                    W.channels.append(dict(id=cid, owner=k, title=c.get("title"),
-                                           handle=c.get("handle")))
     # sounds (reels reference them by id)
     for cat in ("NASHEED", "QURAN_RECITATION", "LECTURE_CLIP", "NATURE",
                 "ORIGINAL", "PLATFORM_MUSIC"):
@@ -2975,7 +2649,7 @@ def hydrate_world():
             if aid:
                 W.answers.append(dict(id=aid, qid=qid, author=aauthor or "sh_ahmad"))
     # a few messages per conversation
-    for c in (W.dms + W.groups + W.channels)[:12]:
+    for c in (W.dms + W.groups)[:12]:
         res = API.get("/api/v1/conversations/%s/messages" % c["id"],
                       W.tok(c.get("a") or c.get("owner")),
                       params=dict(limit=30), quiet=True)
@@ -2986,10 +2660,10 @@ def hydrate_world():
                 W.messages.append(dict(id=m_id, conv=c["id"], author=author))
 
     ok("hydrated: %d posts, %d comments, %d stories, %d research, %d questions, "
-       "%d answers, %d DMs, %d groups, %d channels, %d messages"
+       "%d answers, %d DMs, %d groups, %d messages"
        % (len(W.posts), len(W.comments), len(W.stories), len(W.research),
           len(W.questions), len(W.answers), len(W.dms), len(W.groups),
-          len(W.channels), len(W.messages)))
+          len(W.messages)))
 
 
 PHASES = [
@@ -3004,9 +2678,6 @@ PHASES = [
     (8, "qna", phase8_qna),
     (9, "direct", phase9_direct),
     (10, "groups", phase10_groups),
-    (11, "channels", phase11_channels),
-    (12, "calls", phase12_calls),
-    (13, "streams", phase13_streams),
     (14, "safety", phase14_safety),
     (15, "settings", phase15_settings),
     (16, "traffic", phase16_traffic),
@@ -3023,11 +2694,9 @@ def summary(started):
     log("  sounds       %d" % len(W.sounds))
     log("  research     %d" % len(W.research))
     log("  questions    %d   (answers %d)" % (len(W.questions), len(W.answers)))
-    log("  chats        %d DMs, %d groups, %d channels"
-        % (len(W.dms), len(W.groups), len(W.channels)))
+    log("  chats        %d DMs, %d groups"
+        % (len(W.dms), len(W.groups)))
     log("  messages     %d (tracked)" % len(W.messages))
-    log("  calls        %d" % len(W.calls))
-    log("  streams      %d" % len(W.streams))
     log("  reports      %d" % len(getattr(W, "reports", [])))
     log("")
     log("  HTTP         %d ok, %d failed" % (STATS["ok"], STATS["fail"]))

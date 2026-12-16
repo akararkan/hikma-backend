@@ -18,17 +18,15 @@ import org.springframework.stereotype.Component;
 
 /**
  * Delivers or tombstones a chat message whose verdict arrived after the send had
- * already returned (MODERATION_ROADMAP.md §5.2 step 4). Covers DMs, group
- * messages, Telegram-style channel posts and channel-post comments — they all
- * reach Cassandra through the same {@code MessageService.persist} funnel and so
- * all land here.
+ * already returned (MODERATION_ROADMAP.md §5.2 step 4). Covers DMs and group
+ * messages — they all reach Cassandra through the same
+ * {@code MessageService.persist} funnel and so all land here.
  *
  * <p>Approval flips both denormalised rows and then runs the delivery block
  * {@code send} skipped: search indexing, the media gallery, the real inbox
- * preview, channel post accounting, discussion-comment indexing, the
- * {@code message.new} broadcast and the bell notifications. That block lives in
- * {@link MessageService#publishModeratedMessage} so a fan-out that reaches every
- * member of a 200k-subscriber channel has exactly one implementation.</p>
+ * preview, the {@code message.new} broadcast and the bell notifications. That
+ * block lives in {@link MessageService#publishModeratedMessage} so the fan-out
+ * has exactly one implementation.</p>
  *
  * <p>The service is resolved through an {@link ObjectProvider} at call time:
  * {@code MessageService} submits to {@code ContentModerationService}, which owns

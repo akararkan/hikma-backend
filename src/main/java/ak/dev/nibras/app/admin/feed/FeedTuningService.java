@@ -53,11 +53,11 @@ public class FeedTuningService {
                 nz(c.getWShare(), d.wShare()), nz(c.getWSave(), d.wSave()),
                 nz(c.getWView(), d.wView()), nz(c.getWAffinity(), d.wAffinity()),
                 nz(c.getHalfLifePost(), d.halfLifePost()), nz(c.getHalfLifeReel(), d.halfLifeReel()),
-                nz(c.getHalfLifeChannel(), d.halfLifeChannel()),
                 nz(c.getHalfLifeResearch(), d.halfLifeResearch()),
                 nz(c.getHalfLifeQuestion(), d.halfLifeQuestion()),
                 nz(c.getBoostMutual(), d.boostMutual()), nz(c.getBoostSelf(), d.boostSelf()),
-                nz(c.getDampChannel(), d.dampChannel()), nz(c.getDampExplore(), d.dampExplore()),
+                nz(c.getDampExplore(), d.dampExplore()),
+                nz(c.getSeenDamp(), d.seenDamp()), nz(c.getExploreBonus(), d.exploreBonus()),
                 c.getMaxAuthorRun() == null ? d.maxAuthorRun() : c.getMaxAuthorRun());
     }
 

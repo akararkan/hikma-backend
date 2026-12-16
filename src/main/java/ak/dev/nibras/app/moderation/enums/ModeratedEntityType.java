@@ -26,7 +26,8 @@ public enum ModeratedEntityType {
     QNA_QUESTION(             Duration.ofSeconds(2),  Duration.ofSeconds(30), FallbackPolicy.FAIL_CLOSED),
     QNA_ANSWER(               Duration.ofSeconds(2),  Duration.ofSeconds(30), FallbackPolicy.FAIL_CLOSED),
     CHAT_MESSAGE(             Duration.ofMillis(500), Duration.ofSeconds(10), FallbackPolicy.FAIL_CLOSED),
-    CHANNEL(                  Duration.ofSeconds(2),  Duration.ofSeconds(30), FallbackPolicy.FAIL_CLOSED),
+    /** A group conversation's title/description. */
+    CONVERSATION(             Duration.ofSeconds(2),  Duration.ofSeconds(30), FallbackPolicy.FAIL_CLOSED),
     /** Share caption / media alt-text / highlight title — short, low-volume text. */
     CONTENT_ANNOTATION(       Duration.ofMillis(500), Duration.ofSeconds(10), FallbackPolicy.FAIL_CLOSED),
     /**

@@ -2,16 +2,12 @@ package ak.dev.nibras.app.chat.service;
 
 import ak.dev.nibras.app.chat.cassandra.entity.MediaRef;
 import ak.dev.nibras.app.chat.cassandra.entity.MessageByConversationEntity;
-import ak.dev.nibras.app.chat.cassandra.entity.MessageByIdEntity;
-import ak.dev.nibras.app.chat.cassandra.repository.ChatCommentByPostRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByConversationRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByIdRepository;
 import ak.dev.nibras.app.chat.entity.Conversation;
-import ak.dev.nibras.app.chat.enums.MessageType;
 import ak.dev.nibras.app.chat.repository.ConversationDraftRepository;
 import ak.dev.nibras.app.chat.repository.ConversationInviteRepository;
-import ak.dev.nibras.app.chat.repository.ConversationJoinRequestRepository;
 import ak.dev.nibras.app.chat.repository.ConversationMemberRepository;
 import ak.dev.nibras.app.chat.repository.ConversationPinRepository;
 import ak.dev.nibras.app.chat.repository.ConversationRepository;
@@ -19,7 +15,6 @@ import ak.dev.nibras.app.chat.repository.HiddenMessageRepository;
 import ak.dev.nibras.app.chat.repository.MessageRequestRepository;
 import ak.dev.nibras.app.chat.repository.MessageStarRepository;
 import ak.dev.nibras.app.chat.repository.ScheduledMessageRepository;
-import ak.dev.nibras.app.chat.search.service.ChannelSearchService;
 import ak.dev.nibras.app.chat.search.service.ChatSearchService;
 import ak.dev.nibras.app.chat.util.ChatBuckets;
 import ak.dev.nibras.app.media.service.MediaIngestService;
@@ -41,7 +36,7 @@ import java.util.UUID;
  * {@link ConversationPurgeJob}. A conversation reaches this service only after
  * it has been SOFT-deleted ({@code Conversation.deletedAt} set) and its grace
  * window has elapsed: a DM retired because every member deleted-for-me, or a
- * group/channel its owner deleted. From that moment nothing can read or write
+ * group its owner deleted. From that moment nothing can read or write
  * it (every read/send path filters {@code deletedAt}), so the sweep here is
  * invisible — it reclaims storage, it never changes what anyone sees.
  *
@@ -79,7 +74,6 @@ public class ConversationPurgeService {
     private final MessageByConversationRepository messageRepo;
     private final MessageByIdRepository messageByIdRepo;
     private final MediaByConversationRepository mediaGalleryRepo;
-    private final ChatCommentByPostRepository commentRepo;
     private final ConversationPinRepository pinRepo;
     private final MessageStarRepository starRepo;
     private final HiddenMessageRepository hiddenRepo;
@@ -87,12 +81,9 @@ public class ConversationPurgeService {
     private final ScheduledMessageRepository scheduledRepo;
     private final MessageRequestRepository requestRepo;
     private final ConversationInviteRepository inviteRepo;
-    private final ConversationJoinRequestRepository joinRequestRepo;
     private final ReactionService reactionService;
     private final PollService pollService;
     private final ChatSearchService chatSearch;
-    private final ChannelSearchService channelSearch;
-    private final ChannelPostMetricsService channelMetrics;
     private final MediaIngestService mediaIngest;
     private final ak.dev.nibras.app.admin.chat.LegalHoldRepository legalHoldRepo;
 
@@ -212,7 +203,7 @@ public class ConversationPurgeService {
     /**
      * Reclaim everything outside Postgres: the Cassandra message log (both
      * tables, bucket by bucket), reactions, poll votes, the ES message docs,
-     * the media gallery partitions, comment-index rows, channel metrics, and
+     * the media gallery partitions, and
      * the stored media objects. Returns {@code true} only when every step
      * succeeded — the caller must not finalize otherwise. Idempotent
      * throughout: a re-run over half-purged storage deletes what remains and
@@ -221,13 +212,6 @@ public class ConversationPurgeService {
     public boolean sweepStorage(Conversation c) {
         UUID cid = c.getId();
         boolean clean = true;
-        // A GROUP that serves as a channel's discussion group: its messages are
-        // comment members of the CHANNEL's comment-index partitions, which stay
-        // behind unless removed here (mirrors MessageService.dropCommentLinks).
-        Conversation linkingChannel = c.isGroup()
-                ? conversationRepo.findByLinkedGroupId(cid).orElse(null)
-                : null;
-
         long createdMs = c.getCreatedAt() == null
                 ? System.currentTimeMillis()
                 : c.getCreatedAt().toInstant(ZoneOffset.UTC).toEpochMilli();
@@ -255,7 +239,7 @@ public class ConversationPurgeService {
                                 if (StringUtils.hasText(ref.getKind())) observedKinds.add(ref.getKind());
                             }
                         }
-                        purgeMessageSideData(c, linkingChannel, m);
+                        purgeMessageSideData(m);
                     }
                     /* ES BEFORE the log rows go: this synchronous call throws on
                        failure, deferring the bucket while the ids — the only
@@ -278,52 +262,19 @@ public class ConversationPurgeService {
         clean &= step(cid, "gallery partitions", () -> {
             for (String kind : observedKinds) mediaGalleryRepo.deleteAllForConversationKind(cid, kind);
         });
-        if (c.isChannel()) {
-            clean &= step(cid, "channel metric keys", () -> channelMetrics.purgeChannel(cid));
-            // deleteChannel already de-indexed at soft-delete time; defensive re-run.
-            clean &= step(cid, "channel search doc", () -> channelSearch.deleteAsync(cid));
-        }
         return clean;
     }
 
     /** Everything one message row references outside the two log tables. All
      *  strict variants: a swallowed failure here would report a clean sweep
      *  over rows whose only handle (the message id) is about to be destroyed. */
-    private void purgeMessageSideData(Conversation c, Conversation linkingChannel,
-                                      MessageByConversationEntity m) {
+    private void purgeMessageSideData(MessageByConversationEntity m) {
         long mid = m.getMessageId();
-        boolean system = MessageType.SYSTEM.name().equals(m.getType());
         reactionService.clearStrict(mid);
         if (StringUtils.hasText(m.getPoll())) pollService.clearStrict(mid);
-        /* CHANNEL media is deliberately NOT deleted: channel posts are the
-           most-forwarded content in the system, forwards share the source's
-           MediaRefs verbatim, and no reverse index exists to know whether a
-           surviving forward still needs the object — deleting would kill the
-           media under every forward platform-wide. The orphaned objects are the
-           future reference-count/reconcile work's to reclaim. DM/group media IS
-           deleted (both/all parties chose deletion, forwards out are rare, and
-           this matches the per-message delete's existing semantics). */
-        if (!c.isChannel()) dropStoredMedia(m);
-        if (c.isChannel()) {
-            if (!system) {
-                commentRepo.deleteAllForPost(mid);           // the post's whole comment index
-                channelMetrics.clearStrict(c.getId(), mid);  // counter row + viewer HLL + top entry
-            }
-        } else if (linkingChannel != null && m.getReplyToId() != null) {
-            // A discussion-group comment: retire its row in the CHANNEL's index
-            // and give the post's counter back its −1 — the channel outlives
-            // this group, so the index must not dangle. Point-read guarded like
-            // dropCommentLinks: replyTo may be an ordinary in-group reply. The
-            // second guard (the index row still exists) keeps a RE-SWEEP after a
-            // partial failure from decrementing the surviving channel's counter
-            // twice — the delete is idempotent, the delta is not.
-            MessageByIdEntity post = messageByIdRepo.findById(m.getReplyToId()).orElse(null);
-            if (post != null && linkingChannel.getId().equals(post.getConversationId())
-                    && commentRepo.findOne(m.getReplyToId(), mid).isPresent()) {
-                commentRepo.deleteOne(m.getReplyToId(), mid);
-                channelMetrics.onCommentDelta(m.getReplyToId(), -1);
-            }
-        }
+        // Group/DM media IS deleted (all parties chose deletion, forwards out are
+        // rare, and this matches the per-message delete's existing semantics).
+        dropStoredMedia(m);
     }
 
     /**
@@ -381,17 +332,7 @@ public class ConversationPurgeService {
         scheduledRepo.deleteAllForConversation(conversationId);
         requestRepo.deleteAllForConversation(conversationId);
         inviteRepo.deleteAllForConversation(conversationId);
-        joinRequestRepo.deleteAllForConversation(conversationId);
         memberRepo.deleteAllForConversation(conversationId);
-        // A purged discussion GROUP must not leave its channel advertising
-        // comments against a dangling id — mirror ChannelDiscussionService's
-        // unlink so the channel degrades to "comments disabled".
-        if (c.isGroup()) {
-            conversationRepo.findByLinkedGroupId(conversationId).ifPresent(channel -> {
-                channel.setLinkedGroupId(null);
-                conversationRepo.save(channel);
-            });
-        }
         conversationRepo.delete(c);
         return true;
     }

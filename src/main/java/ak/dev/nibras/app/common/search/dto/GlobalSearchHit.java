@@ -21,7 +21,7 @@ import java.util.UUID;
  * mirror what's already in the ES document, so populating them costs zero
  * extra round-trips and avoids the typeahead N+1 on the client.</p>
  *
- * @param contentType     POST / REEL / QUESTION / RESEARCH / ANSWER / USER / CHANNEL / SOUND
+ * @param contentType     POST / REEL / QUESTION / RESEARCH / ANSWER / USER / SOUND
  * @param contentId       canonical UUID of the underlying entity
  * @param type            <em>deprecated alias for {@link #contentType}</em>
  * @param id              <em>deprecated alias for {@link #contentId}</em>
@@ -30,7 +30,7 @@ import java.util.UUID;
  * @param score           raw BM25 relevance score (higher = better)
  * @param titlePreview    first ~280 chars of the entity's primary text (null if unknown)
  * @param authorUsername  handle of the author/researcher — for USER hits the
- *                        user's own username, for CHANNEL hits the channel @handle
+ *                        user's own username
  * @param authorName      display name — for SOUND hits the artist name
  * @param createdAt       entity creation time (null if unknown)
  */

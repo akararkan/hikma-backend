@@ -20,12 +20,7 @@ public enum ChatRealtimeEventType {
     MEMBER_CHANGED("member.changed"),
     REQUEST_NEW("request.new"),
 
-    // Channels
-    POLL_UPDATED("poll.updated"),
-    JOIN_REQUEST_NEW("channel.join_request"),
-    /** A discussion-group comment was added (+1) / removed (−1) on a channel
-     *  post — {@code messageId} is the POST id; delta-not-counts. */
-    MESSAGE_COMMENT("message.comment");
+    POLL_UPDATED("poll.updated");
 
     private final String wire;
 

@@ -71,31 +71,29 @@ public class ExpoPushSender implements PushSender {
 
     @Override
     public boolean send(PushToken token, String title, String body,
-                        Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
-        return sendAll(List.of(token), title, body, data, channelId, badge, dataOnly).isEmpty();
+                        Map<String, String> data, String channelId, Integer badge) {
+        return sendAll(List.of(token), title, body, data, channelId, badge).isEmpty();
     }
 
     @Override
     public List<PushToken> sendAll(List<PushToken> tokens, String title, String body,
-                                   Map<String, String> data, String channelId, Integer badge,
-                                   boolean dataOnly) {
+                                   Map<String, String> data, String channelId, Integer badge) {
         List<PushToken> deliverable = tokens.stream().filter(this::isExpoToken).toList();
         List<PushToken> dead = new ArrayList<>();
         for (int start = 0; start < deliverable.size(); start += MAX_BATCH) {
             List<PushToken> chunk = deliverable.subList(start,
                     Math.min(deliverable.size(), start + MAX_BATCH));
-            dead.addAll(postChunk(chunk, title, body, data, channelId, badge, dataOnly));
+            dead.addAll(postChunk(chunk, title, body, data, channelId, badge));
         }
         return dead;
     }
 
     /** One HTTP round-trip for up to {@link #MAX_BATCH} messages. */
     private List<PushToken> postChunk(List<PushToken> chunk, String title, String body,
-                                      Map<String, String> data, String channelId, Integer badge,
-                                      boolean dataOnly) {
+                                      Map<String, String> data, String channelId, Integer badge) {
         ArrayNode messages = objectMapper.createArrayNode();
         for (PushToken t : chunk) {
-            messages.add(message(t, title, body, data, channelId, badge, dataOnly));
+            messages.add(message(t, title, body, data, channelId, badge));
         }
         JsonNode response;
         try {
@@ -129,22 +127,14 @@ public class ExpoPushSender implements PushSender {
     }
 
     /** One Expo message. Sound is 'default' — per-channel sounds are the client's
-     *  Android channel configuration, keyed by {@code channelId}.
-     *
-     *  <p>{@code dataOnly} omits {@code title}/{@code body}/{@code sound} —
-     *  title/body still ride inside {@code data} — so the message reaches the
-     *  client as a silent/background push instead of an OS-rendered alert;
-     *  see {@link PushSender#send} for why. </p> */
+     *  Android channel configuration, keyed by {@code channelId}. */
     private ObjectNode message(PushToken t, String title, String body,
-                               Map<String, String> data, String channelId, Integer badge,
-                               boolean dataOnly) {
+                               Map<String, String> data, String channelId, Integer badge) {
         ObjectNode msg = objectMapper.createObjectNode();
         msg.put("to", t.getToken());
-        if (!dataOnly) {
-            msg.put("title", title);
-            msg.put("body", body);
-            msg.put("sound", "default");
-        }
+        msg.put("title", title);
+        msg.put("body", body);
+        msg.put("sound", "default");
         msg.put("priority", "high");
         if (channelId != null) msg.put("channelId", channelId);
         if (badge != null)     msg.put("badge", badge);

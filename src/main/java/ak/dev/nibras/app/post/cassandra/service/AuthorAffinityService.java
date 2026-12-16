@@ -24,7 +24,14 @@ import java.util.UUID;
  * feed systems (share/comment &gt; save &gt; like &gt; view):</p>
  * <pre>
  *   view +1 · like +3 · save +4 · comment +5 · share +5
+ *   engaged watch +2 · quick-skip −2
  * </pre>
+ *
+ * <p>{@code WEIGHT_QUICK_SKIP} is the negative half of the model: a reel the
+ * viewer swipes away almost immediately means "this author's content is not
+ * for me" far louder than an absence of engagement ever could. Negative
+ * deltas ride the same counter — affinity is allowed to sink below zero,
+ * which the log-damped rank term turns into a real penalty.</p>
  *
  * <p>All writes are async on the bounded {@code taskExecutor} and
  * best-effort — an affinity miss never fails the user action. The post
@@ -36,11 +43,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AuthorAffinityService {
 
-    public static final long WEIGHT_VIEW     = 1L;
-    public static final long WEIGHT_REACTION = 3L;
-    public static final long WEIGHT_SAVE     = 4L;
-    public static final long WEIGHT_COMMENT  = 5L;
-    public static final long WEIGHT_SHARE    = 5L;
+    public static final long WEIGHT_VIEW      =  1L;
+    public static final long WEIGHT_WATCH     =  2L;
+    public static final long WEIGHT_QUICK_SKIP = -2L;
+    public static final long WEIGHT_REACTION  =  3L;
+    public static final long WEIGHT_SAVE      =  4L;
+    public static final long WEIGHT_COMMENT   =  5L;
+    public static final long WEIGHT_SHARE     =  5L;
 
     private final CqlOperations                cqlOperations;
     private final PostByIdRepository           postByIdRepo;
@@ -50,10 +59,12 @@ public class AuthorAffinityService {
     /**
      * Record an engagement on a post: resolves the post's author off-thread
      * and bumps the (viewer → author) counter. Self-engagement is skipped —
-     * liking your own post is not interest signal.
+     * liking your own post is not interest signal. {@code weight} may be
+     * negative (quick-skip) — the affinity counter is allowed to go below
+     * zero, which is exactly the point of a negative signal.
      */
     public void recordForPost(UUID viewerId, UUID postId, long weight) {
-        if (viewerId == null || postId == null || weight <= 0) return;
+        if (viewerId == null || postId == null || weight == 0) return;
         try {
             taskExecutor.execute(() -> {
                 try {
@@ -71,9 +82,9 @@ public class AuthorAffinityService {
         }
     }
 
-    /** Direct counter bump when the author is already known. */
+    /** Direct counter bump (positive or negative) when the author is known. */
     public void record(UUID viewerId, UUID authorId, long weight) {
-        if (viewerId == null || authorId == null || viewerId.equals(authorId) || weight <= 0) return;
+        if (viewerId == null || authorId == null || viewerId.equals(authorId) || weight == 0) return;
         cqlOperations.execute(
                 "UPDATE user_author_affinity SET interactions = interactions + ? " +
                 "WHERE user_id = ? AND author_id = ?",

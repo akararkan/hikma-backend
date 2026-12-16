@@ -107,16 +107,6 @@ public class MessageController {
         return ResponseEntity.ok(messageQueryService.gallery(id, requireId(user), kind, before, Pages.clamp(limit)));
     }
 
-    /** Posts of this conversation carrying an exact {@code #tag}, newest first. */
-    @GetMapping("/conversations/{id}/messages/by-tag")
-    public ResponseEntity<List<MessageResponse>> byTag(
-            @PathVariable UUID id,
-            @RequestParam String tag,
-            @RequestParam(defaultValue = "30") int limit,
-            @AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(messageQueryService.byTag(id, requireId(user), tag, Pages.clamp(limit)));
-    }
-
     @GetMapping("/messages/{messageId}")
     public ResponseEntity<MessageResponse> one(@PathVariable long messageId,
                                                @AuthenticationPrincipal User user) {
@@ -299,7 +289,7 @@ public class MessageController {
         return ResponseEntity.ok(pollService.retract(messageId, requireId(user)));
     }
 
-    /** Close voting (poll author, or a channel admin with the edit right). */
+    /** Close voting (poll author only). */
     @PostMapping("/messages/{messageId}/poll/close")
     public ResponseEntity<ak.dev.nibras.app.chat.dto.response.PollResponse> pollClose(
             @PathVariable long messageId,

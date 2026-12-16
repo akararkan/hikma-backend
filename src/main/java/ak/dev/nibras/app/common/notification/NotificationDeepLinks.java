@@ -23,10 +23,8 @@ public final class NotificationDeepLinks {
             case "Answer"   -> "/answers/"   + resourceId;
             case "Research" -> "/researches/"+ resourceId;
             case "User"     -> "/users/"     + resourceId;
-            // Chat: DMs/groups open the conversation, channels their own page
-            // (routes match the ika frontend).
+            // Chat: DMs/groups open the conversation (routes match the ika frontend).
             case "Conversation" -> "/chat/"     + resourceId;
-            case "Channel"      -> "/channels/" + resourceId;
             default         -> null;
         };
     }

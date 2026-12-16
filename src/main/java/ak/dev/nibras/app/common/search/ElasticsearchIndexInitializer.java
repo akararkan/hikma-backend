@@ -1,6 +1,5 @@
 package ak.dev.nibras.app.common.search;
 
-import ak.dev.nibras.app.chat.search.document.ChannelSearchDocument;
 import ak.dev.nibras.app.chat.search.document.ChatMessageDocument;
 import ak.dev.nibras.app.post.search.document.PostSearchDocument;
 import ak.dev.nibras.app.post.search.document.SoundSearchDocument;
@@ -49,7 +48,6 @@ public class ElasticsearchIndexInitializer {
         ensureIndex(ResearchSearchDocument.class,   "irc-research");
         ensureIndex(ChatMessageDocument.class,      "irc-chat-messages");
         ensureIndex(UserSearchDocument.class,       "irc-users");
-        ensureIndex(ChannelSearchDocument.class,    "irc-channels");
         ensureIndex(SoundSearchDocument.class,      "irc-sounds");
     }
 

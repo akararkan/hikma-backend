@@ -35,7 +35,6 @@ public class ReportEvidenceService {
     private final ak.dev.nibras.app.qna.repository.QuestionRepository questionRepository;
     private final ak.dev.nibras.app.qna.repository.QuestionAnswerRepository answerRepository;
     private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
-    private final ak.dev.nibras.app.chat.repository.ConversationRepository conversationRepository;
     private final ak.dev.nibras.app.chat.cassandra.repository.MessageByIdRepository messageByIdRepository;
 
     public void snapshotIfAbsent(Report report) {
@@ -104,12 +103,6 @@ public class ReportEvidenceService {
                             .authorId(u.getId())
                             .contentText(truncate("@" + u.getUsername() + " — " + u.getFullName()))
                             .entityState(u.getDeletedAt() != null ? "deleted" : "active"),
-                    () -> b.entityState("target missing at capture"));
-            case CHANNEL -> conversationRepository.findById(id).ifPresentOrElse(c -> b
-                            .authorId(c.getOwnerId())
-                            .contentText(truncate(c.getTitle() + " (@" + c.getHandle() + ")\n"
-                                    + c.getDescription()))
-                            .entityState(c.getDeletedAt() != null ? "deleted" : "live"),
                     () -> b.entityState("target missing at capture"));
             case MESSAGE -> captureMessage(report, b);
         }

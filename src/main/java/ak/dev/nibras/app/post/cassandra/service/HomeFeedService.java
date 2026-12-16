@@ -1,7 +1,5 @@
 package ak.dev.nibras.app.post.cassandra.service;
 
-import ak.dev.nibras.app.chat.service.ChannelFeedCandidateService;
-import ak.dev.nibras.app.chat.service.ChannelFeedCandidateService.ChannelPostCandidate;
 import ak.dev.nibras.app.common.service.FollowingIdsCache;
 import ak.dev.nibras.app.post.cassandra.entity.FeedByUserEntity;
 import ak.dev.nibras.app.post.cassandra.entity.ReelsByDayEntity;
@@ -38,8 +36,6 @@ import java.util.concurrent.CompletableFuture;
  *       (posts + research + questions from followed accounts, own posts
  *       merged) — the same chronological keyset window as before, so
  *       cursor pagination stays stateless and loss-free.</li>
- *   <li><b>Channels</b> (first page only): fresh posts from subscribed
- *       broadcast channels via {@link ChannelFeedCandidateService}.</li>
  *   <li><b>Exploration</b> (first page only): the discovery slice — trending
  *       reels PLUS the newest public posts (via the ES discovery pool), all
  *       from authors the viewer does NOT follow. Normally ~a quarter of the
@@ -51,12 +47,18 @@ import java.util.concurrent.CompletableFuture;
  * <h3>Stage 2 — safety filtering</h3>
  * Blocked-author items are dropped at read time (fanout rows written
  * before a block, and explore/global candidates, can otherwise leak
- * through). Deleted posts are already dropped by hydration.
+ * through), and muted authors get the same treatment — a mute is a soft
+ * block, hidden everywhere but reversible. Deleted posts are already
+ * dropped by hydration.
  *
  * <h3>Stage 3 — scoring, Stage 4 — diversity</h3>
  * Delegated to {@link FeedRankingService}: engagement (log-damped) +
- * affinity (interest graph) + freshness half-life + relationship boosts,
- * then a max-2-consecutive-per-author re-rank.
+ * affinity (interest graph, including negative quick-skip signals) +
+ * freshness half-life + relationship boosts, then a
+ * max-2-consecutive-per-author re-rank. Before scoring, the seen set is
+ * resolved from the view-dedupe keys: already-opened discovery candidates
+ * are dropped outright, already-opened in-network rows are score-damped —
+ * the feed stops re-showing what the viewer has seen.
  *
  * <h3>Pagination contract</h3>
  * Ranking happens strictly <i>within</i> the chronological window, and
@@ -70,7 +72,6 @@ import java.util.concurrent.CompletableFuture;
 @RequiredArgsConstructor
 public class HomeFeedService {
 
-    private static final int CHANNEL_ITEMS_MAX  = 8;
     private static final int EXPLORE_MIN        = 1;
     /** Normal ceiling ~a quarter of a 20-item page — visible discovery without
      *  drowning the social graph. (The quota separately expands to fill
@@ -83,13 +84,14 @@ public class HomeFeedService {
     private final ReelFeedService             reelFeedService;
     private final FeedRankingService          ranking;
     private final AuthorAffinityService       affinityService;
-    private final ChannelFeedCandidateService channelCandidateService;
     private final FollowingIdsCache           followingIdsCache;
     private final UserBlockRepository         blockRepo;
     private final UserFollowRepository        followRepo;
     private final ThreadPoolTaskExecutor      taskExecutor;
     private final ak.dev.nibras.app.admin.feed.FeedTuningService feedTuning;
     private final ak.dev.nibras.app.post.search.service.PostDiscoveryService discoveryService;
+    private final ak.dev.nibras.app.settings.privacy.service.MuteService muteService;
+    private final org.springframework.data.redis.core.StringRedisTemplate redis;
 
     /** Ranked page + the stateless continuation cursor. */
     public record RankedFeed(List<FeedItemResponse> items,
@@ -114,11 +116,7 @@ public class HomeFeedService {
                 () -> firstPage ? feedTimeline.homeFeed(viewer, pageSize)
                                 : feedTimeline.homeFeedAfter(viewer, cursor, pageSize),
                 taskExecutor);
-        CompletableFuture<List<ChannelPostCandidate>> channelF = firstPage
-                ? CompletableFuture.supplyAsync(() -> channelCandidateService.recentChannelPosts(viewer), taskExecutor)
-                : CompletableFuture.completedFuture(List.of());
         List<FeedByUserEntity> timelineRows = joinOrEmpty(timelineF, "timeline");
-        List<ChannelPostCandidate> channelCandidates = joinOrEmpty(channelF, "channels");
 
         // Continuation cursor from the RAW window — rank order never leaks
         // into pagination (rows are createdAt DESC; last = oldest).
@@ -135,39 +133,43 @@ public class HomeFeedService {
                 ? exploreItems(viewer, pageSize, followingSet, timelineItems)
                 : List.of();
 
-        List<FeedItemResponse> channelItems = channelCandidates.stream()
-                .map(HomeFeedService::toFeedItem)
-                .toList();
-
-        // ── Stage 2: safety filter — drop blocked authors at read time ──
+        // ── Stage 2: safety filter — drop blocked AND muted authors at read
+        //    time (a mute is a soft block: hidden everywhere, reversible) ──
         Set<UUID> authorIds = new LinkedHashSet<>();
         timelineItems.forEach(i -> { if (i.authorId() != null) authorIds.add(i.authorId()); });
         exploreItems.forEach(i ->  { if (i.authorId() != null) authorIds.add(i.authorId()); });
-        Set<UUID> blocked = blockedAmong(viewer, authorIds);
-        if (!blocked.isEmpty()) {
-            timelineItems = timelineItems.stream().filter(i -> !blocked.contains(i.authorId())).toList();
-            exploreItems  = exploreItems.stream().filter(i -> !blocked.contains(i.authorId())).toList();
-            authorIds.removeAll(blocked);
+        Set<UUID> hidden = new HashSet<>(blockedAmong(viewer, authorIds));
+        try {
+            hidden.addAll(muteService.mutedIds(viewer));
+        } catch (Exception e) {
+            log.debug("[FEED] mute lookup unavailable, continuing without mute filter");
+        }
+        if (!hidden.isEmpty()) {
+            timelineItems = timelineItems.stream().filter(i -> !hidden.contains(i.authorId())).toList();
+            exploreItems  = exploreItems.stream().filter(i -> !hidden.contains(i.authorId())).toList();
+            authorIds.removeAll(hidden);
+        }
+
+        // Seen set — the recorded-view dedupe keys (view:{post}:{viewer},
+        // 7-day TTL). Seen discovery candidates are dropped outright; seen
+        // in-network rows stay but score at the seenDamp fraction, so the
+        // feed stops re-showing what the viewer already opened.
+        Set<UUID> seen = seenPostIds(viewer, timelineItems, exploreItems);
+        if (!seen.isEmpty()) {
+            exploreItems = exploreItems.stream().filter(i -> !seen.contains(i.id())).toList();
         }
 
         // ── Stage 3: bulk signals + scoring ──
         Map<UUID, Long> affinity = affinityService.bulkFor(viewer, authorIds);
         Set<UUID> mutuals = mutualFollows(viewer, authorIds, followingSet);
-        RankSignals signals = new RankSignals(viewer, affinity, mutuals);
+        RankSignals signals = new RankSignals(viewer, affinity, mutuals, seen);
 
         List<Scored> scored = new ArrayList<>(
-                timelineItems.size() + channelItems.size() + exploreItems.size());
+                timelineItems.size() + exploreItems.size());
         for (FeedItemResponse i : timelineItems) {
             String source = viewer.equals(i.authorId()) ? HomeFeedSources.SELF : HomeFeedSources.FOLLOWING;
             scored.add(ranking.score(i, source, signals, now, knobs));
         }
-        // Channel digest: score all, keep only the strongest few — a chatty
-        // channel must not out-volume the social graph.
-        channelItems.stream()
-                .map(i -> ranking.score(i, HomeFeedSources.CHANNEL, signals, now, knobs))
-                .sorted(Comparator.comparingDouble(Scored::score).reversed())
-                .limit(CHANNEL_ITEMS_MAX)
-                .forEach(scored::add);
         for (FeedItemResponse i : exploreItems) {
             scored.add(ranking.score(i, HomeFeedSources.EXPLORE, signals, now, knobs));
         }
@@ -335,42 +337,43 @@ public class HomeFeedService {
         }
     }
 
-    /**
-     * Channel post → feed item. The synthetic UUID ({@code msb=0,
-     * lsb=snowflake}) exists only for client-side list keying; real
-     * addressing uses {@code channel.id} + {@code channelPostId}. Counter
-     * remap: views→viewCount, forwards→shareCount, comments→commentCount.
-     */
-    private static FeedItemResponse toFeedItem(ChannelPostCandidate c) {
-        return new FeedItemResponse(
-                new UUID(0L, c.messageId()),
-                null,                       // authored by the channel, not a user
-                null,
-                "CHANNEL_POST",
-                "CHANNEL_POST",
-                c.preview(),
-                c.mediaUrl(),
-                null,
-                0L,
-                c.comments(),
-                c.views(),
-                0L,
-                c.forwards(),
-                false, false,
-                c.createdAt(),
-                HomeFeedSources.CHANNEL,
-                null,
-                c.channel(),
-                Long.toString(c.messageId()),
-                null);
-    }
-
     private Set<UUID> blockedAmong(UUID viewer, Set<UUID> candidateIds) {
         if (candidateIds.isEmpty()) return Set.of();
         try {
             return new HashSet<>(blockRepo.findBlockedAmong(viewer, candidateIds));
         } catch (Exception e) {
             log.debug("[HOME-FEED] block filter unavailable: {}", e.getMessage());
+            return Set.of();
+        }
+    }
+
+    /**
+     * Post ids the viewer already opened, resolved in one Redis MGET against
+     * the {@link CassandraViewService} dedupe keys (view:{post}:{viewer}).
+     * Fail-open: an unavailable Redis simply means no seen suppression.
+     */
+    @SafeVarargs
+    private Set<UUID> seenPostIds(UUID viewer, List<FeedItemResponse>... groups) {
+        List<UUID> ids = new ArrayList<>();
+        for (List<FeedItemResponse> g : groups) {
+            for (FeedItemResponse i : g) {
+                if (i.id() != null) ids.add(i.id());
+            }
+        }
+        if (ids.isEmpty()) return Set.of();
+        try {
+            List<String> keys = ids.stream()
+                    .map(id -> "view:" + id + ":" + viewer).toList();
+            List<String> vals = redis.opsForValue().multiGet(keys);
+            Set<UUID> seen = new HashSet<>();
+            if (vals != null) {
+                for (int n = 0; n < ids.size(); n++) {
+                    if (vals.get(n) != null) seen.add(ids.get(n));
+                }
+            }
+            return seen;
+        } catch (Exception e) {
+            log.debug("[HOME-FEED] seen lookup unavailable: {}", e.getMessage());
             return Set.of();
         }
     }

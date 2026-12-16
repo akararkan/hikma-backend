@@ -5,13 +5,11 @@ import ak.dev.nibras.app.chat.cassandra.entity.PollVoteByMessageEntity;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByConversationRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.MessageByIdRepository;
 import ak.dev.nibras.app.chat.cassandra.repository.PollVoteByMessageRepository;
-import ak.dev.nibras.app.chat.dto.AdminRights;
 import ak.dev.nibras.app.chat.dto.request.PollCreateDto;
 import ak.dev.nibras.app.chat.dto.request.PollVoteRequest;
 import ak.dev.nibras.app.chat.dto.response.PollResponse;
 import ak.dev.nibras.app.chat.entity.Conversation;
 import ak.dev.nibras.app.chat.entity.ConversationMember;
-import ak.dev.nibras.app.chat.permission.ChannelRights;
 import ak.dev.nibras.app.chat.realtime.ChatRealtimeBroadcaster;
 import ak.dev.nibras.app.chat.realtime.ChatRealtimeEvent;
 import ak.dev.nibras.app.chat.realtime.ChatRealtimeEventType;
@@ -151,19 +149,14 @@ public class PollService {
         return renderFor(m, userId);
     }
 
-    /** Close voting — the poll author, or a channel admin who can edit posts. */
+    /** Close voting — the poll author only. */
     public PollResponse close(long messageId, UUID userId) {
         MessageByIdEntity m = requirePollMessage(messageId);
-        ConversationMember me = requireActiveMember(m.getConversationId(), userId);
+        requireActiveMember(m.getConversationId(), userId);
         boolean own = userId.equals(m.getSenderId());
         if (!own) {
-            Conversation convo = conversationRepo.findById(m.getConversationId()).orElse(null);
-            boolean adminClose = convo != null && convo.isChannel()
-                    && ChannelRights.can(me, AdminRights::isCanEditMessages);
-            if (!adminClose) {
-                throw new ForbiddenException(ChatMessages.POLL_CLOSE_FORBIDDEN_MSG,
-                        ChatMessages.ACCESS_FORBIDDEN);
-            }
+            throw new ForbiddenException(ChatMessages.POLL_CLOSE_FORBIDDEN_MSG,
+                    ChatMessages.ACCESS_FORBIDDEN);
         }
         PollPayload p = parse(m.getPoll());
         if (!p.closed()) {

@@ -9,7 +9,7 @@ import java.util.List;
  *
  * <ul>
  *   <li>{@code items} — the ranked feed page (posts, research, questions,
- *       channel posts, exploration items), best-first.</li>
+ *       exploration items), best-first.</li>
  *   <li>{@code nextCursor} — pass back as {@code ?cursor=} for the next
  *       page. Computed from the raw timeline window (NOT the ranked order),
  *       so pagination never skips or loops. {@code null} = end of feed.</li>

@@ -41,20 +41,19 @@ public class PushSenderRouter implements PushSender {
 
     @Override
     public boolean send(PushToken token, String title, String body,
-                        Map<String, String> data, String channelId, Integer badge, boolean dataOnly) {
+                        Map<String, String> data, String channelId, Integer badge) {
         PushSender delegate = delegateFor(token);
         if (delegate == null) {
             log.warn("[PUSH] no sender for provider {} ({}) — treating as delivered",
                     token.getProvider(), token.getPlatform());
             return true;
         }
-        return delegate.send(token, title, body, data, channelId, badge, dataOnly);
+        return delegate.send(token, title, body, data, channelId, badge);
     }
 
     @Override
     public List<PushToken> sendAll(List<PushToken> tokens, String title, String body,
-                                   Map<String, String> data, String channelId, Integer badge,
-                                   boolean dataOnly) {
+                                   Map<String, String> data, String channelId, Integer badge) {
         List<PushToken> expoTokens = new ArrayList<>();
         List<PushToken> fcmTokens  = new ArrayList<>();
         for (PushToken t : tokens) {
@@ -66,10 +65,10 @@ public class PushSenderRouter implements PushSender {
         }
         List<PushToken> dead = new ArrayList<>();
         if (!expoTokens.isEmpty()) {
-            dead.addAll(expoPushSender.sendAll(expoTokens, title, body, data, channelId, badge, dataOnly));
+            dead.addAll(expoPushSender.sendAll(expoTokens, title, body, data, channelId, badge));
         }
         if (!fcmTokens.isEmpty()) {
-            dead.addAll(fcmPushSender.sendAll(fcmTokens, title, body, data, channelId, badge, dataOnly));
+            dead.addAll(fcmPushSender.sendAll(fcmTokens, title, body, data, channelId, badge));
         }
         return dead;
     }

@@ -23,8 +23,6 @@ public enum MediaSurface {
     CHAT_MEDIA        (Set.of(IMAGE, VIDEO, AUDIO, FILE), PlanKind.CHAT,   10,  180,       false),
     AVATAR            (Set.of(IMAGE),                   PlanKind.PROFILE,   1, null,       false),
     PROFILE_COVER     (Set.of(IMAGE),                   PlanKind.FEED,      1, null,       false),
-    CHANNEL_PHOTO     (Set.of(IMAGE),                   PlanKind.PROFILE,   1, null,       false),
-    CHANNEL_COVER     (Set.of(IMAGE),                   PlanKind.FEED,      1, null,       false),
     RESEARCH_MEDIA    (Set.of(IMAGE, VIDEO, AUDIO, FILE), PlanKind.FULL,   20,  600,       false),
     RESEARCH_PROMO    (Set.of(VIDEO),                   PlanKind.NONE,      1,  300,       false),
     RESEARCH_PROMO_THUMB(Set.of(IMAGE),                 PlanKind.FEED,      1, null,       false),
@@ -80,8 +78,7 @@ public enum MediaSurface {
 
     /** Tighter image byte cap for square-crop profile surfaces; null → global limit. */
     public Long imageMaxBytesDefault() {
-        return (this == AVATAR || this == CHANNEL_PHOTO || this == PROFILE_COVER
-                || this == CHANNEL_COVER) ? PROFILE_IMAGE_MAX_BYTES : null;
+        return (this == AVATAR || this == PROFILE_COVER) ? PROFILE_IMAGE_MAX_BYTES : null;
     }
 
     /** The {@code media_assets.type} to record for an accepted kind. */

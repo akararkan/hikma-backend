@@ -57,14 +57,15 @@ public class FeedRankingConfig {
 
     @Column(name = "half_life_post")     private Double halfLifePost;
     @Column(name = "half_life_reel")     private Double halfLifeReel;
-    @Column(name = "half_life_channel")  private Double halfLifeChannel;
     @Column(name = "half_life_research") private Double halfLifeResearch;
     @Column(name = "half_life_question") private Double halfLifeQuestion;
 
     @Column(name = "boost_mutual") private Double boostMutual;
     @Column(name = "boost_self")   private Double boostSelf;
-    @Column(name = "damp_channel") private Double dampChannel;
     @Column(name = "damp_explore") private Double dampExplore;
+
+    @Column(name = "seen_damp")     private Double seenDamp;
+    @Column(name = "explore_bonus") private Double exploreBonus;
 
     @Column(name = "max_author_run") private Integer maxAuthorRun;
 

@@ -49,7 +49,7 @@ public class ModerationNotifier {
         LABELS.put(ModeratedEntityType.QNA_QUESTION, "question");
         LABELS.put(ModeratedEntityType.QNA_ANSWER, "answer");
         LABELS.put(ModeratedEntityType.CHAT_MESSAGE, "message");
-        LABELS.put(ModeratedEntityType.CHANNEL, "channel details");
+        LABELS.put(ModeratedEntityType.CONVERSATION, "group details");
         LABELS.put(ModeratedEntityType.CONTENT_ANNOTATION, "content");
         LABELS.put(ModeratedEntityType.MEDIA_IMAGE, "image");
     }

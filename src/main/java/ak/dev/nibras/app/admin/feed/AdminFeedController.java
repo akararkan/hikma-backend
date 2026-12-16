@@ -99,9 +99,10 @@ public class AdminFeedController {
             Boolean enabled, Integer rolloutPercent,
             Double wLike, Double wComment, Double wShare, Double wSave, Double wView,
             Double wAffinity,
-            Double halfLifePost, Double halfLifeReel, Double halfLifeChannel,
+            Double halfLifePost, Double halfLifeReel,
             Double halfLifeResearch, Double halfLifeQuestion,
-            Double boostMutual, Double boostSelf, Double dampChannel, Double dampExplore,
+            Double boostMutual, Double boostSelf, Double dampExplore,
+            Double seenDamp, Double exploreBonus,
             Integer maxAuthorRun) {}
 
     /** Partial update — only named knobs are pinned; live within ≤30s. */
@@ -125,13 +126,13 @@ public class AdminFeedController {
         if (patch.wAffinity() != null) cfg.setWAffinity(patch.wAffinity());
         if (patch.halfLifePost() != null) cfg.setHalfLifePost(patch.halfLifePost());
         if (patch.halfLifeReel() != null) cfg.setHalfLifeReel(patch.halfLifeReel());
-        if (patch.halfLifeChannel() != null) cfg.setHalfLifeChannel(patch.halfLifeChannel());
         if (patch.halfLifeResearch() != null) cfg.setHalfLifeResearch(patch.halfLifeResearch());
         if (patch.halfLifeQuestion() != null) cfg.setHalfLifeQuestion(patch.halfLifeQuestion());
         if (patch.boostMutual() != null) cfg.setBoostMutual(patch.boostMutual());
         if (patch.boostSelf() != null) cfg.setBoostSelf(patch.boostSelf());
-        if (patch.dampChannel() != null) cfg.setDampChannel(patch.dampChannel());
         if (patch.dampExplore() != null) cfg.setDampExplore(patch.dampExplore());
+        if (patch.seenDamp() != null) cfg.setSeenDamp(patch.seenDamp());
+        if (patch.exploreBonus() != null) cfg.setExploreBonus(patch.exploreBonus());
         if (patch.maxAuthorRun() != null) cfg.setMaxAuthorRun(patch.maxAuthorRun());
 
         cfg.setUpdatedAt(java.time.LocalDateTime.now());
@@ -210,13 +211,13 @@ public class AdminFeedController {
         if (p.wAffinity() != null) cfg.setWAffinity(p.wAffinity());
         if (p.halfLifePost() != null) cfg.setHalfLifePost(p.halfLifePost());
         if (p.halfLifeReel() != null) cfg.setHalfLifeReel(p.halfLifeReel());
-        if (p.halfLifeChannel() != null) cfg.setHalfLifeChannel(p.halfLifeChannel());
         if (p.halfLifeResearch() != null) cfg.setHalfLifeResearch(p.halfLifeResearch());
         if (p.halfLifeQuestion() != null) cfg.setHalfLifeQuestion(p.halfLifeQuestion());
         if (p.boostMutual() != null) cfg.setBoostMutual(p.boostMutual());
         if (p.boostSelf() != null) cfg.setBoostSelf(p.boostSelf());
-        if (p.dampChannel() != null) cfg.setDampChannel(p.dampChannel());
         if (p.dampExplore() != null) cfg.setDampExplore(p.dampExplore());
+        if (p.seenDamp() != null) cfg.setSeenDamp(p.seenDamp());
+        if (p.exploreBonus() != null) cfg.setExploreBonus(p.exploreBonus());
         if (p.maxAuthorRun() != null) cfg.setMaxAuthorRun(p.maxAuthorRun());
     }
 
@@ -230,9 +231,9 @@ public class AdminFeedController {
                     AdminOpsMessages.INVALID_KNOB_RUN_MSG, AdminOpsMessages.INVALID_KNOB);
         }
         for (Double v : new Double[]{p.wLike(), p.wComment(), p.wShare(), p.wSave(), p.wView(),
-                p.wAffinity(), p.halfLifePost(), p.halfLifeReel(), p.halfLifeChannel(),
+                p.wAffinity(), p.halfLifePost(), p.halfLifeReel(),
                 p.halfLifeResearch(), p.halfLifeQuestion(), p.boostMutual(), p.boostSelf(),
-                p.dampChannel(), p.dampExplore()}) {
+                p.dampExplore(), p.seenDamp(), p.exploreBonus()}) {
             if (v != null && (v.isNaN() || v.isInfinite() || v < 0 || v > 1000)) {
                 throw new ak.dev.nibras.app.common.exception.BadRequestException(
                         AdminOpsMessages.INVALID_KNOB_MSG, AdminOpsMessages.INVALID_KNOB);
@@ -251,13 +252,13 @@ public class AdminFeedController {
                 + (c.getWAffinity() == null ? "" : " wAffinity=" + c.getWAffinity())
                 + (c.getHalfLifePost() == null ? "" : " hlPost=" + c.getHalfLifePost())
                 + (c.getHalfLifeReel() == null ? "" : " hlReel=" + c.getHalfLifeReel())
-                + (c.getHalfLifeChannel() == null ? "" : " hlChannel=" + c.getHalfLifeChannel())
                 + (c.getHalfLifeResearch() == null ? "" : " hlResearch=" + c.getHalfLifeResearch())
                 + (c.getHalfLifeQuestion() == null ? "" : " hlQuestion=" + c.getHalfLifeQuestion())
                 + (c.getBoostMutual() == null ? "" : " boostMutual=" + c.getBoostMutual())
                 + (c.getBoostSelf() == null ? "" : " boostSelf=" + c.getBoostSelf())
-                + (c.getDampChannel() == null ? "" : " dampChannel=" + c.getDampChannel())
                 + (c.getDampExplore() == null ? "" : " dampExplore=" + c.getDampExplore())
+                + (c.getSeenDamp() == null ? "" : " seenDamp=" + c.getSeenDamp())
+                + (c.getExploreBonus() == null ? "" : " exploreBonus=" + c.getExploreBonus())
                 + (c.getMaxAuthorRun() == null ? "" : " maxRun=" + c.getMaxAuthorRun())
                 + " }";
     }

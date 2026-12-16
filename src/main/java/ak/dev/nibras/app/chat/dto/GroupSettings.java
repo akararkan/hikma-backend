@@ -44,7 +44,7 @@ public class GroupSettings {
     private boolean historyVisibleToNewMembers = true;
 
     /** Telegram slow mode — non-admin members may send at most one message per
-     *  this many seconds (0 = off). Typical for channel discussion groups. */
+     *  this many seconds (0 = off). */
     @Builder.Default
     private int slowModeSeconds = 0;
 

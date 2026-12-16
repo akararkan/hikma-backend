@@ -1,6 +1,5 @@
 package ak.dev.nibras.app.common.search.controller;
 
-import ak.dev.nibras.app.chat.search.service.ChannelSearchService;
 import ak.dev.nibras.app.common.search.dto.ReindexSummary;
 import ak.dev.nibras.app.post.search.service.PostSearchService;
 import ak.dev.nibras.app.post.search.service.SoundSearchService;
@@ -17,10 +16,10 @@ import org.springframework.web.bind.annotation.*;
 /**
  * Admin-only one-shot search operations: full reindex hooks for every
  * ES index whose canonical store can rebuild it (research, users,
- * channels, answers, sounds). Use after a mapping change (a new
+ * answers, sounds). Use after a mapping change (a new
  * {@code @Field} on a search document) so existing documents pick up the
  * new field, or to refresh drifted score counters
- * (followerCount / subscriberCount / useCount / reactionCount).
+ * (followerCount / useCount / reactionCount).
  *
  * <p>The posts and chat-message indices have no reindex hook here on
  * purpose: their canonical stores (Cassandra partitions keyed for feeds)
@@ -39,7 +38,6 @@ public class SearchAdminController {
     private final PostSearchService     postSearchService;
     private final QnaSearchService      qnaSearchService;
     private final UserSearchService     userSearchService;
-    private final ChannelSearchService  channelSearchService;
     private final AnswerSearchService   answerSearchService;
     private final SoundSearchService    soundSearchService;
 
@@ -88,14 +86,6 @@ public class SearchAdminController {
     public ResponseEntity<ReindexSummary> reindexUsers(
             @RequestParam(name = "drop", defaultValue = "true") boolean drop) {
         return ResponseEntity.ok(userSearchService.reindexAll(drop));
-    }
-
-    /** Reindex every live public channel into {@code irc-channels}. */
-    @PostMapping("/channels/reindex")
-    @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<ReindexSummary> reindexChannels(
-            @RequestParam(name = "drop", defaultValue = "true") boolean drop) {
-        return ResponseEntity.ok(channelSearchService.reindexAll(drop));
     }
 
     /** Reindex every live answer (reanswers included) into {@code irc-answers}. */
