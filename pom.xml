@@ -20,7 +20,7 @@
          PROJECT COORDS
          ══════════════ -->
 	<groupId>ak.dev</groupId>
-	<artifactId>irc</artifactId>
+	<artifactId>nibras</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>nibras-backend</name>
 	<description>Islamic Research Center — Spring Boot Backend</description>
@@ -342,13 +342,13 @@
 					     Port them to the current services or delete them, then drop
 					     these excludes. -->
 					<testExcludes>
-						<exclude>ak/dev/irc/app/post/realtime/PostViewTrackerTest.java</exclude>
-						<exclude>ak/dev/irc/app/post/service/PostSaveTest.java</exclude>
-						<exclude>ak/dev/irc/app/post/service/PostServiceReactionTest.java</exclude>
-						<exclude>ak/dev/irc/app/post/service/PostCommentReactionTest.java</exclude>
-						<exclude>ak/dev/irc/app/qna/service/QuestionSaveTest.java</exclude>
-						<exclude>ak/dev/irc/app/qna/service/QuestionAnswerReactionTest.java</exclude>
-						<exclude>ak/dev/irc/app/research/service/ResearchContributorTest.java</exclude>
+						<exclude>ak/dev/nibras/app/post/realtime/PostViewTrackerTest.java</exclude>
+						<exclude>ak/dev/nibras/app/post/service/PostSaveTest.java</exclude>
+						<exclude>ak/dev/nibras/app/post/service/PostServiceReactionTest.java</exclude>
+						<exclude>ak/dev/nibras/app/post/service/PostCommentReactionTest.java</exclude>
+						<exclude>ak/dev/nibras/app/qna/service/QuestionSaveTest.java</exclude>
+						<exclude>ak/dev/nibras/app/qna/service/QuestionAnswerReactionTest.java</exclude>
+						<exclude>ak/dev/nibras/app/research/service/ResearchContributorTest.java</exclude>
 					</testExcludes>
 				</configuration>
 			</plugin>

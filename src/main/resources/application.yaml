@@ -609,9 +609,9 @@ media:
 logging:
   level:
     root: INFO
-    ak.dev.irc: DEBUG
-    ak.dev.irc.security: DEBUG
-    ak.dev.irc.irc_security.rabbitmq: DEBUG
+    ak.dev.nibras: DEBUG
+    ak.dev.nibras.security: DEBUG
+    ak.dev.nibras.irc_security.rabbitmq: DEBUG
     org.springframework.security: INFO
     org.springframework.security.config.annotation.authentication.configuration.InitializeUserDetailsBeanManagerConfigurer: ERROR
     # Quiet retry-storm noise when RabbitMQ / Cassandra aren't running locally.
