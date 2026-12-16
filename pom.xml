@@ -22,7 +22,7 @@
 	<groupId>ak.dev</groupId>
 	<artifactId>irc</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>hikma-backend</name>
+	<name>nibras-backend</name>
 	<description>Islamic Research Center — Spring Boot Backend</description>
 	<packaging>jar</packaging>
 

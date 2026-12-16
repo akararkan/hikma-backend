@@ -205,7 +205,7 @@ irc:
     # Reading spring.mail.username here (instead of MAIL_USERNAME directly)
     # means the YAML default chain is honoured even when the env var is unset.
     from-address: ${MAIL_FROM:${spring.mail.username:no-reply@irc.example.com}}
-    from-name: ${MAIL_FROM_NAME:Hikmah Web}
+    from-name: ${MAIL_FROM_NAME:Nibras}
     enabled: ${MAIL_ENABLED:true}
     # Throttle window — same (recipient, groupKey) won't be emailed twice
     # inside this duration. Mirrors the in-app aggregation window.
