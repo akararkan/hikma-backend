@@ -49,12 +49,12 @@ public interface LoginEventRepository extends JdbcRepo<LoginEvent, UUID> {
 
     /** Optional filters: a NULL parameter switches its predicate off (the casts give NULLs a type). */
     String EXPLORE_WHERE = """
-        WHERE (CAST(:userId AS uuid) IS NULL OR e.user_id = :userId)
-          AND (CAST(:ip AS text) IS NULL OR e.ip = :ip)
-          AND (CAST(:outcome AS text) IS NULL OR e.outcome = :outcome)
-          AND (CAST(:from AS timestamp) IS NULL OR e.ts >= :from)
-          AND (CAST(:to   AS timestamp) IS NULL OR e.ts <= :to)
-        """;
+    WHERE (CAST(:userId AS uuid) IS NULL OR e.user_id = :userId)
+      AND (CAST(:ip AS text) IS NULL OR e.ip = :ip)
+      AND (CAST(:outcome AS text) IS NULL OR e.outcome = :outcome)
+      AND (CAST(:from AS timestamp) IS NULL OR e.ts >= :from)
+      AND (CAST(:to   AS timestamp) IS NULL OR e.ts <= :to)
+    """;
 
     @Query("SELECT e.* FROM login_events e " + EXPLORE_WHERE + " ORDER BY e.ts DESC LIMIT :limit OFFSET :offset")
     List<LoginEvent> exploreRows(@Param("userId") UUID userId, @Param("ip") String ip,

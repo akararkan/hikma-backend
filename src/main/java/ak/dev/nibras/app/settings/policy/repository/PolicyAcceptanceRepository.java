@@ -15,5 +15,5 @@ public interface PolicyAcceptanceRepository
         extends JdbcRepo<PolicyAcceptance, PolicyAcceptanceId> {
 
     @Query("SELECT * FROM policy_acceptances WHERE user_id = :userId")
-        List<PolicyAcceptance> findByIdUserId(@Param("userId") UUID userId);
+    List<PolicyAcceptance> findByIdUserId(@Param("userId") UUID userId);
 }

@@ -1,15 +1,12 @@
 package ak.dev.nibras.app.admin.notification;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.user.enums.Role;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -24,8 +21,7 @@ import java.util.UUID;
  * behind the composer, with reach accounting. The rows are the audit trail of
  * the single most abusable tool in the dashboard.
  */
-@Entity
-@Table(name = "platform_announcements")
+@Table("platform_announcements")
 @Getter
 @Setter
 @Builder
@@ -36,55 +32,53 @@ public class PlatformAnnouncement {
     public enum Status {SCHEDULED, SENDING, SENT, FAILED, CANCELLED}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "title", nullable = false, length = 200)
+    @Column("title")
     private String title;
 
-    @Column(name = "body", nullable = false, columnDefinition = "text")
+    @Column("body")
     private String body;
 
     /** Audience narrowing: null = every active user. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "audience_role", length = 20)
+    @Column("audience_role")
     private Role audienceRole;
 
     /** Audience narrowing: only users active within the last N days. */
-    @Column(name = "active_since_days")
+    @Column("active_since_days")
     private Integer activeSinceDays;
 
     /** Audience narrowing: only users whose preferredLanguage matches. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "audience_language", length = 8)
+    @Column("audience_language")
     private ak.dev.nibras.app.common.enums.Language audienceLanguage;
 
     /** Non-null → held as SCHEDULED until the minute sweep fires it. */
-    @Column(name = "scheduled_at")
+    @Column("scheduled_at")
     private LocalDateTime scheduledAt;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 16)
+    @Column("status")
     @Builder.Default
     private Status status = Status.SENDING;
 
-    @Column(name = "targeted_count")
+    @Column("targeted_count")
     private long targetedCount;
 
-    @Column(name = "delivered_count")
+    @Column("delivered_count")
     private long deliveredCount;
 
-    @Column(name = "created_by")
+    @Column("created_by")
     private UUID createdBy;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @Column(name = "completed_at")
+    @Column("completed_at")
     private LocalDateTime completedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

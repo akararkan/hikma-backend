@@ -37,20 +37,20 @@ public interface ModerationTrainingExampleRepository
 
     /** The export the training container consumes; capped so one run cannot OOM the container. */
     default List<ModerationTrainingExample> exportAll(Pageable pageable) {
-            return exportRows(Paging.limit(pageable), Paging.offset(pageable));
-        }
+        return exportRows(Paging.limit(pageable), Paging.offset(pageable));
+    }
 
-        @Query("SELECT * FROM moderation_training_examples ORDER BY added_at ASC LIMIT :limit OFFSET :offset")
-        List<ModerationTrainingExample> exportRows(@Param("limit") int limit, @Param("offset") long offset);
+    @Query("SELECT * FROM moderation_training_examples ORDER BY added_at ASC LIMIT :limit OFFSET :offset")
+    List<ModerationTrainingExample> exportRows(@Param("limit") int limit, @Param("offset") long offset);
 
     @Query(value = """
-                SELECT SUM(toxic), SUM(severe_toxic), SUM(obscene),
-                       SUM(threat), SUM(insult), SUM(identity_hate), COUNT(*)
-                FROM moderation_training_examples
-                """, rowMapperClass = ObjectArrayRowMapper.class)
-        List<Object[]> labelTotals();
+            SELECT SUM(toxic), SUM(severe_toxic), SUM(obscene),
+                   SUM(threat), SUM(insult), SUM(identity_hate), COUNT(*)
+            FROM moderation_training_examples
+            """, rowMapperClass = ObjectArrayRowMapper.class)
+    List<Object[]> labelTotals();
 
     @Modifying
-        @Query("UPDATE moderation_training_examples SET trained_in_version = :version WHERE trained_in_version IS NULL")
-        int markTrained(@Param("version") String version);
+    @Query("UPDATE moderation_training_examples SET trained_in_version = :version WHERE trained_in_version IS NULL")
+    int markTrained(@Param("version") String version);
 }

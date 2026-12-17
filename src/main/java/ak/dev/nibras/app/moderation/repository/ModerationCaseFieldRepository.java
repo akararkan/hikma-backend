@@ -14,7 +14,7 @@ import java.util.UUID;
 public interface ModerationCaseFieldRepository extends JdbcRepo<ModerationCaseField, UUID> {
 
     @Query("SELECT * FROM moderation_case_fields WHERE case_id = :caseId ORDER BY field_name")
-        List<ModerationCaseField> findByCaseId(@Param("caseId") UUID caseId);
+    List<ModerationCaseField> findByCaseId(@Param("caseId") UUID caseId);
 
     /**
      * The fields of a case in the order they were stored (submission order — the
@@ -24,9 +24,9 @@ public interface ModerationCaseFieldRepository extends JdbcRepo<ModerationCaseFi
     List<ModerationCaseField> findStoredOrderByCaseId(@Param("caseId") UUID caseId);
 
     default List<ModerationCaseField> findByCaseIds(List<UUID> caseIds) {
-            return findByCaseIdArr(Sql.uuids(caseIds));
-        }
+        return findByCaseIdArr(Sql.uuids(caseIds));
+    }
 
-        @Query("SELECT * FROM moderation_case_fields WHERE case_id = ANY(:caseIds)")
-        List<ModerationCaseField> findByCaseIdArr(@Param("caseIds") UUID[] caseIds);
+    @Query("SELECT * FROM moderation_case_fields WHERE case_id = ANY(:caseIds)")
+    List<ModerationCaseField> findByCaseIdArr(@Param("caseIds") UUID[] caseIds);
 }

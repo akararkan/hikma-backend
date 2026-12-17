@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.admin.ops;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -25,12 +21,7 @@ import java.util.UUID;
  * without console access. One row per business-job execution (SSE heartbeat
  * sweeps are deliberately excluded — they'd be noise).
  */
-@Entity
-@Table(name = "job_runs",
-        indexes = {
-                @Index(name = "idx_job_run_name", columnList = "job_name, started_at"),
-                @Index(name = "idx_job_run_time", columnList = "started_at")
-        })
+@Table("job_runs")
 @Getter
 @Setter
 @Builder
@@ -41,44 +32,44 @@ public class JobRun {
     public enum Outcome {RUNNING, SUCCESS, FAILED, PARTIAL, SKIPPED}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "job_name", nullable = false, length = 60)
+    @Column("job_name")
     private String jobName;
 
-    @Column(name = "started_at", nullable = false, updatable = false)
+    @Column("started_at")
+    @InsertOnlyProperty
     private LocalDateTime startedAt;
 
-    @Column(name = "finished_at")
+    @Column("finished_at")
     private LocalDateTime finishedAt;
 
-    @Column(name = "duration_ms")
+    @Column("duration_ms")
     private Long durationMs;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "outcome", nullable = false, length = 16)
+    @Column("outcome")
     @Builder.Default
     private Outcome outcome = Outcome.RUNNING;
 
-    @Column(name = "items_processed")
+    @Column("items_processed")
     private Integer itemsProcessed;
 
-    @Column(name = "items_failed")
+    @Column("items_failed")
     private Integer itemsFailed;
 
-    @Column(name = "error", length = 1000)
+    @Column("error")
     private String error;
 
-    @Column(name = "host", length = 120)
+    @Column("host")
     private String host;
 
     /** Admin id when manually triggered; null for scheduled runs. */
-    @Column(name = "triggered_by")
+    @Column("triggered_by")
     private UUID triggeredBy;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (startedAt == null) startedAt = LocalDateTime.now();
     }

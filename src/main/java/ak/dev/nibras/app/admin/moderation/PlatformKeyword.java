@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.admin.moderation;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -26,10 +24,7 @@ import java.util.UUID;
  * <p>Severity: {@code BLOCK} rejects the content at create;
  * {@code FLAG} lets it publish but emits a moderation-queue hit.</p>
  */
-@Entity
-@Table(name = "platform_keywords",
-        uniqueConstraints = @UniqueConstraint(name = "uq_platform_keyword_norm",
-                columnNames = "keyword_normalized"))
+@Table("platform_keywords")
 @Getter
 @Setter
 @Builder
@@ -40,30 +35,31 @@ public class PlatformKeyword {
     public enum Severity {FLAG, BLOCK}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "keyword_display", nullable = false, length = 100)
+    @Column("keyword_display")
     private String keywordDisplay;
 
-    @Column(name = "keyword_normalized", nullable = false, length = 100)
+    @Column("keyword_normalized")
     private String keywordNormalized;
 
     @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
-    @Column(name = "severity", nullable = false, length = 10)
+    @Column("severity")
     private Severity severity;
 
-    @Column(name = "note", length = 200)
+    @Column("note")
     private String note;
 
-    @Column(name = "added_by")
+    @Column("added_by")
     private UUID addedBy;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

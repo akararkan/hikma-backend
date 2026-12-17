@@ -1,9 +1,8 @@
 package ak.dev.nibras.app.admin.analytics;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -18,8 +17,7 @@ import java.util.UUID;
  * {@code user_first_events}): written incrementally on-event, each column set
  * exactly once. Powers registered → active → profile → follow → content.
  */
-@Entity
-@Table(name = "user_first_events")
+@Table("user_first_events")
 @Getter
 @Setter
 @Builder
@@ -28,18 +26,18 @@ import java.util.UUID;
 public class UserFirstEvents {
 
     @Id
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Column(name = "first_seen")
+    @Column("first_seen")
     private LocalDateTime firstSeen;
 
-    @Column(name = "profile_completed_at")
+    @Column("profile_completed_at")
     private LocalDateTime profileCompletedAt;
 
-    @Column(name = "first_follow_at")
+    @Column("first_follow_at")
     private LocalDateTime firstFollowAt;
 
-    @Column(name = "first_content_at")
+    @Column("first_content_at")
     private LocalDateTime firstContentAt;
 }

@@ -1,10 +1,11 @@
 package ak.dev.nibras.app.admin.ops;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
@@ -12,10 +13,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface JobRunRepository extends JpaRepository<JobRun, UUID> {
+public interface JobRunRepository extends JdbcRepo<JobRun, UUID> {
 
     /** Most recent run of one job (rides idx_job_run_name). */
-    @Query("SELECT r FROM JobRun r WHERE r.jobName = :jobName ORDER BY r.startedAt DESC LIMIT 1")
+    @Query("SELECT * FROM job_runs WHERE job_name = :jobName ORDER BY started_at DESC LIMIT 1")
     Optional<JobRun> latestRun(@Param("jobName") String jobName);
 
     /**
@@ -23,18 +24,30 @@ public interface JobRunRepository extends JpaRepository<JobRun, UUID> {
      * dashboard wants the latest row per registry entry, not a point query
      * per job.
      */
-    @Query(value = """
+    @Query("""
         SELECT DISTINCT ON (job_name) *
         FROM job_runs
         ORDER BY job_name, started_at DESC
-        """, nativeQuery = true)
+        """)
     List<JobRun> latestRunPerJob();
 
-    @Query(value = "SELECT r FROM JobRun r WHERE r.jobName = :jobName ORDER BY r.startedAt DESC",
-           countQuery = "SELECT COUNT(r) FROM JobRun r WHERE r.jobName = :jobName")
-    Page<JobRun> runsFor(@Param("jobName") String jobName, Pageable pageable);
+    default Page<JobRun> runsFor(String jobName, Pageable pageable) {
+        return Paging.of(pageable, runsForRows(jobName, Paging.limit(pageable), Paging.offset(pageable)), () -> runsForCount(jobName));
+    }
+
+    @Query("""
+        SELECT * FROM job_runs
+        WHERE job_name = :jobName
+        ORDER BY started_at DESC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<JobRun> runsForRows(@Param("jobName") String jobName,
+                            @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM job_runs WHERE job_name = :jobName")
+    long runsForCount(@Param("jobName") String jobName);
 
     @Modifying
-    @Query("DELETE FROM JobRun r WHERE r.startedAt < :cutoff")
+    @Query("DELETE FROM job_runs WHERE started_at < :cutoff")
     int deleteOlderThan(@Param("cutoff") LocalDateTime cutoff);
 }

@@ -1,25 +1,27 @@
 package ak.dev.nibras.app.admin.analytics;
 
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import org.springframework.data.jdbc.repository.query.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-public interface CohortRetentionRepository extends JpaRepository<CohortRetention, UUID> {
+public interface CohortRetentionRepository extends JdbcRepo<CohortRetention, UUID> {
+
+    default List<CohortRetention> grid(List<String> weeks) {
+        return gridArr(Sql.strings(weeks));
+    }
 
     @Query("""
-        SELECT c FROM CohortRetention c
-        WHERE c.cohortWeek IN :weeks
-        ORDER BY c.cohortWeek DESC, c.weekOffset ASC
+        SELECT * FROM cohort_retention_weekly
+        WHERE cohort_week = ANY(:weeks)
+        ORDER BY cohort_week DESC, week_offset ASC
         """)
-    List<CohortRetention> grid(@Param("weeks") List<String> weeks);
+    List<CohortRetention> gridArr(@Param("weeks") String[] weeks);
 
-    @Query("""
-        SELECT c FROM CohortRetention c
-        WHERE c.cohortWeek = :week AND c.weekOffset = :offset
-        """)
+    @Query("SELECT * FROM cohort_retention_weekly WHERE cohort_week = :week AND week_offset = :offset")
     Optional<CohortRetention> cell(@Param("week") String week, @Param("offset") int offset);
 }

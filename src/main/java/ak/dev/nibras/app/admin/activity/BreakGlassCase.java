@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.admin.activity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -25,9 +21,7 @@ import java.util.UUID;
  * admin with a mandatory reason, approved by a DIFFERENT admin, time-boxed —
  * absent an OPEN case, the forensic reads 403. The default is no access.
  */
-@Entity
-@Table(name = "admin_breakglass_cases",
-        indexes = @Index(name = "idx_breakglass_target", columnList = "target_user_id, status"))
+@Table("admin_breakglass_cases")
 @Getter
 @Setter
 @Builder
@@ -40,49 +34,48 @@ public class BreakGlassCase {
     public enum CaseKind {LEGAL_HOLD, LAW_ENFORCEMENT, SAFETY_INVESTIGATION}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "target_user_id", nullable = false)
+    @Column("target_user_id")
     private UUID targetUserId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "kind", nullable = false, length = 30)
+    @Column("kind")
     private CaseKind kind;
 
-    @Column(name = "reason", nullable = false, length = 1000)
+    @Column("reason")
     private String reason;
 
     /** External case/ticket reference (legal process id, report id, …). */
-    @Column(name = "case_ref", length = 120)
+    @Column("case_ref")
     private String caseRef;
 
-    @Column(name = "opened_by", nullable = false)
+    @Column("opened_by")
     private UUID openedBy;
 
-    @Column(name = "approved_by")
+    @Column("approved_by")
     private UUID approvedBy;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column("status")
     @Builder.Default
     private Status status = Status.PENDING_APPROVAL;
 
-    @Column(name = "opened_at", nullable = false, updatable = false)
+    @Column("opened_at")
+    @InsertOnlyProperty
     private LocalDateTime openedAt;
 
-    @Column(name = "approved_at")
+    @Column("approved_at")
     private LocalDateTime approvedAt;
 
     /** Cases auto-expire — forensic access is never open-ended. */
-    @Column(name = "expires_at")
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @Column(name = "closed_at")
+    @Column("closed_at")
     private LocalDateTime closedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (openedAt == null) openedAt = LocalDateTime.now();
         if (expiresAt == null) expiresAt = openedAt.plusDays(7);

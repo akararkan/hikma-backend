@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.admin.research;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -24,12 +20,7 @@ import java.util.UUID;
  * review queue). Flags never alter the research itself; they feed the admin
  * review view until resolved.
  */
-@Entity
-@Table(name = "research_flags",
-        indexes = {
-                @Index(name = "idx_research_flag_target", columnList = "research_id"),
-                @Index(name = "idx_research_flag_open", columnList = "resolved_at, created_at")
-        })
+@Table("research_flags")
 @Getter
 @Setter
 @Builder
@@ -40,33 +31,33 @@ public class ResearchFlag {
     public enum FlagType {PLAGIARISM, QUALITY}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "research_id", nullable = false)
+    @Column("research_id")
     private UUID researchId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "type", nullable = false, length = 20)
+    @Column("type")
     private FlagType type;
 
-    @Column(name = "note", length = 500)
+    @Column("note")
     private String note;
 
-    @Column(name = "flagged_by")
+    @Column("flagged_by")
     private UUID flaggedBy;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @Column(name = "resolved_at")
+    @Column("resolved_at")
     private LocalDateTime resolvedAt;
 
-    @Column(name = "resolution_note", length = 500)
+    @Column("resolution_note")
     private String resolutionNote;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

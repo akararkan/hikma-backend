@@ -41,11 +41,11 @@ public interface ReportRepository extends JdbcRepo<Report, UUID> {
     java.util.List<Report> findByGroupKeyAndStateIn(String groupKey, Collection<ReportState> states);
 
     default long countByStateIn(Collection<ReportState> states) {
-            return countByStateArr(Sql.names(states));
-        }
+        return countByStateArr(Sql.names(states));
+    }
 
-        @Query("SELECT COUNT(*) FROM reports WHERE state = ANY(:states)")
-        long countByStateArr(@Param("states") String[] states);
+    @Query("SELECT COUNT(*) FROM reports WHERE state = ANY(:states)")
+    long countByStateArr(@Param("states") String[] states);
 
     long countByState(ReportState state);
 
@@ -54,33 +54,33 @@ public interface ReportRepository extends JdbcRepo<Report, UUID> {
      * group with reporter count and age, oldest-first.
      */
     default java.util.List<Object[]> findOpenGroups(Collection<String> states, String targetType, String reason,
-                                                        int limit, int offset) {
-            return findOpenGroupRows(Sql.strings(states), targetType, reason, limit, offset);
-        }
+                                                    int limit, int offset) {
+        return findOpenGroupRows(Sql.strings(states), targetType, reason, limit, offset);
+    }
 
-        @Query(value = """
-                SELECT r.group_key,
-                       MIN(CAST(r.target_type AS text)) AS target_type,
-                       MIN(CAST(r.target_id AS text))   AS target_id,
-                       MIN(CAST(r.reason AS text))      AS reason,
-                       COUNT(DISTINCT r.reporter_id)    AS reporter_count,
-                       COUNT(*)                         AS report_count,
-                       MIN(r.created_at)                AS first_seen,
-                       MAX(r.created_at)                AS last_seen,
-                       MIN(CAST(r.state AS text))       AS state
-                FROM reports r
-                WHERE CAST(r.state AS text) = ANY(:states)
-                  AND (CAST(:targetType AS text) IS NULL OR CAST(r.target_type AS text) = :targetType)
-                  AND (CAST(:reason AS text) IS NULL OR CAST(r.reason AS text) = :reason)
-                GROUP BY r.group_key
-                ORDER BY MIN(r.created_at) ASC
-                LIMIT :limit OFFSET :offset
-                """, rowMapperClass = ObjectArrayRowMapper.class)
-        java.util.List<Object[]> findOpenGroupRows(@Param("states") String[] states,
-                                                   @Param("targetType") String targetType,
-                                                   @Param("reason") String reason,
-                                                   @Param("limit") int limit,
-                                                   @Param("offset") int offset);
+    @Query(value = """
+            SELECT r.group_key,
+                   MIN(CAST(r.target_type AS text)) AS target_type,
+                   MIN(CAST(r.target_id AS text))   AS target_id,
+                   MIN(CAST(r.reason AS text))      AS reason,
+                   COUNT(DISTINCT r.reporter_id)    AS reporter_count,
+                   COUNT(*)                         AS report_count,
+                   MIN(r.created_at)                AS first_seen,
+                   MAX(r.created_at)                AS last_seen,
+                   MIN(CAST(r.state AS text))       AS state
+            FROM reports r
+            WHERE CAST(r.state AS text) = ANY(:states)
+              AND (CAST(:targetType AS text) IS NULL OR CAST(r.target_type AS text) = :targetType)
+              AND (CAST(:reason AS text) IS NULL OR CAST(r.reason AS text) = :reason)
+            GROUP BY r.group_key
+            ORDER BY MIN(r.created_at) ASC
+            LIMIT :limit OFFSET :offset
+            """, rowMapperClass = ObjectArrayRowMapper.class)
+    java.util.List<Object[]> findOpenGroupRows(@Param("states") String[] states,
+                                               @Param("targetType") String targetType,
+                                               @Param("reason") String reason,
+                                               @Param("limit") int limit,
+                                               @Param("offset") int offset);
 
     @Query(value = """
             SELECT CAST(r.reason AS text), COUNT(*) FROM reports r
@@ -97,24 +97,24 @@ public interface ReportRepository extends JdbcRepo<Report, UUID> {
 
     /** Log-Explorer adapter: anchor-free time-range page (idx-backed by created_at order). */
     default Page<Report> exploreByTime(java.time.LocalDateTime from, java.time.LocalDateTime to, Pageable pageable) {
-            return Paging.of(pageable,
-                    exploreByTimeRows(from, to, Paging.limit(pageable), Paging.offset(pageable)),
-                    () -> exploreByTimeCount(from, to));
-        }
+        return Paging.of(pageable,
+                exploreByTimeRows(from, to, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> exploreByTimeCount(from, to));
+    }
 
-        String EXPLORE_BY_TIME_WHERE = """
-            WHERE (CAST(:from AS timestamp) IS NULL OR r.created_at >= :from)
-              AND (CAST(:to   AS timestamp) IS NULL OR r.created_at <= :to)
-            """;
+    String EXPLORE_BY_TIME_WHERE = """
+        WHERE (CAST(:from AS timestamp) IS NULL OR r.created_at >= :from)
+          AND (CAST(:to   AS timestamp) IS NULL OR r.created_at <= :to)
+        """;
 
-        @Query("SELECT r.* FROM reports r " + EXPLORE_BY_TIME_WHERE + " ORDER BY r.created_at DESC LIMIT :limit OFFSET :offset")
-        java.util.List<Report> exploreByTimeRows(@Param("from") java.time.LocalDateTime from,
-                                                 @Param("to") java.time.LocalDateTime to,
-                                                 @Param("limit") int limit, @Param("offset") long offset);
+    @Query("SELECT r.* FROM reports r " + EXPLORE_BY_TIME_WHERE + " ORDER BY r.created_at DESC LIMIT :limit OFFSET :offset")
+    java.util.List<Report> exploreByTimeRows(@Param("from") java.time.LocalDateTime from,
+                                             @Param("to") java.time.LocalDateTime to,
+                                             @Param("limit") int limit, @Param("offset") long offset);
 
-        @Query("SELECT COUNT(*) FROM reports r " + EXPLORE_BY_TIME_WHERE)
-        long exploreByTimeCount(@Param("from") java.time.LocalDateTime from,
-                                @Param("to") java.time.LocalDateTime to);
+    @Query("SELECT COUNT(*) FROM reports r " + EXPLORE_BY_TIME_WHERE)
+    long exploreByTimeCount(@Param("from") java.time.LocalDateTime from,
+                            @Param("to") java.time.LocalDateTime to);
 
     /** Pile-on alert rule: groups gaining ≥ threshold reports inside the window. */
     @Query(value = """

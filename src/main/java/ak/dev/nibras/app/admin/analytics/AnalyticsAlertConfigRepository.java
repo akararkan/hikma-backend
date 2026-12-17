@@ -1,12 +1,12 @@
 package ak.dev.nibras.app.admin.analytics;
 
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
 
 import java.util.List;
 
-public interface AnalyticsAlertConfigRepository extends JpaRepository<AnalyticsAlertConfig, String> {
+public interface AnalyticsAlertConfigRepository extends JdbcRepo<AnalyticsAlertConfig, String> {
 
-    @Query("SELECT c FROM AnalyticsAlertConfig c WHERE c.enabled = TRUE")
+    @Query("SELECT * FROM analytics_alert_config WHERE enabled = TRUE")
     List<AnalyticsAlertConfig> enabledConfigs();
 }

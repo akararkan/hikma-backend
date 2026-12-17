@@ -18,7 +18,7 @@ public interface UserStrikeRepository extends JdbcRepo<UserStrike, UUID> {
     List<UserStrike> findByUserIdOrderByIssuedAtDesc(UUID userId);
 
     @Query("SELECT COUNT(*) FROM user_strikes WHERE user_id = :userId AND expires_at > :now")
-        long countActive(@Param("userId") UUID userId, @Param("now") LocalDateTime now);
+    long countActive(@Param("userId") UUID userId, @Param("now") LocalDateTime now);
 
     // ── Admin ledger (safety-reports.md §3.8/§5) ──────────────────────────
 
@@ -29,8 +29,8 @@ public interface UserStrikeRepository extends JdbcRepo<UserStrike, UUID> {
     Page<UserStrike> findByUserIdOrderByIssuedAtDesc(UUID userId, Pageable pageable);
 
     @Query("SELECT COUNT(*) FROM user_strikes WHERE expires_at > :now")
-        long countAllActive(@Param("now") LocalDateTime now);
+    long countAllActive(@Param("now") LocalDateTime now);
 
     @Query("SELECT COUNT(*) FROM user_strikes WHERE issued_at >= :from")
-        long countIssuedSince(@Param("from") LocalDateTime from);
+    long countIssuedSince(@Param("from") LocalDateTime from);
 }

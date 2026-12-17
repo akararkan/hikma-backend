@@ -18,10 +18,10 @@ public interface EmailSendLogRepository extends JdbcRepo<EmailSendLog, UUID> {
     Page<EmailSendLog> findByRecipientIdOrderByCreatedAtDesc(UUID recipientId, Pageable pageable);
 
     @Query(value = """
-            SELECT l.outcome, COUNT(*) FROM email_send_log l
-            WHERE l.created_at >= :from AND l.created_at <= :to
-            GROUP BY l.outcome
-            """, rowMapperClass = ObjectArrayRowMapper.class)
-        List<Object[]> countByOutcomeBetween(@Param("from") LocalDateTime from,
-                                             @Param("to") LocalDateTime to);
+        SELECT l.outcome, COUNT(*) FROM email_send_log l
+        WHERE l.created_at >= :from AND l.created_at <= :to
+        GROUP BY l.outcome
+        """, rowMapperClass = ObjectArrayRowMapper.class)
+    List<Object[]> countByOutcomeBetween(@Param("from") LocalDateTime from,
+                                         @Param("to") LocalDateTime to);
 }

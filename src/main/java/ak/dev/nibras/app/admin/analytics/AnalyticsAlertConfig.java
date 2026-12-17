@@ -1,9 +1,8 @@
 package ak.dev.nibras.app.admin.analytics;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -11,8 +10,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 /** Per-metric anomaly thresholds (analytics-kpis.md §9/§11 — editable defaults). */
-@Entity
-@Table(name = "analytics_alert_config")
+@Table("analytics_alert_config")
 @Getter
 @Setter
 @Builder
@@ -21,23 +19,23 @@ import lombok.Setter;
 public class AnalyticsAlertConfig {
 
     @Id
-    @Column(name = "metric", nullable = false, length = 80)
+    @Column("metric")
     private String metric;
 
-    @Column(name = "z_warn", nullable = false)
+    @Column("z_warn")
     @Builder.Default
     private double zWarn = 2.5;
 
-    @Column(name = "z_alert", nullable = false)
+    @Column("z_alert")
     @Builder.Default
     private double zAlert = 3.5;
 
     /** Metrics below this daily mean are skipped (small numbers → useless z). */
-    @Column(name = "min_volume", nullable = false)
+    @Column("min_volume")
     @Builder.Default
     private long minVolume = 50;
 
-    @Column(name = "enabled", nullable = false)
+    @Column("enabled")
     @Builder.Default
     private boolean enabled = true;
 }

@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.admin.moderation;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,12 +21,7 @@ import java.util.UUID;
  * truth; {@code target_ref} is a string so non-UUID targets (chat Snowflakes)
  * fit too. Rows are never deleted.
  */
-@Entity
-@Table(name = "moderation_decisions",
-        indexes = {
-                @Index(name = "idx_mod_decision_target", columnList = "target_type, target_ref"),
-                @Index(name = "idx_mod_decision_time", columnList = "created_at")
-        })
+@Table("moderation_decisions")
 @Getter
 @Setter
 @Builder
@@ -37,37 +30,38 @@ import java.util.UUID;
 public class ModerationDecision {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "target_type", nullable = false, length = 30)
+    @Column("target_type")
     private String targetType;
 
-    @Column(name = "target_ref", nullable = false, length = 64)
+    @Column("target_ref")
     private String targetRef;
 
     /** The blueprint audit action, e.g. {@code ADMIN_POST_REMOVE}. */
-    @Column(name = "action", nullable = false, length = 60)
+    @Column("action")
     private String action;
 
-    @Column(name = "reason", length = 500)
+    @Column("reason")
     private String reason;
 
-    @Column(name = "report_id")
+    @Column("report_id")
     private UUID reportId;
 
-    @Column(name = "actor_id")
+    @Column("actor_id")
     private UUID actorId;
 
     /** Free-form context snapshot, e.g. "useCount=3200" for a sound takedown. */
-    @Column(name = "metadata", length = 500)
+    @Column("metadata")
     private String metadata;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

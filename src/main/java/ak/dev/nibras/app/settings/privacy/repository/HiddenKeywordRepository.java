@@ -18,9 +18,9 @@ public interface HiddenKeywordRepository extends JdbcRepo<HiddenKeyword, UUID> {
     boolean existsByUserIdAndKeywordNormalized(UUID userId, String keywordNormalized);
 
     @Query("SELECT keyword_normalized FROM hidden_keywords WHERE user_id = :userId")
-        List<String> findNormalizedByUser(@Param("userId") UUID userId);
+    List<String> findNormalizedByUser(@Param("userId") UUID userId);
 
     @Modifying
-        @Query("DELETE FROM hidden_keywords WHERE id = :id AND user_id = :userId")
-        long deleteByIdAndUserId(@Param("id") UUID id, @Param("userId") UUID userId);
+    @Query("DELETE FROM hidden_keywords WHERE id = :id AND user_id = :userId")
+    long deleteByIdAndUserId(@Param("id") UUID id, @Param("userId") UUID userId);
 }

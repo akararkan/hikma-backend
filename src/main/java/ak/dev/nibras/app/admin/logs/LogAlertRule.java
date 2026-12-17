@@ -1,14 +1,11 @@
 package ak.dev.nibras.app.admin.logs;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -24,8 +21,7 @@ import java.util.UUID;
  * stores today. Threshold/window are editable; the kind's data source is
  * fixed in {@link LogAlertSweepJob}.
  */
-@Entity
-@Table(name = "log_alert_rules")
+@Table("log_alert_rules")
 @Getter
 @Setter
 @Builder
@@ -46,39 +42,38 @@ public class LogAlertRule {
     public enum Severity {INFO, MEDIUM, HIGH}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "kind", nullable = false, length = 40)
+    @Column("kind")
     private RuleKind kind;
 
-    @Column(name = "name", nullable = false, length = 120)
+    @Column("name")
     private String name;
 
-    @Column(name = "threshold", nullable = false)
+    @Column("threshold")
     private long threshold;
 
-    @Column(name = "window_minutes", nullable = false)
+    @Column("window_minutes")
     private int windowMinutes;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "severity", nullable = false, length = 10)
+    @Column("severity")
     @Builder.Default
     private Severity severity = Severity.MEDIUM;
 
-    @Column(name = "enabled", nullable = false)
+    @Column("enabled")
     @Builder.Default
     private boolean enabled = true;
 
-    @Column(name = "created_by")
+    @Column("created_by")
     private UUID createdBy;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

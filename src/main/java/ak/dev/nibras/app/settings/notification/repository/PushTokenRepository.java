@@ -19,14 +19,14 @@ public interface PushTokenRepository extends JdbcRepo<PushToken, UUID> {
     Optional<PushToken> findByToken(String token);
 
     @Modifying
-        @Query("DELETE FROM push_tokens WHERE token = :token")
-        long deleteByToken(@Param("token") String token);
+    @Query("DELETE FROM push_tokens WHERE token = :token")
+    long deleteByToken(@Param("token") String token);
 
     @Modifying
-        @Query("DELETE FROM push_tokens WHERE sid = :sid")
-        void deleteBySid(@Param("sid") UUID sid);
+    @Query("DELETE FROM push_tokens WHERE sid = :sid")
+    void deleteBySid(@Param("sid") UUID sid);
 
     @Modifying
-        @Query("DELETE FROM push_tokens WHERE id = :id AND user_id = :userId")
-        void deleteOwned(@Param("id") UUID id, @Param("userId") UUID userId);
+    @Query("DELETE FROM push_tokens WHERE id = :id AND user_id = :userId")
+    void deleteOwned(@Param("id") UUID id, @Param("userId") UUID userId);
 }

@@ -1,13 +1,13 @@
 package ak.dev.nibras.app.admin.logs;
 
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
 
 import java.util.List;
 import java.util.UUID;
 
-public interface LogAlertRuleRepository extends JpaRepository<LogAlertRule, UUID> {
+public interface LogAlertRuleRepository extends JdbcRepo<LogAlertRule, UUID> {
 
-    @Query("SELECT r FROM LogAlertRule r WHERE r.enabled = TRUE")
+    @Query("SELECT * FROM log_alert_rules WHERE enabled = TRUE")
     List<LogAlertRule> enabledRules();
 }

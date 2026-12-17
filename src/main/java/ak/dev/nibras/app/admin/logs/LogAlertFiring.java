@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.admin.logs;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -18,9 +16,7 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 /** One alert-rule firing — the Alerts panel feed (logs-audit.md §6.2, A9). */
-@Entity
-@Table(name = "log_alert_firings",
-        indexes = @Index(name = "idx_alert_firing_time", columnList = "fired_at"))
+@Table("log_alert_firings")
 @Getter
 @Setter
 @Builder
@@ -29,31 +25,32 @@ import java.util.UUID;
 public class LogAlertFiring {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "rule_id")
+    @Column("rule_id")
     private UUID ruleId;
 
-    @Column(name = "rule_kind", nullable = false, length = 40)
+    @Column("rule_kind")
     private String ruleKind;
 
-    @Column(name = "severity", nullable = false, length = 10)
+    @Column("severity")
     private String severity;
 
     /** What fired: subject (user id, ip, group key) + observed vs threshold. */
-    @Column(name = "detail", nullable = false, length = 500)
+    @Column("detail")
     private String detail;
 
     /** Dedup key so one condition doesn't refire every sweep tick. */
-    @Column(name = "dedup_key", length = 160)
+    @Column("dedup_key")
     private String dedupKey;
 
-    @Column(name = "fired_at", nullable = false, updatable = false)
+    @Column("fired_at")
+    @InsertOnlyProperty
     private LocalDateTime firedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (firedAt == null) firedAt = LocalDateTime.now();
     }

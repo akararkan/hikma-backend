@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.admin.chat;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -26,9 +22,7 @@ import java.util.UUID;
  * to the newest 500 messages of one conversation. Every transition audits as
  * {@code LEGAL_HOLD_*}; the row itself is the case file.
  */
-@Entity
-@Table(name = "legal_holds",
-        indexes = @Index(name = "idx_legal_hold_status", columnList = "status, opened_at"))
+@Table("legal_holds")
 @Getter
 @Setter
 @Builder
@@ -39,48 +33,48 @@ public class LegalHold {
     public enum Status {OPEN, APPROVED, EXECUTED, REJECTED}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
     /** Case reference — ticket / court order / DSA request id. Required. */
-    @Column(name = "reason", nullable = false, length = 500)
+    @Column("reason")
     private String reason;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 12)
+    @Column("status")
     @Builder.Default
     private Status status = Status.OPEN;
 
-    @Column(name = "opened_by", nullable = false)
+    @Column("opened_by")
     private UUID openedBy;
 
-    @Column(name = "opened_at", nullable = false, updatable = false)
+    @Column("opened_at")
+    @InsertOnlyProperty
     private LocalDateTime openedAt;
 
-    @Column(name = "approved_by")
+    @Column("approved_by")
     private UUID approvedBy;
 
-    @Column(name = "approved_at")
+    @Column("approved_at")
     private LocalDateTime approvedAt;
 
-    @Column(name = "executed_by")
+    @Column("executed_by")
     private UUID executedBy;
 
-    @Column(name = "executed_at")
+    @Column("executed_at")
     private LocalDateTime executedAt;
 
     /** How many messages the execute read returned. */
-    @Column(name = "message_count")
+    @Column("message_count")
     private Integer messageCount;
 
-    @Column(name = "decision_note", length = 500)
+    @Column("decision_note")
     private String decisionNote;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (openedAt == null) openedAt = LocalDateTime.now();
     }

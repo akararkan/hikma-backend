@@ -18,19 +18,19 @@ public interface MediaRenditionRepository
         extends JdbcRepo<MediaRendition, MediaRenditionId> {
 
     @Query("SELECT * FROM media_renditions WHERE media_id = :mediaId")
-        List<MediaRendition> findByIdMediaId(@Param("mediaId") UUID mediaId);
+    List<MediaRendition> findByIdMediaId(@Param("mediaId") UUID mediaId);
 
     /** Bulk variant hydration: one IN-query for a whole page of assets. */
     default List<MediaRendition> findByIdMediaIdIn(java.util.Collection<UUID> mediaIds) {
-            return findByIdMediaIdArr(Sql.uuids(mediaIds));
-        }
+        return findByIdMediaIdArr(Sql.uuids(mediaIds));
+    }
 
-        @Query("SELECT * FROM media_renditions WHERE media_id = ANY(:mediaIds)")
-        List<MediaRendition> findByIdMediaIdArr(@Param("mediaIds") UUID[] mediaIds);
+    @Query("SELECT * FROM media_renditions WHERE media_id = ANY(:mediaIds)")
+    List<MediaRendition> findByIdMediaIdArr(@Param("mediaIds") UUID[] mediaIds);
 
     @Modifying
-        @Query("DELETE FROM media_renditions WHERE media_id = :mediaId")
-        void deleteByIdMediaId(@Param("mediaId") UUID mediaId);
+    @Query("DELETE FROM media_renditions WHERE media_id = :mediaId")
+    void deleteByIdMediaId(@Param("mediaId") UUID mediaId);
 
     /**
      * Bucket-reconcile membership check: of these listed object keys, which
@@ -39,9 +39,9 @@ public interface MediaRenditionRepository
      * per bucket object.
      */
     default java.util.Set<String> findExistingObjectKeys(java.util.Collection<String> keys) {
-            return new java.util.HashSet<>(findExistingObjectKeysArr(Sql.strings(keys)));
-        }
+        return new java.util.HashSet<>(findExistingObjectKeysArr(Sql.strings(keys)));
+    }
 
-        @Query("SELECT DISTINCT object_key FROM media_renditions WHERE object_key = ANY(:keys)")
-        List<String> findExistingObjectKeysArr(@Param("keys") String[] keys);
+    @Query("SELECT DISTINCT object_key FROM media_renditions WHERE object_key = ANY(:keys)")
+    List<String> findExistingObjectKeysArr(@Param("keys") String[] keys);
 }

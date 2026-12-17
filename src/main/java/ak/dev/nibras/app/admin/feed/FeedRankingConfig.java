@@ -1,9 +1,8 @@
 package ak.dev.nibras.app.admin.feed;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,8 +22,7 @@ import java.util.UUID;
  * <p>Nullable knob columns mean "inherit the compile-time default" — a PATCH
  * only pins what it names.</p>
  */
-@Entity
-@Table(name = "feed_ranking_config")
+@Table("feed_ranking_config")
 @Getter
 @Setter
 @Builder
@@ -35,43 +33,59 @@ public class FeedRankingConfig {
     public static final String SINGLETON_ID = "default";
 
     @Id
-    @Column(name = "id", length = 16)
+    @Column("id")
     @Builder.Default
     private String id = SINGLETON_ID;
 
-    @Column(name = "enabled", nullable = false)
+    @Column("enabled")
     @Builder.Default
     private boolean enabled = false;
 
     /** 0–100; users whose id-hash bucket is below this get the override. */
-    @Column(name = "rollout_percent", nullable = false)
+    @Column("rollout_percent")
     @Builder.Default
     private int rolloutPercent = 0;
 
-    @Column(name = "w_like")     private Double wLike;
-    @Column(name = "w_comment")  private Double wComment;
-    @Column(name = "w_share")    private Double wShare;
-    @Column(name = "w_save")     private Double wSave;
-    @Column(name = "w_view")     private Double wView;
-    @Column(name = "w_affinity") private Double wAffinity;
+    @Column("w_like")
+     private Double wLike;
+    @Column("w_comment")
+  private Double wComment;
+    @Column("w_share")
+    private Double wShare;
+    @Column("w_save")
+     private Double wSave;
+    @Column("w_view")
+     private Double wView;
+    @Column("w_affinity")
+ private Double wAffinity;
 
-    @Column(name = "half_life_post")     private Double halfLifePost;
-    @Column(name = "half_life_reel")     private Double halfLifeReel;
-    @Column(name = "half_life_research") private Double halfLifeResearch;
-    @Column(name = "half_life_question") private Double halfLifeQuestion;
+    @Column("half_life_post")
+     private Double halfLifePost;
+    @Column("half_life_reel")
+     private Double halfLifeReel;
+    @Column("half_life_research")
+ private Double halfLifeResearch;
+    @Column("half_life_question")
+ private Double halfLifeQuestion;
 
-    @Column(name = "boost_mutual") private Double boostMutual;
-    @Column(name = "boost_self")   private Double boostSelf;
-    @Column(name = "damp_explore") private Double dampExplore;
+    @Column("boost_mutual")
+ private Double boostMutual;
+    @Column("boost_self")
+   private Double boostSelf;
+    @Column("damp_explore")
+ private Double dampExplore;
 
-    @Column(name = "seen_damp")     private Double seenDamp;
-    @Column(name = "explore_bonus") private Double exploreBonus;
+    @Column("seen_damp")
+     private Double seenDamp;
+    @Column("explore_bonus")
+ private Double exploreBonus;
 
-    @Column(name = "max_author_run") private Integer maxAuthorRun;
+    @Column("max_author_run")
+ private Integer maxAuthorRun;
 
-    @Column(name = "updated_at")
+    @Column("updated_at")
     private LocalDateTime updatedAt;
 
-    @Column(name = "updated_by")
+    @Column("updated_by")
     private UUID updatedBy;
 }

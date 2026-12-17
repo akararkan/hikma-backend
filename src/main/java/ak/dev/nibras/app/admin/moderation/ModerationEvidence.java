@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.admin.moderation;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,9 +21,7 @@ import java.util.UUID;
  * be frozen BEFORE the destructive action. Media bytes are never copied —
  * only text + media references. Append-only; no admin endpoint may mutate it.
  */
-@Entity
-@Table(name = "moderation_evidence",
-        indexes = @Index(name = "idx_mod_evidence_target", columnList = "target_type, target_ref"))
+@Table("moderation_evidence")
 @Getter
 @Setter
 @Builder
@@ -34,34 +30,35 @@ import java.util.UUID;
 public class ModerationEvidence {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "target_type", nullable = false, length = 30)
+    @Column("target_type")
     private String targetType;
 
-    @Column(name = "target_ref", nullable = false, length = 64)
+    @Column("target_ref")
     private String targetRef;
 
-    @Column(name = "author_id")
+    @Column("author_id")
     private UUID authorId;
 
     /** JSON snapshot of the content at capture time (text fields, counters). */
-    @Column(name = "payload", columnDefinition = "text")
+    @Column("payload")
     private String payload;
 
     /** Comma-separated media/R2 references (never the bytes). */
-    @Column(name = "media_refs", columnDefinition = "text")
+    @Column("media_refs")
     private String mediaRefs;
 
-    @Column(name = "captured_by")
+    @Column("captured_by")
     private UUID capturedBy;
 
-    @Column(name = "captured_at", nullable = false, updatable = false)
+    @Column("captured_at")
+    @InsertOnlyProperty
     private LocalDateTime capturedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (capturedAt == null) capturedAt = LocalDateTime.now();
     }

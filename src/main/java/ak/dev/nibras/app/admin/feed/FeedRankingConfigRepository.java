@@ -1,6 +1,6 @@
 package ak.dev.nibras.app.admin.feed;
 
-import org.springframework.data.jpa.repository.JpaRepository;
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
 
-public interface FeedRankingConfigRepository extends JpaRepository<FeedRankingConfig, String> {
+public interface FeedRankingConfigRepository extends JdbcRepo<FeedRankingConfig, String> {
 }

@@ -14,8 +14,8 @@ import java.util.UUID;
 public interface UserMuteRepository extends JdbcRepo<UserMute, UserMuteId> {
 
     @Query("SELECT EXISTS (SELECT 1 FROM user_mutes WHERE muter_id = :muterId AND muted_id = :mutedId)")
-        boolean existsByIdMuterIdAndIdMutedId(@Param("muterId") UUID muterId, @Param("mutedId") UUID mutedId);
+    boolean existsByIdMuterIdAndIdMutedId(@Param("muterId") UUID muterId, @Param("mutedId") UUID mutedId);
 
     @Query("SELECT muted_id FROM user_mutes WHERE muter_id = :muterId")
-        List<UUID> findMutedIds(@Param("muterId") UUID muterId);
+    List<UUID> findMutedIds(@Param("muterId") UUID muterId);
 }

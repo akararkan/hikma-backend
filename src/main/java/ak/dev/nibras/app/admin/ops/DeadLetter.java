@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.admin.ops;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -25,9 +21,7 @@ import java.util.UUID;
  * the payload was unrecoverable. Now each dead letter parks here for browse /
  * requeue / discard.
  */
-@Entity
-@Table(name = "dead_letters",
-        indexes = @Index(name = "idx_dead_letter_status", columnList = "status, received_at"))
+@Table("dead_letters")
 @Getter
 @Setter
 @Builder
@@ -38,45 +32,45 @@ public class DeadLetter {
     public enum Status {PARKED, REQUEUED, DISCARDED}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "original_exchange", length = 120)
+    @Column("original_exchange")
     private String originalExchange;
 
-    @Column(name = "original_queue", length = 120)
+    @Column("original_queue")
     private String originalQueue;
 
-    @Column(name = "routing_key", length = 160)
+    @Column("routing_key")
     private String routingKey;
 
     /** Jackson {@code __TypeId__} header — the event class. */
-    @Column(name = "type_id", length = 200)
+    @Column("type_id")
     private String typeId;
 
     /** Raw payload, base64-encoded (JSON bodies stay readable after decode). */
-    @Column(name = "payload_b64", columnDefinition = "text")
+    @Column("payload_b64")
     private String payloadB64;
 
-    @Column(name = "headers_json", columnDefinition = "text")
+    @Column("headers_json")
     private String headersJson;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 12)
+    @Column("status")
     @Builder.Default
     private Status status = Status.PARKED;
 
-    @Column(name = "received_at", nullable = false, updatable = false)
+    @Column("received_at")
+    @InsertOnlyProperty
     private LocalDateTime receivedAt;
 
-    @Column(name = "resolved_at")
+    @Column("resolved_at")
     private LocalDateTime resolvedAt;
 
-    @Column(name = "resolved_by")
+    @Column("resolved_by")
     private UUID resolvedBy;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (receivedAt == null) receivedAt = LocalDateTime.now();
     }

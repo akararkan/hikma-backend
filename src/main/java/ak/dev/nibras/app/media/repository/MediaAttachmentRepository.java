@@ -16,9 +16,9 @@ public interface MediaAttachmentRepository
         extends JdbcRepo<MediaAttachment, MediaAttachmentId> {
 
     @Query("SELECT * FROM media_attachments WHERE asset_id = :assetId")
-        List<MediaAttachment> findByIdAssetId(@Param("assetId") UUID assetId);
+    List<MediaAttachment> findByIdAssetId(@Param("assetId") UUID assetId);
 
     @Modifying
-        @Query("DELETE FROM media_attachments WHERE asset_id = :assetId")
-        void deleteByIdAssetId(@Param("assetId") UUID assetId);
+    @Query("DELETE FROM media_attachments WHERE asset_id = :assetId")
+    void deleteByIdAssetId(@Param("assetId") UUID assetId);
 }

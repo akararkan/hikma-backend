@@ -1,12 +1,9 @@
 package ak.dev.nibras.app.admin.analytics;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -22,10 +19,7 @@ import java.util.UUID;
  * {@code cohortWeek}, how many were active in week {@code weekOffset}.
  * Recomputed idempotently by {@code WeeklyCohortJob} (unique cell upsert).
  */
-@Entity
-@Table(name = "cohort_retention_weekly",
-        uniqueConstraints = @UniqueConstraint(name = "uq_cohort_cell",
-                columnNames = {"cohort_week", "week_offset"}))
+@Table("cohort_retention_weekly")
 @Getter
 @Setter
 @Builder
@@ -34,23 +28,23 @@ import java.util.UUID;
 public class CohortRetention {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     /** ISO Monday of the signup week, e.g. 2026-07-27. */
-    @Column(name = "cohort_week", nullable = false, length = 10)
+    @Column("cohort_week")
     private String cohortWeek;
 
-    @Column(name = "week_offset", nullable = false)
+    @Column("week_offset")
     private int weekOffset;
 
-    @Column(name = "cohort_size", nullable = false)
+    @Column("cohort_size")
     private long cohortSize;
 
-    @Column(name = "active_count", nullable = false)
+    @Column("active_count")
     private long activeCount;
 
-    @Column(name = "computed_at", nullable = false)
+    @Column("computed_at")
     private LocalDateTime computedAt;
 }

@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.admin.moderation;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -18,12 +16,7 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 /** A FLAG-severity keyword match — feeds the unified moderation queue. */
-@Entity
-@Table(name = "platform_keyword_hits",
-        indexes = {
-                @Index(name = "idx_kw_hit_open", columnList = "resolved, created_at"),
-                @Index(name = "idx_kw_hit_keyword", columnList = "keyword_normalized, created_at")
-        })
+@Table("platform_keyword_hits")
 @Getter
 @Setter
 @Builder
@@ -32,30 +25,31 @@ import java.util.UUID;
 public class PlatformKeywordHit {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "target_type", nullable = false, length = 30)
+    @Column("target_type")
     private String targetType;
 
-    @Column(name = "target_ref", nullable = false, length = 64)
+    @Column("target_ref")
     private String targetRef;
 
-    @Column(name = "author_id")
+    @Column("author_id")
     private UUID authorId;
 
-    @Column(name = "keyword_normalized", nullable = false, length = 100)
+    @Column("keyword_normalized")
     private String keywordNormalized;
 
-    @Column(name = "resolved", nullable = false)
+    @Column("resolved")
     @Builder.Default
     private boolean resolved = false;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }
