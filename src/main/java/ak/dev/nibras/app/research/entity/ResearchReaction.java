@@ -1,42 +1,25 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.research.enums.ReactionType;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
-@Entity
-@Table(
-    name = "research_reactions",
-    indexes = {
-        @Index(name = "idx_rreaction_research", columnList = "research_id"),
-        @Index(name = "idx_rreaction_user",     columnList = "user_id")
-    }
-)
+@Table("research_reactions")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchReaction extends BaseAuditEntity {
+public class ResearchReaction extends AuditedAggregate {
 
-    @EmbeddedId
+    @Id
     private ResearchReactionId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("researchId")
-    @JoinColumn(name = "research_id",
-                foreignKey = @ForeignKey(name = "fk_rreaction_research"))
-    private Research research;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("userId")
-    @JoinColumn(name = "user_id",
-                foreignKey = @ForeignKey(name = "fk_rreaction_user"))
-    private User user;
-
-    @Enumerated(EnumType.STRING)
-    @Column(name = "reaction_type", nullable = false, length = 20)
+    @Column("reaction_type")
     private ReactionType reactionType;
 }

@@ -12,8 +12,6 @@ import ak.dev.nibras.app.research.repository.ResearchMediaRepository;
 import ak.dev.nibras.app.research.repository.ResearchRepository;
 import ak.dev.nibras.app.user.entity.User;
 import ak.dev.nibras.app.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitHandler;
@@ -59,8 +57,6 @@ public class ResearchAnalyticsConsumer {
     // Used to drop the L1 cache between a JPQL UPDATE and the re-read so the
     // broadcast carries the post-increment value, not the pre-increment entity
     // that Hibernate still holds in the persistence context.
-    @PersistenceContext
-    private EntityManager em;
 
     // ══════════════════════════════════════════════════════════════════════════
     //  Download tracking
@@ -90,7 +86,7 @@ public class ResearchAnalyticsConsumer {
         ResearchMedia media = null;
         if (event.mediaId() != null) {
             media = mediaRepo.findById(event.mediaId()).orElse(null);
-            if (media != null && !media.getResearch().getId().equals(event.researchId())) {
+            if (media != null && !media.getResearchId().equals(event.researchId())) {
                 log.warn("[ANALYTICS] Media {} does not belong to research {}, ignoring",
                         event.mediaId(), event.researchId());
                 media = null;
@@ -100,9 +96,9 @@ public class ResearchAnalyticsConsumer {
         String ip = event.ipAddress() != null ? event.ipAddress() : "unknown";
 
         ResearchDownload download = ResearchDownload.builder()
-                .research(research)
-                .media(media)
-                .user(user)
+                .researchId(research.getId())
+                .mediaId(media == null ? null : media.getId())
+                .userId(user == null ? null : user.getId())
                 .ipAddress(ip)
                 .build();
 
@@ -132,8 +128,6 @@ public class ResearchAnalyticsConsumer {
             // findById below reads the post-increment row from the DB instead
             // of returning the cached pre-increment entity loaded earlier in
             // this transaction.
-            em.flush();
-            em.clear();
             researchRepo.findById(researchId).ifPresent(r -> {
                 java.util.Map<String, Long> counters = new java.util.HashMap<>();
                 counters.put(ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, r.getReactionCount());

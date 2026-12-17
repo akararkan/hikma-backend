@@ -85,7 +85,11 @@ class GoldenWriteTest {
             Set<String> updateChanged = new TreeSet<>();
             Set<String> reinsertChanged = new TreeSet<>();
             List<String> errors = new ArrayList<>();
-            for (Object sample : samples) {
+            // each step gets its own freshly loaded copy: update() bumps a @Version in the object it is given
+            List<Object> forReinsert = new ArrayList<>(repo.findAll(PageRequest.of(0, 3)).getContent());
+            for (int n = 0; n < samples.size(); n++) {
+                Object sample = samples.get(n);
+                Object reinsertSample = n < forReinsert.size() ? forReinsert.get(n) : sample;
                 tx.executeWithoutResult(status -> {
                     status.setRollbackOnly();
                     try {
@@ -102,8 +106,8 @@ class GoldenWriteTest {
                         List<String> before = snapshot(table);
                         // FK triggers off for this transaction only, so a referenced row can be re-created
                         jdbc.execute("set local session_replication_role = replica");
-                        repo.delete(sample);
-                        repo.insert(sample);
+                        repo.delete(reinsertSample);
+                        repo.insert(reinsertSample);
                         reinsertChanged.addAll(changedColumns(before, snapshot(table)));
                     } catch (Exception e) {
                         errors.add("reinsert: " + root(e));

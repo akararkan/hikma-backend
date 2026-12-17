@@ -27,6 +27,8 @@ public class ResearchMapper {
     private final CounterCache counterCache;
     private final RichTextService richText;
     private final ak.dev.nibras.app.media.service.MediaVariantHydrator variantHydrator;
+    private final ak.dev.nibras.app.research.repository.ResearchReactionRepository reactionRepository;
+    private final ak.dev.nibras.app.research.repository.ResearchSaveRepository saveRepository;
 
     private static long nz(Long v) { return v == null ? 0L : v; }
 
@@ -92,17 +94,16 @@ public class ResearchMapper {
                 reacted = reactedOverride;
                 reactionType = reacted ? ReactionType.LIKE.name() : null;
             } else {
-                for (ResearchReaction rx : r.getReactions()) {
-                    if (rx.getUser().getId().equals(currentUserId)) {
-                        reacted = true;
-                        reactionType = rx.getReactionType().name();
-                        break;
-                    }
+                ResearchReaction mine = reactionRepository
+                        .findById(new ResearchReactionId(r.getId(), currentUserId)).orElse(null);
+                if (mine != null) {
+                    reacted = true;
+                    reactionType = mine.getReactionType().name();
                 }
             }
             saved = isSavedOverride != null
                     ? isSavedOverride
-                    : r.getSaves().stream().anyMatch(s -> s.getUser().getId().equals(currentUserId));
+                    : saveRepository.existsById(new ResearchSaveId(r.getId(), currentUserId));
         }
 
         return new ResearchResponse(
@@ -224,10 +225,10 @@ public class ResearchMapper {
         if (currentUserId != null) {
             reacted = reactedOverride != null
                     ? reactedOverride
-                    : r.getReactions().stream().anyMatch(rx -> rx.getUser().getId().equals(currentUserId));
+                    : reactionRepository.existsById(new ResearchReactionId(r.getId(), currentUserId));
             saved   = isSavedOverride != null
                     ? isSavedOverride
-                    : r.getSaves().stream().anyMatch(s -> s.getUser().getId().equals(currentUserId));
+                    : saveRepository.existsById(new ResearchSaveId(r.getId(), currentUserId));
         }
 
         return new ResearchSummaryResponse(
@@ -349,7 +350,7 @@ public class ResearchMapper {
                 : Collections.emptyList();
 
         return new CommentResponse(
-                c.getId(), c.getResearch().getId(),
+                c.getId(), c.getResearchId(),
                 u.getId(), u.getFullName(), u.getUsername(), u.getProfileImage(),
                 c.getContent(),
                 c.getMediaUrl(), c.getMediaType(), c.getMediaThumbnailUrl(),
@@ -358,7 +359,7 @@ public class ResearchMapper {
                 myReaction,
                 c.isEdited(), c.getEditedAt(),
                 c.isHidden(), c.getHiddenAt(),
-                c.getParent() != null ? c.getParent().getId() : null,
+                c.getParentId(),
                 replies,
                 c.getCreatedAt(),
                 TimeDisplayUtil.timeAgo(c.getCreatedAt()),

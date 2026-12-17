@@ -1,54 +1,59 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import org.springframework.data.annotation.Version;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.common.text.BodyFormat;
 import ak.dev.nibras.app.research.enums.ResearchStatus;
 import ak.dev.nibras.app.research.enums.ResearchVisibility;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
 import java.util.*;
 
-@Entity
-@Table(
-    name = "researches",
-    indexes = {
-        @Index(name = "idx_research_researcher",   columnList = "researcher_id"),
-        @Index(name = "idx_research_status",       columnList = "status"),
-        @Index(name = "idx_research_published_at", columnList = "published_at"),
-        @Index(name = "idx_research_slug",         columnList = "slug"),
-        @Index(name = "idx_research_deleted",      columnList = "deleted_at"),
-        @Index(name = "idx_research_irc_id",       columnList = "irc_id"),
-        @Index(name = "idx_research_share_token",  columnList = "share_token")
-    }
-)
+@Table("researches")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Research extends BaseAuditEntity {
+public class Research extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     // ── Author ────────────────────────────────────────────────────────────────
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "researcher_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_research_researcher"))
+    @Column("researcher_id")
+    @Getter(AccessLevel.NONE)
+    private UUID researcherId;
+
+    /**
+     * The author. Not a column — loaded with the row by {@code ResearchHydrator};
+     * setting it (or building with it) also defines {@link #getResearcherId()}.
+     */
+    @Transient
     private User researcher;
+
+    public UUID getResearcherId() {
+        return researcher != null ? researcher.getId() : researcherId;
+    }
 
     // ── Core fields ───────────────────────────────────────────────────────────
 
-    @Column(name = "title", nullable = false, length = 500)
+    @Column("title")
     private String title;
 
-    @Column(name = "slug", nullable = false, unique = true, length = 600)
+    @Column("slug")
     private String slug;
 
     /**
@@ -56,7 +61,7 @@ public class Research extends BaseAuditEntity {
      * {@link #bodyFormat}). This is the canonical, round-trippable copy used
      * when the author opens the edit screen.
      */
-    @Column(name = "description", nullable = false, columnDefinition = "TEXT")
+    @Column("description")
     private String description;
 
     /**
@@ -64,23 +69,22 @@ public class Research extends BaseAuditEntity {
      * write by {@code RichTextService}; safe to inject directly into the DOM.
      * Null for legacy rows; the mapper falls back to escaping the source on read.
      */
-    @Column(name = "description_html", columnDefinition = "TEXT")
+    @Column("description_html")
     private String descriptionHtml;
 
     /** Abstract source — see {@link #description} for the format contract. */
-    @Column(name = "abstract_text", nullable = false, columnDefinition = "TEXT")
+    @Column("abstract_text")
     private String abstractText;
 
     /** Pre-rendered, sanitised HTML of {@link #abstractText}. */
-    @Column(name = "abstract_html", columnDefinition = "TEXT")
+    @Column("abstract_html")
     private String abstractHtml;
 
     /**
      * How {@link #description} and {@link #abstractText} should be interpreted.
      * Null = legacy plain-text row written before rich-text support landed.
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "body_format", length = 16)
+    @Column("body_format")
     private BodyFormat bodyFormat;
 
     // ── IRC Official Identifier ───────────────────────────────────────────────
@@ -90,7 +94,7 @@ public class Research extends BaseAuditEntity {
      * Assigned on creation. Used to build the IRC ID.
      * Never null after the first save.
      */
-    @Column(name = "irc_sequence_number", unique = true)
+    @Column("irc_sequence_number")
     private Long ircSequenceNumber;
 
     /**
@@ -99,78 +103,76 @@ public class Research extends BaseAuditEntity {
      * Assigned on creation, never changes.
      * This is the official paper identifier issued by IRC.
      */
-    @Column(name = "irc_id", unique = true, length = 30)
+    @Column("irc_id")
     private String ircId;
 
     // ── Video promo (researcher's self-explanation video) ──────────────────────
 
-    @Column(name = "video_promo_url", columnDefinition = "TEXT")
+    @Column("video_promo_url")
     private String videoPromoUrl;
 
-    @Column(name = "video_promo_s3_key", columnDefinition = "TEXT")
+    @Column("video_promo_s3_key")
     private String videoPromoS3Key;
 
-    @Column(name = "video_promo_duration_seconds")
+    @Column("video_promo_duration_seconds")
     private Integer videoPromoDurationSeconds;
 
-    @Column(name = "video_promo_thumbnail_url", columnDefinition = "TEXT")
+    @Column("video_promo_thumbnail_url")
     private String videoPromoThumbnailUrl;
 
-    @Column(name = "video_promo_thumbnail_s3_key", columnDefinition = "TEXT")
+    @Column("video_promo_thumbnail_s3_key")
     private String videoPromoThumbnailS3Key;
 
     // ── Citation ──────────────────────────────────────────────────────────────
 
     /** Formatted citation text (APA, MLA, etc.) auto-generated or entered */
-    @Column(name = "citation", columnDefinition = "TEXT")
+    @Column("citation")
     private String citation;
 
     // ── Counters (denormalised for read performance) ──────────────────────────
 
-    @Column(name = "view_count", nullable = false)
+    @Column("view_count")
     @Builder.Default
     private Long viewCount = 0L;
 
-    @Column(name = "download_count", nullable = false)
+    @Column("download_count")
     @Builder.Default
     private Long downloadCount = 0L;
 
-    @Column(name = "reaction_count", nullable = false)
+    @Column("reaction_count")
     @Builder.Default
     private Long reactionCount = 0L;
 
-    @Column(name = "comment_count", nullable = false)
+    @Column("comment_count")
     @Builder.Default
     private Long commentCount = 0L;
 
-    @Column(name = "save_count", nullable = false)
+    @Column("save_count")
     @Builder.Default
     private Long saveCount = 0L;
 
-    @Column(name = "share_count", nullable = false)
+    @Column("share_count")
     @Builder.Default
     private Long shareCount = 0L;
 
-    @Column(name = "citation_count", nullable = false)
+    @Column("citation_count")
     @Builder.Default
     private Long citationCount = 0L;
 
     // ── Publication lifecycle ─────────────────────────────────────────────────
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column("status")
     @Builder.Default
     private ResearchStatus status = ResearchStatus.DRAFT;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "visibility", nullable = false, length = 20)
+    @Column("visibility")
     @Builder.Default
     private ResearchVisibility visibility = ResearchVisibility.PUBLIC;
 
-    @Column(name = "scheduled_publish_at")
+    @Column("scheduled_publish_at")
     private LocalDateTime scheduledPublishAt;
 
-    @Column(name = "published_at")
+    @Column("published_at")
     private LocalDateTime publishedAt;
 
     /**
@@ -186,40 +188,39 @@ public class Research extends BaseAuditEntity {
      * never submitted. Anything other than {@code APPROVED} means the paper is
      * readable by its author only.</p>
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "moderation_status", length = 20)
+    @Column("moderation_status")
     private ak.dev.nibras.app.moderation.enums.ModerationStatus moderationStatus;
 
-    @Column(name = "moderation_decided_at")
+    @Column("moderation_decided_at")
     private LocalDateTime moderationDecidedAt;
 
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
 
     // ── SEO / Discoverability ────────────────────────────────────────────────
 
-    @Column(name = "keywords", columnDefinition = "TEXT")
+    @Column("keywords")
     private String keywords;
 
-    @Column(name = "cover_image_url", columnDefinition = "TEXT")
+    @Column("cover_image_url")
     private String coverImageUrl;
 
-    @Column(name = "cover_image_s3_key", columnDefinition = "TEXT")
+    @Column("cover_image_s3_key")
     private String coverImageS3Key;
 
     // ── Shareable link ───────────────────────────────────────────────────────
 
     /** Short share token for public URL — e.g. /r/{shareToken} */
-    @Column(name = "share_token", unique = true, length = 32)
+    @Column("share_token")
     private String shareToken;
 
     // ── Allow / disallow toggles ─────────────────────────────────────────────
 
-    @Column(name = "comments_enabled", nullable = false)
+    @Column("comments_enabled")
     @Builder.Default
     private boolean commentsEnabled = true;
 
-    @Column(name = "downloads_enabled", nullable = false)
+    @Column("downloads_enabled")
     @Builder.Default
     private boolean downloadsEnabled = true;
 
@@ -230,56 +231,36 @@ public class Research extends BaseAuditEntity {
      * Spring Data JPA increments this automatically on every save.
      */
     @Version
-    @Column(name = "version", nullable = false)
+    @Column("version")
     @Builder.Default
     private Long version = 0L;
 
-    // ── Relationships ─────────────────────────────────────────────────────────
+    // ── Relations (not columns: loaded in bulk by ResearchHydrator) ───────────
+    //
+    // Each lives in its own table and is written through its own repository;
+    // these lists are the in-memory view of them for mapping and business rules.
 
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    @Transient
     @Builder.Default
     private List<ResearchMedia> mediaFiles = new ArrayList<>();
 
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    @Transient
     @Builder.Default
     private List<ResearchSource> sources = new ArrayList<>();
 
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    @Transient
     @Builder.Default
     private List<ResearchContributor> contributors = new ArrayList<>();
 
-    @org.hibernate.annotations.BatchSize(size = 50)   // feed page: one IN query for all cards' tags
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
+    @Transient
     @Builder.Default
     private Set<ResearchTag> tags = new LinkedHashSet<>();
 
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("createdAt DESC")
-    @Builder.Default
-    private List<ResearchComment> comments = new ArrayList<>();
-
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private Set<ResearchReaction> reactions = new LinkedHashSet<>();
-
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private Set<ResearchSave> saves = new LinkedHashSet<>();
-
-    @OneToMany(mappedBy = "research", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private List<ResearchDownload> downloads = new ArrayList<>();
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (researcher != null) researcherId = researcher.getId();
+    }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

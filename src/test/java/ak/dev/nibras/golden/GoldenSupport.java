@@ -173,7 +173,22 @@ final class GoldenSupport {
         return out;
     }
 
+    /** An uninitialised Hibernate proxy has no field values of its own — compare the row behind it. */
+    private static Object unproxy(Object o) {
+        if (!o.getClass().getName().contains("$HibernateProxy")) return o;
+        try {
+            Object initializer = o.getClass().getMethod("getHibernateLazyInitializer").invoke(o);
+            Method impl = initializer.getClass().getMethod("getImplementation");
+            impl.setAccessible(true);
+            Object target = impl.invoke(initializer);
+            return target != null ? target : o;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return o;
+        }
+    }
+
     private static Map<String, Object> canonBean(Object o, int depth) {
+        o = unproxy(o);
         Map<String, Object> m = new TreeMap<>();
         Class<?> type = userClass(o.getClass());
         for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {

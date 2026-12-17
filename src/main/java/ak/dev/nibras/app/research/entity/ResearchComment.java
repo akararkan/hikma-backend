@@ -1,127 +1,130 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
 import java.util.*;
 
-@Entity
-@Table(
-        name = "research_comments",
-        indexes = {
-                @Index(name = "idx_rcomment_research", columnList = "research_id"),
-                @Index(name = "idx_rcomment_user",     columnList = "user_id"),
-                @Index(name = "idx_rcomment_parent",   columnList = "parent_id"),
-                @Index(name = "idx_rcomment_deleted",  columnList = "deleted_at")
-        }
-)
+@Table("research_comments")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchComment extends BaseAuditEntity {
+public class ResearchComment extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "research_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_rcomment_research"))
-    private Research research;
+    @Column("research_id")
+    private UUID researchId;
 
     /** The user who posted this comment (any role can comment) */
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_rcomment_user"))
+    @Column("user_id")
+    @Getter(AccessLevel.NONE)
+    private UUID userId;
+
+    /** The author. Not a column — loaded with the row by {@code ResearchCommentHydrator}. */
+    @Transient
     private User user;
+
+    public UUID getUserId() {
+        return user != null ? user.getId() : userId;
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (user != null) userId = user.getId();
+    }
 
     // ── Nested replies ────────────────────────────────────────────────────────
 
     /** Parent comment (null = top-level comment) */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "parent_id",
-            foreignKey = @ForeignKey(name = "fk_rcomment_parent"))
-    private ResearchComment parent;
+    @Column("parent_id")
+    private UUID parentId;
 
-    @org.hibernate.annotations.BatchSize(size = 50)   // comment page: replies load in IN batches, not per row
-    @OneToMany(mappedBy = "parent", cascade = CascadeType.ALL,
-            orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("createdAt ASC")
+    /** Direct replies, oldest first. Not a column — filled by the comment listing paths that show them. */
+    @Transient
     @Builder.Default
     private List<ResearchComment> replies = new ArrayList<>();
 
     // ── Content ───────────────────────────────────────────────────────────────
 
-    @Column(name = "content", columnDefinition = "TEXT")
+    @Column("content")
     private String content;
 
     // ── media attachment (image or video) ────────────────────────────────────
-    @Column(name = "media_url")
+    @Column("media_url")
     private String mediaUrl;
 
     /** S3/R2 object key for the comment media */
-    @Column(name = "media_s3_key", columnDefinition = "TEXT")
+    @Column("media_s3_key")
     private String mediaS3Key;
 
-    @Column(name = "media_type")
+    @Column("media_type")
     private String mediaType;          // IMAGE or VIDEO
 
-    @Column(name = "media_thumbnail_url")
+    @Column("media_thumbnail_url")
     private String mediaThumbnailUrl;
 
     /** S3/R2 object key for the comment media thumbnail */
-    @Column(name = "media_thumbnail_s3_key", columnDefinition = "TEXT")
+    @Column("media_thumbnail_s3_key")
     private String mediaThumbnailS3Key;
 
     // ── voice comment ──────────────────────────────────────────────────────────
-    @Column(name = "voice_url")
+    @Column("voice_url")
     private String voiceUrl;
 
     /** S3/R2 object key for the voice recording. */
-    @Column(name = "voice_s3_key", columnDefinition = "TEXT")
+    @Column("voice_s3_key")
     private String voiceS3Key;
 
-    @Column(name = "voice_duration_seconds")
+    @Column("voice_duration_seconds")
     private Integer voiceDurationSeconds;
 
     /** Number of likes on this comment (denormalised) */
-    @Column(name = "like_count", nullable = false)
+    @Column("like_count")
     @Builder.Default
     private Long likeCount = 0L;
 
-    @Column(name = "reply_count", nullable = false)
+    @Column("reply_count")
     @Builder.Default
     private Long replyCount = 0L;
 
     /** Whether the comment has been edited */
-    @Column(name = "is_edited", nullable = false)
+    @Column("is_edited")
     @Builder.Default
     private boolean isEdited = false;
 
-    @Column(name = "edited_at")
+    @Column("edited_at")
     private LocalDateTime editedAt;
 
     /** Soft-delete */
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
 
     /** Hidden by post owner or moderator — comment remains in DB but not shown to regular users */
-    @Column(name = "is_hidden", nullable = false)
+    @Column("is_hidden")
     @Builder.Default
     private boolean isHidden = false;
 
-    @Column(name = "hidden_at")
+    @Column("hidden_at")
     private LocalDateTime hiddenAt;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "hidden_by_user_id", foreignKey = @ForeignKey(name = "fk_rcomment_hidden_by"))
-    private ak.dev.nibras.app.user.entity.User hiddenBy;
+    @Column("hidden_by_user_id")
+    private UUID hiddenById;
 
     // ── Automated moderation (docs/moderation/) ──────────────────────────────
 
@@ -132,17 +135,16 @@ public class ResearchComment extends BaseAuditEntity {
      * applier owns. Null means the row predates moderation or carried no text
      * to score.
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "moderation_status", length = 20)
+    @Column("moderation_status")
     private ak.dev.nibras.app.moderation.enums.ModerationStatus moderationStatus;
 
-    @Column(name = "moderation_decided_at")
+    @Column("moderation_decided_at")
     private LocalDateTime moderationDecidedAt;
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     public boolean isDeleted()    { return deletedAt != null; }
-    public boolean isTopLevel()   { return parent == null; }
+    public boolean isTopLevel()   { return parentId == null; }
 
     /** Held or refused by the classifier — readable by its author and the research owner only. */
     public boolean isHeldForModeration() {

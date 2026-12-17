@@ -1,10 +1,14 @@
 package ak.dev.nibras.app.research.entity;
 
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
 import ak.dev.nibras.app.research.enums.ReactionType;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.LocalDateTime;
 
@@ -19,30 +23,28 @@ import java.time.LocalDateTime;
  * on next boot. Existing rows have NULL reaction_type and are treated as
  * {@code LIKE} by the service layer for back-compat.</p>
  */
-@Entity
-@Table(name = "research_comment_likes",
-       indexes = @Index(name = "idx_rcomment_like_user", columnList = "user_id"))
-@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+@Table("research_comment_likes")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class ResearchCommentReaction {
 
-    @EmbeddedId
+    @Id
     private ResearchCommentReactionId id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("commentId")
-    @JoinColumn(name = "comment_id")
-    private ResearchComment comment;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("userId")
-    @JoinColumn(name = "user_id")
-    private User user;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "reaction_type", length = 20)
+    @Column("reaction_type")
     private ReactionType reactionType;
 
-    @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
+
+    @BeforeInsert
+    void onCreate() {
+        if (createdAt == null) createdAt = LocalDateTime.now();
+    }
 }

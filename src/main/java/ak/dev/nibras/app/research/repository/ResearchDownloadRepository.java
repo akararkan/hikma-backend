@@ -1,21 +1,21 @@
 package ak.dev.nibras.app.research.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.research.entity.ResearchDownload;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.UUID;
 
 @Repository
-public interface ResearchDownloadRepository extends JpaRepository<ResearchDownload, UUID> {
+public interface ResearchDownloadRepository extends JdbcRepo<ResearchDownload, UUID> {
 
     long countByResearchId(UUID researchId);
 
     /** Cascade purge — used when the parent research is hard-deleted. */
     @Modifying
-    @Query("DELETE FROM ResearchDownload d WHERE d.research.id = :researchId")
+    @Query("DELETE FROM research_downloads WHERE research_id = :researchId")
     int deleteAllByResearchId(@Param("researchId") UUID researchId);
 }

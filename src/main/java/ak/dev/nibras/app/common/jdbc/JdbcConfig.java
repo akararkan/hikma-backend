@@ -9,11 +9,14 @@ import java.util.List;
 
 /**
  * Spring Data JDBC wiring: repositories under {@code ak.dev.nibras} use
- * {@link NibrasJdbcRepository} as their implementation, and the value types
- * stored as {@code jsonb} get their converters.
+ * {@link NibrasJdbcRepository} as their implementation, results are completed
+ * by the aggregate hydrators, and the value types stored as {@code jsonb} get
+ * their converters.
  */
 @Configuration
-@EnableJdbcRepositories(basePackages = "ak.dev.nibras", repositoryBaseClass = NibrasJdbcRepository.class)
+@EnableJdbcRepositories(basePackages = "ak.dev.nibras",
+        repositoryBaseClass = NibrasJdbcRepository.class,
+        repositoryFactoryBeanClass = ak.dev.nibras.app.common.jdbc.hydration.HydratingRepositoryFactoryBean.class)
 public class JdbcConfig extends AbstractJdbcConfiguration {
 
     /** Value types persisted as a jsonb document. */

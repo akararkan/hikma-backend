@@ -34,7 +34,6 @@ import ak.dev.nibras.app.user.entity.User;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -92,7 +91,6 @@ class ResearchCommentReactionTest {
     @Mock private CounterCache               counterCache;
     @Mock private RateLimiter                rateLimiter;
     @Mock private ResearchViewTracker        viewTracker;
-    @Mock private EntityManager              entityManager;
 
     @InjectMocks private ResearchServiceImpl service;
 
@@ -107,7 +105,6 @@ class ResearchCommentReactionTest {
 
     @BeforeEach
     void setUp() {
-        ReflectionTestUtils.setField(service, "entityManager", entityManager);
 
         researchId = UUID.randomUUID();
         commentId = UUID.randomUUID();
@@ -118,7 +115,7 @@ class ResearchCommentReactionTest {
         researcher = User.builder().id(researcherId).email("researcher@test").build();
         research = Research.builder().id(researchId).researcher(researcher).build();
         comment = ResearchComment.builder()
-                .id(commentId).research(research).user(researcher)
+                .id(commentId).researchId(research.getId()).user(researcher)
                 .content("Insightful.")
                 .likeCount(2L).replyCount(0L)
                 .build();
@@ -130,15 +127,14 @@ class ResearchCommentReactionTest {
         AtomicReference<ResearchCommentReaction> dbRow = new AtomicReference<>(
                 ResearchCommentReaction.builder()
                         .id(new ResearchCommentReactionId(commentId, userId))
-                        .comment(comment).user(actor)
-                        .reactionType(ReactionType.LIKE)
+                                                .reactionType(ReactionType.LIKE)
                         .build());
 
         when(commentRepo.findById(commentId)).thenReturn(Optional.of(comment));
+        org.mockito.Mockito.lenient().when(researchRepo.findById(researchId)).thenReturn(Optional.of(research));
         when(commentReactionRepo.findByCommentIdAndUserId(commentId, userId))
                 .thenAnswer(inv -> Optional.ofNullable(dbRow.get()));
         when(userRepo.findById(userId)).thenReturn(Optional.of(actor));
-        when(userRepo.getReferenceById(userId)).thenReturn(actor);
         when(mapper.toCommentResponse(eq(comment), eq(false), any()))
                 .thenAnswer(inv -> stubbedCommentResponse(comment.getLikeCount(), inv.getArgument(2)));
 
@@ -201,6 +197,7 @@ class ResearchCommentReactionTest {
     @DisplayName("unlike when no reaction exists: no DB write, response carries authoritative count and myReaction=null")
     void removeCommentReaction_noExisting_returnsAuthoritativeState() {
         when(commentRepo.findById(commentId)).thenReturn(Optional.of(comment));
+        org.mockito.Mockito.lenient().when(researchRepo.findById(researchId)).thenReturn(Optional.of(research));
         when(commentReactionRepo.findByCommentIdAndUserId(commentId, userId)).thenReturn(Optional.empty());
         when(userRepo.findById(userId)).thenReturn(Optional.of(actor));
         when(mapper.toCommentResponse(eq(comment), eq(false), any()))

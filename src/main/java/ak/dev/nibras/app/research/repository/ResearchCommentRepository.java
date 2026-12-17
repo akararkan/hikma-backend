@@ -1,11 +1,12 @@
 package ak.dev.nibras.app.research.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.research.entity.ResearchComment;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -13,7 +14,7 @@ import java.util.List;
 import java.util.UUID;
 
 @Repository
-public interface ResearchCommentRepository extends JpaRepository<ResearchComment, UUID> {
+public interface ResearchCommentRepository extends JdbcRepo<ResearchComment, UUID> {
 
     /**
      * Top-level comments for a research (parent IS NULL) — hidden comments are
@@ -28,52 +29,57 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
      * is null for anonymous readers, and {@code c.user.id = null} is never true
      * in SQL, so the author clause simply drops out.</p>
      */
-    @Query(value = """
-        SELECT c FROM ResearchComment c
-        JOIN FETCH c.user u
-        LEFT JOIN FETCH u.profile
-        WHERE c.research.id = :researchId
-          AND c.parent IS NULL
-          AND c.deletedAt IS NULL
-          AND c.isHidden = false
-          AND (c.moderationStatus IS NULL
-               OR c.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED
-               OR c.user.id = :viewerId)
-        ORDER BY c.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(c) FROM ResearchComment c
-        WHERE c.research.id = :researchId
-          AND c.parent IS NULL AND c.deletedAt IS NULL AND c.isHidden = false
-          AND (c.moderationStatus IS NULL
-               OR c.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED
-               OR c.user.id = :viewerId)
-        """)
-    Page<ResearchComment> findVisibleTopLevel(@Param("researchId") UUID researchId,
-                                              @Param("viewerId") UUID viewerId,
-                                              Pageable pageable);
+    default Page<ResearchComment> findVisibleTopLevel(UUID researchId, UUID viewerId, Pageable pageable) {
+        return Paging.of(pageable,
+                findVisibleTopLevelRows(researchId, viewerId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countVisibleTopLevel(researchId, viewerId));
+    }
+
+    /** Top-level, live, not hidden, and either cleared by moderation or the viewer's own. */
+    String VISIBLE_TOP_LEVEL = """
+        FROM research_comments c
+        WHERE c.research_id = :researchId
+          AND c.parent_id IS NULL
+          AND c.deleted_at IS NULL
+          AND c.is_hidden = false
+          AND (c.moderation_status IS NULL
+               OR c.moderation_status = 'APPROVED'
+               OR c.user_id = :viewerId)
+        """;
+
+    @Query("SELECT c.* " + VISIBLE_TOP_LEVEL + " ORDER BY c.created_at DESC LIMIT :limit OFFSET :offset")
+    List<ResearchComment> findVisibleTopLevelRows(@Param("researchId") UUID researchId,
+                                                  @Param("viewerId") UUID viewerId,
+                                                  @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) " + VISIBLE_TOP_LEVEL)
+    long countVisibleTopLevel(@Param("researchId") UUID researchId, @Param("viewerId") UUID viewerId);
 
     /**
      * Top-level comments for a research (parent IS NULL) — the research owner's
      * view, so it includes both hidden and moderation-held rows. The owner is
      * the one person who needs to see everything attached to their paper.
      */
-    @Query(value = """
-        SELECT c FROM ResearchComment c
-        JOIN FETCH c.user u
-        LEFT JOIN FETCH u.profile
-        WHERE c.research.id = :researchId
-          AND c.parent IS NULL
-          AND c.deletedAt IS NULL
-        ORDER BY c.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(c) FROM ResearchComment c
-        WHERE c.research.id = :researchId
-          AND c.parent IS NULL AND c.deletedAt IS NULL
+    default Page<ResearchComment> findByResearchIdAndParentIsNullAndDeletedAtIsNullOrderByCreatedAtDesc(
+            UUID researchId, Pageable pageable) {
+        return Paging.of(pageable,
+                findTopLevelRows(researchId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countTopLevel(researchId));
+    }
+
+    @Query("""
+        SELECT * FROM research_comments
+        WHERE research_id = :researchId
+          AND parent_id IS NULL
+          AND deleted_at IS NULL
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<ResearchComment> findByResearchIdAndParentIsNullAndDeletedAtIsNullOrderByCreatedAtDesc(
-            @Param("researchId") UUID researchId, Pageable pageable);
+    List<ResearchComment> findTopLevelRows(@Param("researchId") UUID researchId,
+                                           @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM research_comments WHERE research_id = :researchId AND parent_id IS NULL AND deleted_at IS NULL")
+    long countTopLevel(@Param("researchId") UUID researchId);
 
     // ── Comment likes (junction table managed via native queries) ─────────────
 
@@ -82,7 +88,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
             SELECT 1 FROM research_comment_likes
             WHERE comment_id = :commentId AND user_id = :userId
         )
-    """, nativeQuery = true)
+    """)
     boolean existsLikeByCommentIdAndUserId(@Param("commentId") UUID commentId,
                                            @Param("userId") UUID userId);
 
@@ -91,14 +97,14 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
         INSERT INTO research_comment_likes (comment_id, user_id, created_at)
         VALUES (:commentId, :userId, NOW())
         ON CONFLICT DO NOTHING
-    """, nativeQuery = true)
+    """)
     void insertCommentLike(@Param("commentId") UUID commentId, @Param("userId") UUID userId);
 
     @Modifying
     @Query(value = """
         DELETE FROM research_comment_likes
         WHERE comment_id = :commentId AND user_id = :userId
-    """, nativeQuery = true)
+    """)
     void deleteCommentLike(@Param("commentId") UUID commentId, @Param("userId") UUID userId);
 
     /**
@@ -110,7 +116,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
     @Query(value = """
         DELETE FROM research_comment_likes
         WHERE comment_id = :commentId
-    """, nativeQuery = true)
+    """)
     void deleteAllLikesByCommentId(@Param("commentId") UUID commentId);
 
     /**
@@ -123,7 +129,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
     @Query(value = """
         DELETE FROM research_comment_likes
         WHERE comment_id IN (SELECT id FROM research_comments WHERE research_id = :researchId)
-    """, nativeQuery = true)
+    """)
     int deleteAllLikesByResearchId(@Param("researchId") UUID researchId);
 
     /**
@@ -134,7 +140,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
      * actual reaction-row count.
      */
     @Modifying
-    @Query("UPDATE ResearchComment c SET c.likeCount = CASE WHEN c.likeCount + :delta < 0 THEN 0 ELSE c.likeCount + :delta END WHERE c.id = :id")
+    @Query("UPDATE research_comments SET like_count = GREATEST(like_count + :delta, 0) WHERE id = :id")
     void updateLikeCount(@Param("id") UUID id, @Param("delta") long delta);
 
     /**
@@ -142,7 +148,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
      * {@code replyCount}. Same rationale as {@link #updateLikeCount}.
      */
     @Modifying
-    @Query("UPDATE ResearchComment c SET c.replyCount = CASE WHEN c.replyCount + :delta < 0 THEN 0 ELSE c.replyCount + :delta END WHERE c.id = :id")
+    @Query("UPDATE research_comments SET reply_count = GREATEST(reply_count + :delta, 0) WHERE id = :id")
     void updateReplyCount(@Param("id") UUID id, @Param("delta") long delta);
 
     // ── Reconciliation queries (used by CounterReconciler to rebuild counters
@@ -151,24 +157,24 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
 
     @Query(value = """
         SELECT COUNT(*) FROM research_comment_likes WHERE comment_id = :commentId
-    """, nativeQuery = true)
+    """)
     long countLikesByCommentId(@Param("commentId") UUID commentId);
 
-    @Query("SELECT COUNT(c) FROM ResearchComment c WHERE c.parent.id = :parentId AND c.deletedAt IS NULL")
+    @Query("SELECT COUNT(*) FROM research_comments WHERE parent_id = :parentId AND deleted_at IS NULL")
     long countLiveRepliesByParentId(@Param("parentId") UUID parentId);
 
     /** Live (non-deleted) comments on a research. Used to rebuild {@code research.commentCount}. */
-    @Query("SELECT COUNT(c) FROM ResearchComment c WHERE c.research.id = :researchId AND c.deletedAt IS NULL")
+    @Query("SELECT COUNT(*) FROM research_comments WHERE research_id = :researchId AND deleted_at IS NULL")
     long countLiveByResearchId(@Param("researchId") UUID researchId);
 
     /** Used by the dedup window to recover the original write on a duplicate submission. */
     @Query("""
-           SELECT c FROM ResearchComment c
-           WHERE c.research.id = :researchId
-             AND c.user.id     = :userId
-             AND c.content     = :content
-             AND c.deletedAt   IS NULL
-           ORDER BY c.createdAt DESC
+           SELECT * FROM research_comments
+           WHERE research_id = :researchId
+             AND user_id     = :userId
+             AND content     = :content
+             AND deleted_at  IS NULL
+           ORDER BY created_at DESC
            """)
     List<ResearchComment> findRecentByAuthorAndContent(@Param("researchId") UUID researchId,
                                                        @Param("userId") UUID userId,
@@ -181,7 +187,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
         UPDATE research_comments SET like_count = (
             SELECT COUNT(*) FROM research_comment_likes l WHERE l.comment_id = research_comments.id
         )
-        """, nativeQuery = true)
+        """)
     int bulkReconcileLikeCount();
 
     @Modifying
@@ -190,7 +196,7 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
             SELECT COUNT(*) FROM research_comments c
             WHERE c.parent_id = parent.id AND c.deleted_at IS NULL
         )
-        """, nativeQuery = true)
+        """)
     int bulkReconcileReplyCount();
 
     /**
@@ -200,9 +206,17 @@ public interface ResearchCommentRepository extends JpaRepository<ResearchComment
      * {@code research_comment_likes} rows are removed by ON DELETE CASCADE.
      */
     @Modifying
-    @Query("DELETE FROM ResearchComment c WHERE c.research.id = :researchId")
+    @Query("DELETE FROM research_comments WHERE research_id = :researchId")
     int deleteAllByResearchId(@Param("researchId") UUID researchId);
 
-    @Query("SELECT c.id FROM ResearchComment c WHERE c.research.id = :researchId")
+    @Query("SELECT id FROM research_comments WHERE research_id = :researchId")
     List<UUID> findIdsByResearchId(@Param("researchId") UUID researchId);
+
+    /**
+     * Replies of the given comments, oldest first — the rows only ({@code @Unhydrated}):
+     * {@code ResearchCommentHydrator} calls this and completes parents and replies together.
+     */
+    @ak.dev.nibras.app.common.jdbc.hydration.Unhydrated
+    @Query("SELECT * FROM research_comments WHERE parent_id = ANY(:parentIds) ORDER BY created_at ASC")
+    List<ResearchComment> findRepliesOf(@Param("parentIds") UUID[] parentIds);
 }

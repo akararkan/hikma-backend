@@ -1,12 +1,15 @@
 package ak.dev.nibras.app.research.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.research.entity.Research;
 import ak.dev.nibras.app.research.enums.ResearchStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -16,16 +19,13 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface ResearchRepository extends JpaRepository<Research, UUID> {
+public interface ResearchRepository extends JdbcRepo<Research, UUID> {
 
-    @Query("SELECT r FROM Research r WHERE r.slug = :slug AND r.deletedAt IS NULL")
-    Optional<Research> findBySlugAndDeletedAtIsNull(@Param("slug") String slug);
+    Optional<Research> findBySlugAndDeletedAtIsNull(String slug);
 
-    @Query("SELECT r FROM Research r WHERE r.shareToken = :shareToken AND r.deletedAt IS NULL")
-    Optional<Research> findByShareTokenAndDeletedAtIsNull(@Param("shareToken") String shareToken);
+    Optional<Research> findByShareTokenAndDeletedAtIsNull(String shareToken);
 
-    @Query("SELECT r FROM Research r WHERE r.id = :id AND r.deletedAt IS NULL")
-    Optional<Research> findByIdAndDeletedAtIsNull(@Param("id") UUID id);
+    Optional<Research> findByIdAndDeletedAtIsNull(UUID id);
 
     /**
      * Same row, with the author graph fetched. Callers that read
@@ -33,13 +33,10 @@ public interface ResearchRepository extends JpaRepository<Research, UUID> {
      * detail panel — need this: {@code open-in-view} is off, so the lazy
      * proxy is already detached by the time the response is mapped.
      */
-    @Query("""
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE r.id = :id AND r.deletedAt IS NULL
-        """)
-    Optional<Research> findByIdWithResearcher(@Param("id") UUID id);
+    /** Same row as {@link #findByIdAndDeletedAtIsNull}: the researcher always comes with a research now. */
+    default Optional<Research> findByIdWithResearcher(UUID id) {
+        return findByIdAndDeletedAtIsNull(id);
+    }
 
     // ── Feed queries ─────────────────────────────────────────────────────────
 
@@ -50,64 +47,43 @@ public interface ResearchRepository extends JpaRepository<Research, UUID> {
      * ({@code User.profile} is a non-proxyable mappedBy 1:1). Explicit
      * countQuery — Spring Data cannot derive counts from fetch joins.
      */
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE r.status = :status
-          AND r.deletedAt IS NULL
-        ORDER BY r.publishedAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE r.status = :status AND r.deletedAt IS NULL
-        """)
-    Page<Research> findByStatusAndDeletedAtIsNullOrderByPublishedAtDesc(
-            @Param("status") ResearchStatus status, Pageable pageable);
+    Page<Research> findByStatusAndDeletedAtIsNullOrderByPublishedAtDesc(ResearchStatus status, Pageable pageable);
 
     /** Block-aware feed: hides researches whose author is in a block edge with the viewer. */
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE r.status = :status
-          AND r.deletedAt IS NULL
-          AND res.id NOT IN :blockedIds
-        ORDER BY r.publishedAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE r.status = :status
-          AND r.deletedAt IS NULL
-          AND r.researcher.id NOT IN :blockedIds
-        """)
-    Page<Research> findFeedExcluding(@Param("status") ResearchStatus status,
-                                     @Param("blockedIds") List<UUID> blockedIds,
-                                     Pageable pageable);
-
-    @Query("SELECT r FROM Research r WHERE r.researcher.id = :researcherId AND r.deletedAt IS NULL")
-    Page<Research> findByResearcherIdAndDeletedAtIsNull(
-            @Param("researcherId") UUID researcherId, Pageable pageable);
+    default Page<Research> findFeedExcluding(ResearchStatus status, List<UUID> blockedIds, Pageable pageable) {
+        UUID[] blocked = Sql.uuids(blockedIds);
+        return Paging.of(pageable,
+                findFeedExcludingRows(status, blocked, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countFeedExcluding(status, blocked));
+    }
 
     @Query("""
-        SELECT r FROM Research r
-        WHERE r.researcher.id = :researcherId
-          AND r.status = :status
-          AND r.deletedAt IS NULL
+        SELECT * FROM researches
+        WHERE status = :status
+          AND deleted_at IS NULL
+          AND researcher_id <> ALL(:blockedIds)
+        ORDER BY published_at DESC
+        LIMIT :limit OFFSET :offset
         """)
+    List<Research> findFeedExcludingRows(@Param("status") ResearchStatus status,
+                                         @Param("blockedIds") UUID[] blockedIds,
+                                         @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*) FROM researches
+        WHERE status = :status
+          AND deleted_at IS NULL
+          AND researcher_id <> ALL(:blockedIds)
+        """)
+    long countFeedExcluding(@Param("status") ResearchStatus status, @Param("blockedIds") UUID[] blockedIds);
+
+    Page<Research> findByResearcherIdAndDeletedAtIsNull(UUID researcherId, Pageable pageable);
+
     Page<Research> findByResearcherIdAndStatusAndDeletedAtIsNull(
-            @Param("researcherId") UUID researcherId, @Param("status") ResearchStatus status,
-            Pageable pageable);
+            UUID researcherId, ResearchStatus status, Pageable pageable);
 
     /** Profile-stat count: a researcher's PUBLISHED, non-deleted research. */
-    @Query("""
-        SELECT COUNT(r) FROM Research r
-        WHERE r.researcher.id = :researcherId
-          AND r.status = :status
-          AND r.deletedAt IS NULL
-        """)
-    long countByResearcherIdAndStatusAndDeletedAtIsNull(
-            @Param("researcherId") UUID researcherId, @Param("status") ResearchStatus status);
+    long countByResearcherIdAndStatusAndDeletedAtIsNull(UUID researcherId, ResearchStatus status);
 
     /**
      * Drafts whose scheduled publish time has arrived — driven by the
@@ -115,151 +91,202 @@ public interface ResearchRepository extends JpaRepository<Research, UUID> {
      * the owner id outside a session without a lazy-init error.
      */
     @Query("""
-        SELECT r FROM Research r JOIN FETCH r.researcher
-        WHERE r.status = :status
-          AND r.deletedAt IS NULL
-          AND r.scheduledPublishAt IS NOT NULL
-          AND r.scheduledPublishAt <= :now
+        SELECT * FROM researches
+        WHERE status = :status
+          AND deleted_at IS NULL
+          AND scheduled_publish_at IS NOT NULL
+          AND scheduled_publish_at <= :now
         """)
     List<Research> findDueForScheduledPublish(@Param("status") ResearchStatus status,
                                               @Param("now") LocalDateTime now);
 
     // Following feed: published research from followed researchers.
     // Author + profile fetch-joined — same rationale as the public feed above.
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE res.id IN :researcherIds
-          AND r.status = 'PUBLISHED'
-          AND r.deletedAt IS NULL
-        ORDER BY r.publishedAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE r.researcher.id IN :researcherIds
-          AND r.status = 'PUBLISHED'
-          AND r.deletedAt IS NULL
+    default Page<Research> findFollowingFeed(List<UUID> researcherIds, Pageable pageable) {
+        UUID[] ids = Sql.uuids(researcherIds);
+        return Paging.of(pageable,
+                findFollowingFeedRows(ids, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countFollowingFeed(ids));
+    }
+
+    @Query("""
+        SELECT * FROM researches
+        WHERE researcher_id = ANY(:researcherIds)
+          AND status = 'PUBLISHED'
+          AND deleted_at IS NULL
+        ORDER BY published_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<Research> findFollowingFeed(@Param("researcherIds") List<UUID> researcherIds, Pageable pageable);
+    List<Research> findFollowingFeedRows(@Param("researcherIds") UUID[] researcherIds,
+                                         @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*) FROM researches
+        WHERE researcher_id = ANY(:researcherIds)
+          AND status = 'PUBLISHED'
+          AND deleted_at IS NULL
+        """)
+    long countFollowingFeed(@Param("researcherIds") UUID[] researcherIds);
 
     // ── LIKE search ──────────────────────────────────────────────────────────
 
+    default Page<Research> searchPublished(String query, Pageable pageable) {
+        return Paging.of(pageable,
+                searchPublishedRows(query, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> searchPublishedCount(query));
+    }
+
     @Query("""
-        SELECT r FROM Research r
-        WHERE r.deletedAt IS NULL
+        SELECT r.*
+        FROM researches r
+        WHERE r.deleted_at IS NULL
           AND r.status = 'PUBLISHED'
-          AND (LOWER(r.title) LIKE LOWER(CONCAT('%', :q, '%'))
-               OR LOWER(r.keywords) LIKE LOWER(CONCAT('%', :q, '%'))
-               OR LOWER(r.abstractText) LIKE LOWER(CONCAT('%', :q, '%')))
-        ORDER BY r.publishedAt DESC
-    """)
-    Page<Research> searchPublished(@Param("q") String query, Pageable pageable);
+          AND (LOWER(r.title) LIKE LOWER('%' || :q || '%')
+               OR LOWER(r.keywords) LIKE LOWER('%' || :q || '%')
+               OR LOWER(r.abstract_text) LIKE LOWER('%' || :q || '%'))
+        ORDER BY r.published_at DESC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<Research> searchPublishedRows(@Param("q") String query,
+            @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*)
+        FROM researches r
+        WHERE r.deleted_at IS NULL
+          AND r.status = 'PUBLISHED'
+          AND (LOWER(r.title) LIKE LOWER('%' || :q || '%')
+               OR LOWER(r.keywords) LIKE LOWER('%' || :q || '%')
+               OR LOWER(r.abstract_text) LIKE LOWER('%' || :q || '%'))
+        """)
+    long searchPublishedCount(@Param("q") String query);
 
     // ── Full-text search (PostgreSQL GIN index) ───────────────────────────────
 
-    @Query(value = """
-        SELECT * FROM researches
-        WHERE deleted_at IS NULL
-          AND status = 'PUBLISHED'
-          AND search_vector @@ to_tsquery('english', :tsQuery)
-        ORDER BY ts_rank(search_vector, to_tsquery('english', :tsQuery)) DESC
-    """, countQuery = """
-        SELECT count(*) FROM researches
-        WHERE deleted_at IS NULL
-          AND status = 'PUBLISHED'
-          AND search_vector @@ to_tsquery('english', :tsQuery)
-    """, nativeQuery = true)
-    Page<Research> fullTextSearch(@Param("tsQuery") String tsQuery, Pageable pageable);
+    default Page<Research> fullTextSearch(String tsQuery, Pageable pageable) {
+        return Paging.of(pageable,
+                fullTextSearchRows(tsQuery, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> fullTextSearchCount(tsQuery));
+    }
+
+    /**
+     * Full-text match on title + abstract + description + keywords. The document
+     * expression is exactly the one {@code idx_research_fts} is built on, so the
+     * GIN index serves it. (The previous version read a {@code search_vector}
+     * column that does not exist in this schema.)
+     */
+    String FTS_DOCUMENT = "to_tsvector('simple', coalesce(r.title, '') || ' ' || coalesce(r.abstract_text, '') || ' ' || coalesce(r.description, '') || ' ' || coalesce(r.keywords, ''))";
+
+    @Query("SELECT r.* FROM researches r WHERE r.deleted_at IS NULL AND r.status = 'PUBLISHED'"
+            + " AND " + FTS_DOCUMENT + " @@ to_tsquery('simple', :tsQuery)"
+            + " ORDER BY ts_rank(" + FTS_DOCUMENT + ", to_tsquery('simple', :tsQuery)) DESC"
+            + " LIMIT :limit OFFSET :offset")
+    List<Research> fullTextSearchRows(@Param("tsQuery") String tsQuery,
+                                      @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM researches r WHERE r.deleted_at IS NULL AND r.status = 'PUBLISHED'"
+            + " AND " + FTS_DOCUMENT + " @@ to_tsquery('simple', :tsQuery)")
+    long fullTextSearchCount(@Param("tsQuery") String tsQuery);
 
     // ── Tag search ───────────────────────────────────────────────────────────
 
+    default Page<Research> findByTags(List<String> tagNames, Pageable pageable) {
+        String[] tags = Sql.strings(tagNames);
+        return Paging.of(pageable,
+                findByTagsRows(tags, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countByTags(tags));
+    }
+
     @Query("""
-        SELECT DISTINCT r FROM Research r
-        JOIN r.tags t
-        WHERE r.deletedAt IS NULL
+        SELECT r.* FROM researches r
+        WHERE r.deleted_at IS NULL
           AND r.status = 'PUBLISHED'
-          AND t.tagName IN :tagNames
-        ORDER BY r.publishedAt DESC
-    """)
-    Page<Research> findByTags(@Param("tagNames") List<String> tagNames, Pageable pageable);
+          AND EXISTS (SELECT 1 FROM research_tags t WHERE t.research_id = r.id AND t.tag_name = ANY(:tagNames))
+        ORDER BY r.published_at DESC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<Research> findByTagsRows(@Param("tagNames") String[] tagNames,
+                                  @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*) FROM researches r
+        WHERE r.deleted_at IS NULL
+          AND r.status = 'PUBLISHED'
+          AND EXISTS (SELECT 1 FROM research_tags t WHERE t.research_id = r.id AND t.tag_name = ANY(:tagNames))
+        """)
+    long countByTags(@Param("tagNames") String[] tagNames);
 
     // ── Counter adjustments ───────────────────────────────────────────────────
 
     @Modifying
-    @Query("UPDATE Research r SET r.viewCount = r.viewCount + 1 WHERE r.id = :id")
+    @Query("UPDATE researches SET view_count = view_count + 1 WHERE id = :id")
     void incrementViewCount(@Param("id") UUID id);
 
     @Modifying
-    @Query("UPDATE Research r SET r.downloadCount = r.downloadCount + 1 WHERE r.id = :id")
+    @Query("UPDATE researches SET download_count = download_count + 1 WHERE id = :id")
     void incrementDownloadCount(@Param("id") UUID id);
 
     // Clamp at zero — concurrent decrements (rapid react/un-react, comment
     // race) must never push the counter negative.
     @Modifying
-    @Query("UPDATE Research r SET r.reactionCount = " +
-            "CASE WHEN r.reactionCount + :delta < 0 THEN 0 ELSE r.reactionCount + :delta END " +
-            "WHERE r.id = :id")
+    @Query("UPDATE researches SET reaction_count = GREATEST(reaction_count + :delta, 0) WHERE id = :id")
     void adjustReactionCount(@Param("id") UUID id, @Param("delta") int delta);
 
     @Modifying
-    @Query("UPDATE Research r SET r.commentCount = " +
-            "CASE WHEN r.commentCount + :delta < 0 THEN 0 ELSE r.commentCount + :delta END " +
-            "WHERE r.id = :id")
+    @Query("UPDATE researches SET comment_count = GREATEST(comment_count + :delta, 0) WHERE id = :id")
     void adjustCommentCount(@Param("id") UUID id, @Param("delta") int delta);
 
     @Modifying
-    @Query("UPDATE Research r SET r.saveCount = " +
-            "CASE WHEN r.saveCount + :delta < 0 THEN 0 ELSE r.saveCount + :delta END " +
-            "WHERE r.id = :id")
+    @Query("UPDATE researches SET save_count = GREATEST(save_count + :delta, 0) WHERE id = :id")
     void adjustSaveCount(@Param("id") UUID id, @Param("delta") int delta);
 
     @Modifying
-    @Query("UPDATE Research r SET r.shareCount = r.shareCount + 1 WHERE r.id = :id")
+    @Query("UPDATE researches SET share_count = share_count + 1 WHERE id = :id")
     void incrementShareCount(@Param("id") UUID id);
 
     @Modifying
-    @Query("UPDATE Research r SET r.citationCount = r.citationCount + 1 WHERE r.id = :id")
+    @Query("UPDATE researches SET citation_count = citation_count + 1 WHERE id = :id")
     void incrementCitationCount(@Param("id") UUID id);
 
-    @Query("SELECT COUNT(r) > 0 FROM Research r WHERE r.slug = :slug")
-    boolean existsBySlug(@Param("slug") String slug);
+    boolean existsBySlug(String slug);
 
     // ═════════════════════════════════════════════════════════════════════
     //  Admin browse (docs/admin/research-qna.md §4) — all statuses,
     //  soft-deleted included when :deleted says so, fetch-join + countQuery.
     // ═════════════════════════════════════════════════════════════════════
 
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE (:status IS NULL OR r.status = :status)
-          AND (:researcherId IS NULL OR res.id = :researcherId)
-          AND (:ircId IS NULL OR r.ircId = :ircId)
-          AND (:q IS NULL OR LOWER(r.title) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%')))
-          AND r.deletedAt IS NULL
-        ORDER BY r.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE (:status IS NULL OR r.status = :status)
-          AND (:researcherId IS NULL OR r.researcher.id = :researcherId)
-          AND (:ircId IS NULL OR r.ircId = :ircId)
-          AND (:q IS NULL OR LOWER(r.title) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%')))
-          AND r.deletedAt IS NULL
-        """)
-    Page<Research> adminBrowse(@Param("status") ak.dev.nibras.app.research.enums.ResearchStatus status,
-                               @Param("researcherId") UUID researcherId,
-                               @Param("ircId") String ircId,
-                               @Param("q") String q,
-                               Pageable pageable);
+    default Page<Research> adminBrowse(ak.dev.nibras.app.research.enums.ResearchStatus status,
+                                       UUID researcherId, String ircId, String q, Pageable pageable) {
+        return Paging.of(pageable,
+                adminBrowseRows(status, researcherId, ircId, q, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> adminBrowseCount(status, researcherId, ircId, q));
+    }
 
-    @Query("SELECT COUNT(r) FROM Research r WHERE r.status = :status AND r.deletedAt IS NULL")
-    long countByStatusAndDeletedAtIsNull(
-            @Param("status") ak.dev.nibras.app.research.enums.ResearchStatus status);
+    /** Optional filters: a NULL parameter switches its predicate off (the casts give NULLs a type). */
+    String ADMIN_BROWSE_WHERE = """
+        WHERE (CAST(:status AS text) IS NULL OR r.status = :status)
+          AND (CAST(:researcherId AS uuid) IS NULL OR r.researcher_id = :researcherId)
+          AND (CAST(:ircId AS text) IS NULL OR r.irc_id = :ircId)
+          AND (CAST(:q AS text) IS NULL OR LOWER(r.title) LIKE LOWER('%' || CAST(:q AS text) || '%'))
+          AND r.deleted_at IS NULL
+        """;
 
-    @Query("SELECT COUNT(r) FROM Research r WHERE r.deletedAt IS NULL")
+    @Query("SELECT r.* FROM researches r " + ADMIN_BROWSE_WHERE
+            + " ORDER BY r.created_at DESC LIMIT :limit OFFSET :offset")
+    List<Research> adminBrowseRows(@Param("status") ak.dev.nibras.app.research.enums.ResearchStatus status,
+                                   @Param("researcherId") UUID researcherId,
+                                   @Param("ircId") String ircId,
+                                   @Param("q") String q,
+                                   @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM researches r " + ADMIN_BROWSE_WHERE)
+    long adminBrowseCount(@Param("status") ak.dev.nibras.app.research.enums.ResearchStatus status,
+                          @Param("researcherId") UUID researcherId,
+                          @Param("ircId") String ircId,
+                          @Param("q") String q);
+
+    long countByStatusAndDeletedAtIsNull(ak.dev.nibras.app.research.enums.ResearchStatus status);
+
     long countByDeletedAtIsNull();
 
     @Query(value = """
@@ -267,34 +294,56 @@ public interface ResearchRepository extends JpaRepository<Research, UUID> {
             FROM researches r
             WHERE r.created_at >= :from AND r.deleted_at IS NULL
             GROUP BY 1 ORDER BY 1
-            """, nativeQuery = true)
+            """, rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> createdPerDay(@Param("from") java.time.LocalDateTime from);
 
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE r.status = ak.dev.nibras.app.research.enums.ResearchStatus.PUBLISHED
-          AND r.deletedAt IS NULL
-        ORDER BY r.downloadCount DESC, r.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE r.status = ak.dev.nibras.app.research.enums.ResearchStatus.PUBLISHED AND r.deletedAt IS NULL
-        """)
-    Page<Research> topByDownloads(Pageable pageable);
+    default Page<Research> topByDownloads(Pageable pageable) {
+        return Paging.of(pageable,
+                topByDownloadsRows(Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countPublished());
+    }
 
-    @Query(value = """
-        SELECT r FROM Research r
-        JOIN FETCH r.researcher res
-        LEFT JOIN FETCH res.profile
-        WHERE r.status = ak.dev.nibras.app.research.enums.ResearchStatus.PUBLISHED
-          AND r.deletedAt IS NULL
-        ORDER BY r.citationCount DESC, r.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(r) FROM Research r
-        WHERE r.status = ak.dev.nibras.app.research.enums.ResearchStatus.PUBLISHED AND r.deletedAt IS NULL
+    @Query("""
+        SELECT r.*
+        FROM researches r
+        WHERE r.status = 'PUBLISHED'
+          AND r.deleted_at IS NULL
+        ORDER BY r.download_count DESC, r.created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<Research> topByCitations(Pageable pageable);
+    List<Research> topByDownloadsRows(@Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*)
+        FROM researches r
+        WHERE r.status = 'PUBLISHED'
+          AND r.deleted_at IS NULL
+        """)
+    long countPublished();
+
+    default Page<Research> topByCitations(Pageable pageable) {
+        return Paging.of(pageable,
+                topByCitationsRows(Paging.limit(pageable), Paging.offset(pageable)),
+                this::countPublished);
+    }
+
+    @Query("""
+        SELECT r.*
+        FROM researches r
+        WHERE r.status = 'PUBLISHED'
+          AND r.deleted_at IS NULL
+        ORDER BY r.citation_count DESC, r.created_at DESC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<Research> topByCitationsRows(@Param("limit") int limit, @Param("offset") long offset);
+
+    // ── scalars that do not need the row ────────────────────────────────────
+
+    /** Next value of the IRC identifier sequence ({@code IRC-YYYY-NNNNNN}). */
+    @Query("SELECT nextval('research_irc_seq')")
+    long nextIrcSequence();
+
+    /** Author of a research, without loading it (ownership checks). */
+    @Query("SELECT researcher_id FROM researches WHERE id = :id")
+    UUID findResearcherIdById(@Param("id") UUID id);
 }

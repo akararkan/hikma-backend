@@ -1,41 +1,31 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "research_tags",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uq_research_tag",
-        columnNames = {"research_id", "tag_name"}
-    ),
-    indexes = {
-        @Index(name = "idx_rtag_research", columnList = "research_id"),
-        @Index(name = "idx_rtag_name",     columnList = "tag_name")
-    }
-)
+@Table("research_tags")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchTag extends BaseAuditEntity {
+public class ResearchTag extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "research_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_rtag_research"))
-    private Research research;
+    @Column("research_id")
+    private UUID researchId;
 
     /** Normalised tag name (lowercase, trimmed) */
-    @Column(name = "tag_name", nullable = false, length = 100)
+    @Column("tag_name")
     private String tagName;
 }

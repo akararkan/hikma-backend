@@ -33,8 +33,6 @@ import ak.dev.nibras.app.user.enums.Role;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
@@ -111,8 +109,6 @@ public class ResearchServiceImpl implements ResearchService {
     private final ak.dev.nibras.app.research.cassandra.repository.ResearchViewRepository cassViewRepo;
     private final ak.dev.nibras.app.research.cassandra.repository.ResearchDownloadRepository cassDownloadRepo;
 
-    @PersistenceContext
-    private EntityManager entityManager;
 
     // ══════════════════════════════════════════════════════════════════════════
     //  CREATE — with optional inline media files
@@ -152,9 +148,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         try {
             // ── IRC identifiers ────────────────────────────────────────────
-            Long seqNum = ((Number) entityManager
-                    .createNativeQuery("SELECT nextval('research_irc_seq')")
-                    .getSingleResult()).longValue();
+            Long seqNum = researchRepo.nextIrcSequence();
 
             String ircId      = ircIdentifierService.generateIrcId(seqNum);
             String shareToken = ircIdentifierService.generateShareToken();
@@ -232,7 +226,7 @@ public class ResearchServiceImpl implements ResearchService {
                     uploadedS3Keys.add(ingest.storageKey());
 
                     ResearchMedia media = ResearchMedia.builder()
-                            .research(research)
+                            .researchId(research.getId())
                             .fileUrl(ingest.url())
                             .s3Key(ingest.storageKey())
                             .thumbnailUrl(ingest.thumbnailUrl())
@@ -615,13 +609,8 @@ public class ResearchServiceImpl implements ResearchService {
         research.getSources().clear();
         research.getContributors().clear();
         research.getTags().clear();
-        research.getComments().clear();
-        research.getReactions().clear();
-        research.getSaves().clear();
-        research.getDownloads().clear();
 
         researchRepo.delete(research);
-        entityManager.flush();
 
         // ── Best-effort external cleanup (post-Postgres) ─────────────────
         try { researchSearch.deleteAsync(researchId); }
@@ -742,7 +731,6 @@ public class ResearchServiceImpl implements ResearchService {
         // Flush so we surface any DB-level constraint failure now, while the
         // transaction can still roll back cleanly — rather than at commit time
         // when half the fan-out below would already have run.
-        entityManager.flush();
 
         publishFanout(research, researcherId);
 
@@ -1034,7 +1022,7 @@ public class ResearchServiceImpl implements ResearchService {
             var ingest = ingestFile(file, ak.dev.nibras.app.media.enums.MediaSurface.RESEARCH_MEDIA,
                     researcherId, "research/" + researchId + "/media", ResearchMessages.MEDIA_UPLOAD_FAILED);
             ResearchMedia media = ResearchMedia.builder()
-                    .research(research).fileUrl(ingest.url()).s3Key(ingest.storageKey())
+                    .researchId(research.getId()).fileUrl(ingest.url()).s3Key(ingest.storageKey())
                     .thumbnailUrl(ingest.thumbnailUrl())
                     .mediaAssetId(ingest.assetId())
                     .widthPx(ingest.width())
@@ -1062,7 +1050,7 @@ public class ResearchServiceImpl implements ResearchService {
         findResearchOwnedByOrThrow(researchId, researcherId);
         ResearchMedia media = mediaRepo.findById(mediaId)
                 .orElseThrow(() -> new ResourceNotFoundException("Media", "id", mediaId));
-        if (!media.getResearch().getId().equals(researchId))
+        if (!media.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.MEDIA_NOT_IN_RESEARCH_MSG);
         moderateAnnotation(researchId, researcherId,
                 "media_caption", request.caption(), "media_alt_text", request.altText());
@@ -1081,7 +1069,7 @@ public class ResearchServiceImpl implements ResearchService {
         findResearchOwnedByOrThrow(researchId, researcherId);
         ResearchMedia media = mediaRepo.findById(mediaId)
                 .orElseThrow(() -> new ResourceNotFoundException("Media", "id", mediaId));
-        if (!media.getResearch().getId().equals(researchId))
+        if (!media.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.MEDIA_NOT_IN_RESEARCH_MSG);
         try {
             if (media.getS3Key() != null) s3.delete(media.getS3Key());
@@ -1097,7 +1085,7 @@ public class ResearchServiceImpl implements ResearchService {
         findResearchOwnedByOrThrow(researchId, researcherId);
         ResearchSource source = sourceRepo.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
-        if (!source.getResearch().getId().equals(researchId)) {
+        if (!source.getResearchId().equals(researchId)) {
             throw new BadRequestException(ResearchMessages.SOURCE_MISMATCH_MSG, ResearchMessages.SOURCE_MISMATCH);
         }
 
@@ -1125,7 +1113,7 @@ public class ResearchServiceImpl implements ResearchService {
         findResearchOwnedByOrThrow(researchId, researcherId);
         ResearchSource source = sourceRepo.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
-        if (!source.getResearch().getId().equals(researchId))
+        if (!source.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.SOURCE_MISMATCH_MSG);
         try {
             if (source.getS3Key() != null) {
@@ -1432,7 +1420,7 @@ public class ResearchServiceImpl implements ResearchService {
             }
 
             reactionRepo.save(ResearchReaction.builder()
-                    .id(rId).research(research).user(user)
+                    .id(rId)
                     .reactionType(ReactionType.LIKE).build());
             researchRepo.adjustReactionCount(researchId, 1);
             researchEventPublisher.publishReacted(research, user, ReactionType.LIKE);
@@ -1481,7 +1469,9 @@ public class ResearchServiceImpl implements ResearchService {
         if (researchId == null) throw new BadRequestException(ResearchMessages.MISSING_RESEARCH_ID_MSG, ResearchMessages.MISSING_RESEARCH_ID);
         List<Object[]> rows = reactionRepo.countByResearchGroupedByType(researchId);
         Map<ReactionType, Long> breakdown = new EnumMap<>(ReactionType.class);
-        for (Object[] row : rows) breakdown.put((ReactionType) row[0], (Long) row[1]);
+        for (Object[] row : rows) {
+            breakdown.put(ReactionType.valueOf(String.valueOf(row[0])), ((Number) row[1]).longValue());
+        }
         return breakdown;
     }
 
@@ -1528,7 +1518,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         try {
             ResearchComment comment = ResearchComment.builder()
-                    .research(research).user(user)
+                    .researchId(research.getId()).user(user)
                     .content(hasContent ? request.content().trim() : null)
                     .mediaUrl(request.mediaUrl())
                     .mediaS3Key(request.mediaS3Key())
@@ -1543,7 +1533,7 @@ public class ResearchServiceImpl implements ResearchService {
             if (request.parentId() != null) {
                 ResearchComment parent = commentRepo.findById(request.parentId())
                         .orElseThrow(() -> new ResourceNotFoundException("Parent comment", "id", request.parentId()));
-                if (!parent.getResearch().getId().equals(researchId))
+                if (!parent.getResearchId().equals(researchId))
                     throw new BadRequestException(ResearchMessages.INVALID_PARENT_MSG, ResearchMessages.INVALID_PARENT);
                 if (parent.getDeletedAt() != null)
                     throw new BadRequestException(ResearchMessages.PARENT_DELETED_MSG, ResearchMessages.PARENT_DELETED);
@@ -1551,8 +1541,10 @@ public class ResearchServiceImpl implements ResearchService {
                 // depth-1 reply, hoist the parent up to the top-level comment so
                 // every reply is a sibling under the root. Mirrors the UI rule
                 // and prevents a misbehaving client from producing depth-2 trees.
-                if (parent.getParent() != null) parent = parent.getParent();
-                comment.setParent(parent);
+                if (parent.getParentId() != null) {
+                    parent = commentRepo.findById(parent.getParentId()).orElse(parent);
+                }
+                comment.setParentId(parent.getId());
             }
 
             comment = commentRepo.save(comment);
@@ -1570,6 +1562,7 @@ public class ResearchServiceImpl implements ResearchService {
                             .field("body", comment.getContent()));
             comment.setModerationStatus(moderation.status());
             comment.setModerationDecidedAt(LocalDateTime.now());
+            comment = commentRepo.save(comment);
 
             if (moderation.held()) {
                 // Everything below pushes the raw body at other people — the
@@ -1609,20 +1602,20 @@ public class ResearchServiceImpl implements ResearchService {
      * would leave a visible comment the feed card never counts.</p>
      */
     public void publishCommentSideEffects(ResearchComment comment) {
-        Research research = comment.getResearch();
+        Research research = researchOf(comment);
         UUID researchId = research.getId();
         User user = comment.getUser();
 
-        if (comment.getParent() != null) {
+        if (comment.getParentId() != null) {
             // Atomic — entity setter + save was racy and lost concurrent reply bumps.
-            commentRepo.updateReplyCount(comment.getParent().getId(), 1);
+            commentRepo.updateReplyCount(comment.getParentId(), 1);
         }
         researchRepo.adjustCommentCount(researchId, 1);
         // JPQL bulk UPDATE bypassed the L1 cache; refresh so the broadcast
         // carries the post-increment commentCount, then write the whole
         // counter set through to Redis so feed cards re-render the new
         // number without an extra Postgres trip.
-        entityManager.refresh(research);
+        refresh(research);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH, researchId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_COMMENTS, research.getCommentCount());
         researchEventPublisher.publishCommented(research, user, comment);
@@ -1631,7 +1624,7 @@ public class ResearchServiceImpl implements ResearchService {
         // sees the new comment + fresh comment count live.
         ak.dev.nibras.app.research.realtime.ResearchRealtimeEvent.ResearchRealtimeEventBuilder evt =
                 ak.dev.nibras.app.research.realtime.ResearchRealtimeEvent.builder()
-                        .eventType(comment.getParent() == null
+                        .eventType(comment.getParentId() == null
                                 ? ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType.COMMENT_CREATED
                                 : ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType.REPLY_CREATED)
                         .researchId(researchId)
@@ -1643,9 +1636,10 @@ public class ResearchServiceImpl implements ResearchService {
                         .mediaUrl(comment.getMediaUrl())
                         .mediaType(comment.getMediaType())
                         .mediaThumbnailUrl(comment.getMediaThumbnailUrl());
-        if (comment.getParent() != null) {
-            evt.parentCommentId(comment.getParent().getId())
-                    .commentReplyCount(comment.getParent().getReplyCount());
+        if (comment.getParentId() != null) {
+            evt.parentCommentId(comment.getParentId())
+                    .commentReplyCount(commentRepo.findById(comment.getParentId())
+                            .map(ResearchComment::getReplyCount).orElse(0L));
         }
         // Counts already on `research` are fresh (we refreshed above).
         evt.commentCount(research.getCommentCount())
@@ -1680,15 +1674,14 @@ public class ResearchServiceImpl implements ResearchService {
      * recalled; the read paths are what stop the body itself from being served.</p>
      */
     public void unpublishCommentCounters(ResearchComment comment) {
-        UUID researchId = comment.getResearch().getId();
-        if (comment.getParent() != null) {
-            commentRepo.updateReplyCount(comment.getParent().getId(), -1);
+        UUID researchId = comment.getResearchId();
+        if (comment.getParentId() != null) {
+            commentRepo.updateReplyCount(comment.getParentId(), -1);
         }
         researchRepo.adjustCommentCount(researchId, -1);
-        entityManager.refresh(comment.getResearch());
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH, researchId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_COMMENTS,
-                comment.getResearch().getCommentCount());
+                researchOf(comment).getCommentCount());
     }
 
     @Override
@@ -1744,7 +1737,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
         if (!comment.getUser().getId().equals(userId))
             throw new ForbiddenException(ResearchMessages.EDIT_OWN_COMMENTS_ONLY_MSG);
@@ -1809,7 +1802,7 @@ public class ResearchServiceImpl implements ResearchService {
                         .actorUsername(actor != null ? actor.getUsername() : null)
                         .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                         .commentId(saved.getId())
-                        .parentCommentId(saved.getParent() != null ? saved.getParent().getId() : null)
+                        .parentCommentId(saved.getParentId())
                         .body(saved.getContent())
                         .mediaUrl(saved.getMediaUrl())
                         .mediaType(saved.getMediaType())
@@ -1837,12 +1830,11 @@ public class ResearchServiceImpl implements ResearchService {
             throw new BadRequestException(ResearchMessages.INVALID_INPUT_COMMENT_AND_USER_MSG, ResearchMessages.INVALID_INPUT);
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
         // Allow either the comment owner or the research owner to delete
         boolean isCommentOwner = comment.getUser().getId().equals(userId);
-        boolean isResearchOwner = comment.getResearch().getResearcher() != null
-                && comment.getResearch().getResearcher().getId().equals(userId);
+        boolean isResearchOwner = userId.equals(researchRepo.findResearcherIdById(comment.getResearchId()));
         if (!isCommentOwner && !isResearchOwner)
             throw new ForbiddenException(ResearchMessages.DELETE_OWN_COMMENTS_ONLY_MSG);
         if (comment.getDeletedAt() != null)
@@ -1865,8 +1857,7 @@ public class ResearchServiceImpl implements ResearchService {
         if (wasCounted) researchRepo.adjustCommentCount(researchId, -1);
         // Refresh the research row + write through to Redis so the broadcast
         // and feed cards reflect the post-decrement commentCount.
-        Research research = comment.getResearch();
-        entityManager.refresh(research);
+        Research research = researchOf(comment);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH, researchId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_COMMENTS, research.getCommentCount());
         // Also clear the per-comment reaction count we just zeroed.
@@ -1877,13 +1868,12 @@ public class ResearchServiceImpl implements ResearchService {
         // replyCount so threads stay consistent.
         UUID parentId = null;
         Long parentReplyCount = null;
-        if (comment.getParent() != null) {
-            ResearchComment parent = comment.getParent();
-            parentId = parent.getId();
+        if (comment.getParentId() != null) {
+            parentId = comment.getParentId();
             // Atomic clamp-at-zero — entity setter + save was racy.
             if (wasCounted) commentRepo.updateReplyCount(parentId, -1);
-            entityManager.refresh(parent);
-            parentReplyCount = parent.getReplyCount();
+            parentReplyCount = commentRepo.findById(parentId)
+                    .map(ResearchComment::getReplyCount).orElse(null);
         }
 
         User actor = userRepo.findById(userId).orElse(null);
@@ -1913,15 +1903,14 @@ public class ResearchServiceImpl implements ResearchService {
             throw new BadRequestException(ResearchMessages.INVALID_INPUT_COMMENT_AND_USER_MSG, ResearchMessages.INVALID_INPUT);
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
         if (comment.getDeletedAt() != null)
             throw new BadRequestException(ResearchMessages.COMMENT_DELETED_HIDE_MSG, ResearchMessages.COMMENT_DELETED);
 
         // Allow research owner or the commenter to hide the comment
         boolean isCommentOwner = comment.getUser().getId().equals(userId);
-        boolean isResearchOwner = comment.getResearch().getResearcher() != null
-                && comment.getResearch().getResearcher().getId().equals(userId);
+        boolean isResearchOwner = userId.equals(researchRepo.findResearcherIdById(comment.getResearchId()));
         if (!isCommentOwner && !isResearchOwner)
             throw new ForbiddenException(ResearchMessages.HIDE_OWN_COMMENTS_ONLY_MSG);
 
@@ -1929,7 +1918,7 @@ public class ResearchServiceImpl implements ResearchService {
         if (!comment.isHidden()) {
             comment.setHidden(true);
             comment.setHiddenAt(LocalDateTime.now());
-            comment.setHiddenBy(findUserOrThrow(userId));
+            comment.setHiddenById(findUserOrThrow(userId).getId());
             comment.audit(AuditAction.UPDATE, "Hidden comment");
             commentRepo.save(comment);
         }
@@ -1941,21 +1930,20 @@ public class ResearchServiceImpl implements ResearchService {
             throw new BadRequestException(ResearchMessages.INVALID_INPUT_COMMENT_AND_USER_MSG, ResearchMessages.INVALID_INPUT);
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
         if (!comment.isHidden())
             throw new BadRequestException(ResearchMessages.NOT_HIDDEN_MSG, ResearchMessages.NOT_HIDDEN);
 
         // Allow research owner or the commenter to unhide
         boolean isCommentOwner = comment.getUser().getId().equals(userId);
-        boolean isResearchOwner = comment.getResearch().getResearcher() != null
-                && comment.getResearch().getResearcher().getId().equals(userId);
+        boolean isResearchOwner = userId.equals(researchRepo.findResearcherIdById(comment.getResearchId()));
         if (!isCommentOwner && !isResearchOwner)
             throw new ForbiddenException(ResearchMessages.UNHIDE_OWN_COMMENTS_ONLY_MSG);
 
         comment.setHidden(false);
         comment.setHiddenAt(null);
-        comment.setHiddenBy(null);
+        comment.setHiddenById(null);
         comment.audit(AuditAction.UPDATE, "Unhidden comment");
         commentRepo.save(comment);
     }
@@ -2018,7 +2006,7 @@ public class ResearchServiceImpl implements ResearchService {
         rateLimiter.checkReaction(userId);
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
         if (comment.getDeletedAt() != null)
             throw new BadRequestException(ResearchMessages.COMMENT_DELETED_REACT_MSG, ResearchMessages.COMMENT_DELETED);
@@ -2030,9 +2018,10 @@ public class ResearchServiceImpl implements ResearchService {
                     userId, comment.getUser().getId(),
                     ResearchMessages.RESEARCH_COMMENT_REACTION_BLOCKED_RELATIONSHIP);
         }
-        if (comment.getResearch().getResearcher() != null) {
+        UUID researcherId = researchRepo.findResearcherIdById(comment.getResearchId());
+        if (researcherId != null) {
             socialGuard.requireNotBlockedBetween(
-                    userId, comment.getResearch().getResearcher().getId(),
+                    userId, researcherId,
                     ResearchMessages.RESEARCH_COMMENT_REACTION_BLOCKED_RELATIONSHIP);
         }
 
@@ -2044,7 +2033,7 @@ public class ResearchServiceImpl implements ResearchService {
         // IMPORTANT: refresh from DB (not cache) — cache could be stale and
         // would otherwise leak a wrong number into the broadcast.
         if (commentReactionRepo.findByCommentIdAndUserId(commentId, userId).isPresent()) {
-            entityManager.refresh(comment);
+            refresh(comment);
             long current = comment.getLikeCount() == null ? 0L : comment.getLikeCount();
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH_COMMENT,
                     commentId, ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, current);
@@ -2056,7 +2045,7 @@ public class ResearchServiceImpl implements ResearchService {
                             .actorUsername(actor != null ? actor.getUsername() : null)
                             .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                             .commentId(commentId)
-                            .parentCommentId(comment.getParent() != null ? comment.getParent().getId() : null)
+                            .parentCommentId(comment.getParentId())
                             .reactionType(ReactionType.LIKE.name())
                             .commentReactionCount(current)
                             .commentLikeCount(current)
@@ -2064,25 +2053,22 @@ public class ResearchServiceImpl implements ResearchService {
             return;
         }
 
-        User user = userRepo.getReferenceById(userId);
         ResearchCommentReaction reaction = ResearchCommentReaction.builder()
                 .id(new ak.dev.nibras.app.research.entity.ResearchCommentReactionId(commentId, userId))
-                .comment(comment)
-                .user(user)
                 .reactionType(ReactionType.LIKE)
                 .build();
         commentReactionRepo.save(reaction);
         // Atomic JPQL update — entity setter + save was racy under concurrent
         // reactions and let the counter drift below the actual reaction-row count.
         commentRepo.updateLikeCount(commentId, 1);
-        entityManager.refresh(comment);
+        refresh(comment);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH_COMMENT,
                 commentId, ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS,
                 comment.getLikeCount());
 
         // Publish for notification + activity recording (mirrors PostCommentService).
         if (actor != null) {
-            researchEventPublisher.publishCommentReacted(comment.getResearch(), comment, actor);
+            researchEventPublisher.publishCommentReacted(researchOf(comment), comment, actor);
         }
 
         researchRealtime.broadcast(
@@ -2093,7 +2079,7 @@ public class ResearchServiceImpl implements ResearchService {
                         .actorUsername(actor != null ? actor.getUsername() : null)
                         .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                         .commentId(commentId)
-                        .parentCommentId(comment.getParent() != null ? comment.getParent().getId() : null)
+                        .parentCommentId(comment.getParentId())
                         .reactionType(ReactionType.LIKE.name())
                         .commentReactionCount(comment.getLikeCount())
                         .commentLikeCount(comment.getLikeCount())
@@ -2106,7 +2092,7 @@ public class ResearchServiceImpl implements ResearchService {
             throw new BadRequestException(ResearchMessages.INVALID_INPUT_COMMENT_AND_USER_MSG, ResearchMessages.INVALID_INPUT);
         ResearchComment comment = commentRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
-        if (!comment.getResearch().getId().equals(researchId))
+        if (!comment.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.COMMENT_NOT_IN_RESEARCH_MSG);
 
         var existingOpt = commentReactionRepo.findByCommentIdAndUserId(commentId, userId);
@@ -2116,7 +2102,7 @@ public class ResearchServiceImpl implements ResearchService {
             commentReactionRepo.delete(existingOpt.get());
             // Atomic JPQL update with clamp-at-zero — entity setter + save was racy.
             commentRepo.updateLikeCount(commentId, -1);
-            entityManager.refresh(comment);
+            refresh(comment);
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH_COMMENT,
                     commentId, ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS,
                     comment.getLikeCount());
@@ -2129,7 +2115,7 @@ public class ResearchServiceImpl implements ResearchService {
                             .actorUsername(actor != null ? actor.getUsername() : null)
                             .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                             .commentId(commentId)
-                            .parentCommentId(comment.getParent() != null ? comment.getParent().getId() : null)
+                            .parentCommentId(comment.getParentId())
                             .commentReactionCount(comment.getLikeCount())
                             .commentLikeCount(comment.getLikeCount())
                             .build());
@@ -2138,7 +2124,7 @@ public class ResearchServiceImpl implements ResearchService {
         // No row to remove — broadcast the authoritative count so a stale UI
         // that did a local -1 can reconcile against the DB (without this, a
         // double-click or out-of-sync state would visibly lose a like).
-        entityManager.refresh(comment);
+        refresh(comment);
         long current = comment.getLikeCount() == null ? 0L : comment.getLikeCount();
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH_COMMENT,
                 commentId, ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, current);
@@ -2150,7 +2136,7 @@ public class ResearchServiceImpl implements ResearchService {
                         .actorUsername(actor != null ? actor.getUsername() : null)
                         .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                         .commentId(commentId)
-                        .parentCommentId(comment.getParent() != null ? comment.getParent().getId() : null)
+                        .parentCommentId(comment.getParentId())
                         .commentReactionCount(current)
                         .commentLikeCount(current)
                         .build());
@@ -2194,7 +2180,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         try {
             saveRepo.save(ResearchSave.builder()
-                    .id(sId).research(research).user(user)
+                    .id(sId)
                     .collectionName(collectionName != null && !collectionName.isBlank()
                             ? collectionName.trim() : "Default")
                     .build());
@@ -2271,15 +2257,16 @@ public class ResearchServiceImpl implements ResearchService {
 
     private Page<ResearchSummaryResponse> mapSavedSummaries(Page<ResearchSave> page, UUID viewerId) {
         if (page.isEmpty()) {
-            return page.map(s -> mapper.toSummary(s.getResearch(), viewerId,
-                    Boolean.TRUE, Boolean.FALSE, s.getCreatedAt()));
+            return page.map(s -> null);
         }
         List<UUID> ids = page.getContent().stream()
-                .map(s -> s.getResearch().getId()).toList();
+                .map(s -> s.getId().getResearchId()).toList();
+        Map<UUID, Research> researches = researchRepo.findAllById(ids).stream()
+                .collect(Collectors.toMap(Research::getId, r -> r));
         Set<UUID> reactedIds = reactionRepo.findReactedResearchIds(viewerId, ids);
-        return page.map(s -> mapper.toSummary(s.getResearch(), viewerId,
+        return page.map(s -> mapper.toSummary(researches.get(s.getId().getResearchId()), viewerId,
                 Boolean.TRUE,
-                reactedIds.contains(s.getResearch().getId()),
+                reactedIds.contains(s.getId().getResearchId()),
                 s.getCreatedAt()));
     }
 
@@ -2319,8 +2306,6 @@ public class ResearchServiceImpl implements ResearchService {
 
             // Drop the L1 cache so the re-read returns the post-increment row,
             // not the cached pre-increment entity Hibernate might still hold.
-            entityManager.flush();
-            entityManager.clear();
             Long freshCount = researchRepo.findById(researchId)
                     .map(Research::getViewCount)
                     .orElse(null);
@@ -2372,7 +2357,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         ResearchMedia media = mediaRepo.findById(mediaId)
                 .orElseThrow(() -> new ResourceNotFoundException("Media", "id", mediaId));
-        if (!media.getResearch().getId().equals(researchId))
+        if (!media.getResearchId().equals(researchId))
             throw new ForbiddenException(ResearchMessages.MEDIA_NOT_IN_RESEARCH_MSG);
         if (media.getS3Key() == null || media.getS3Key().isBlank())
             throw new BadRequestException(ResearchMessages.FILE_NOT_AVAILABLE_MSG, ResearchMessages.FILE_NOT_AVAILABLE);
@@ -2561,7 +2546,7 @@ public class ResearchServiceImpl implements ResearchService {
                 .distinct()
                 .forEach(name -> {
                     try {
-                        ResearchTag tag = ResearchTag.builder().research(research).tagName(name).build();
+                        ResearchTag tag = ResearchTag.builder().researchId(research.getId()).tagName(name).build();
                         tagRepo.save(tag);
                         research.getTags().add(tag);
                     } catch (DataIntegrityViolationException e) {
@@ -2584,8 +2569,13 @@ public class ResearchServiceImpl implements ResearchService {
                 .filter(t -> !t.isEmpty() && t.length() <= 100)
                 .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
 
-        // Drop rows whose name the user removed — orphanRemoval cascades the DELETE.
-        research.getTags().removeIf(tag -> !requested.contains(tag.getTagName()));
+        // Drop rows whose name the user removed.
+        List<ResearchTag> removed = research.getTags().stream()
+                .filter(tag -> !requested.contains(tag.getTagName())).toList();
+        if (!removed.isEmpty()) {
+            tagRepo.deleteAll(removed);
+            removed.forEach(research.getTags()::remove);
+        }
 
         java.util.Set<String> existingNames = research.getTags().stream()
                 .map(ResearchTag::getTagName)
@@ -2595,7 +2585,7 @@ public class ResearchServiceImpl implements ResearchService {
         for (String name : requested) {
             if (existingNames.contains(name)) continue;
             try {
-                ResearchTag tag = ResearchTag.builder().research(research).tagName(name).build();
+                ResearchTag tag = ResearchTag.builder().researchId(research.getId()).tagName(name).build();
                 tagRepo.save(tag);
                 research.getTags().add(tag);
             } catch (DataIntegrityViolationException e) {
@@ -2633,7 +2623,7 @@ public class ResearchServiceImpl implements ResearchService {
             }
             User contributor = findContributorCandidateOrThrow(cr.userId());
             ResearchContributor row = ResearchContributor.builder()
-                    .research(research)
+                    .researchId(research.getId())
                     .user(contributor)
                     .role(cr.role())
                     .displayOrder(cr.displayOrder() != null ? cr.displayOrder() : order.getAndIncrement())
@@ -2695,7 +2685,7 @@ public class ResearchServiceImpl implements ResearchService {
                 : (int) contributorRepo.countByResearchId(researchId);
 
         ResearchContributor row = ResearchContributor.builder()
-                .research(research)
+                .researchId(research.getId())
                 .user(contributor)
                 .role(request.role())
                 .displayOrder(displayOrder)
@@ -2767,7 +2757,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         ResearchContributor row = contributorRepo.findById(contributorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Contributor", "id", contributorId));
-        if (!row.getResearch().getId().equals(researchId))
+        if (!row.getResearchId().equals(researchId))
             throw new BadRequestException(ResearchMessages.CONTRIBUTOR_RESEARCH_MISMATCH_MSG,
                     ResearchMessages.CONTRIBUTOR_RESEARCH_MISMATCH);
 
@@ -2789,7 +2779,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         ResearchContributor row = contributorRepo.findById(contributorId)
                 .orElseThrow(() -> new ResourceNotFoundException("Contributor", "id", contributorId));
-        if (!row.getResearch().getId().equals(researchId))
+        if (!row.getResearchId().equals(researchId))
             throw new BadRequestException(ResearchMessages.CONTRIBUTOR_RESEARCH_MISMATCH_MSG,
                     ResearchMessages.CONTRIBUTOR_RESEARCH_MISMATCH);
 
@@ -2852,7 +2842,7 @@ public class ResearchServiceImpl implements ResearchService {
             if (sr == null) return;
             try {
                 ResearchSource source = ResearchSource.builder()
-                        .research(research)
+                        .researchId(research.getId())
                         .sourceType(sr.sourceType())
                         .title(sr.title() != null ? sr.title() : "Untitled")
                         .citationText(sr.citationText())
@@ -2953,8 +2943,6 @@ public class ResearchServiceImpl implements ResearchService {
         // Drop the persistence context so the findById below pulls the
         // post-update counters from the DB instead of returning the cached
         // entity that pre-dates the JPQL bulk update.
-        entityManager.flush();
-        entityManager.clear();
         researchRepo.findById(researchId).ifPresent(r -> {
             // Write-through every counter so reads on every feed page render
             // hit Redis instead of Postgres. One HMSET keeps a research's
@@ -3010,5 +2998,28 @@ public class ResearchServiceImpl implements ResearchService {
             sb.append(p);
         }
         return sb.length() == 0 ? null : sb.toString();
+    }
+
+    // ── row access helpers ──────────────────────────────────────────────────
+
+    /** The research a comment belongs to — a comment row only carries its id. */
+    private Research researchOf(ResearchComment comment) {
+        return researchRepo.findById(comment.getResearchId())
+                .orElseThrow(() -> new ResourceNotFoundException("Research", "id", comment.getResearchId()));
+    }
+
+    /**
+     * Re-reads the row into the object in hand. An atomic counter UPDATE
+     * ({@code SET like_count = like_count + 1}) leaves the loaded object stale;
+     * this brings it back in line before it is broadcast or cached.
+     */
+    private void refresh(ResearchComment comment) {
+        commentRepo.findById(comment.getId())
+                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, comment));
+    }
+
+    private void refresh(Research research) {
+        researchRepo.findById(research.getId())
+                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, research));
     }
 }

@@ -1,9 +1,15 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.research.enums.ContributorRole;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
@@ -17,51 +23,50 @@ import java.util.UUID;
  * contributors; the contributor list is unique on
  * {@code (research_id, user_id)}.</p>
  */
-@Entity
-@Table(
-    name = "research_contributors",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uk_rcontrib_research_user",
-        columnNames = { "research_id", "user_id" }
-    ),
-    indexes = {
-        @Index(name = "idx_rcontrib_research", columnList = "research_id"),
-        @Index(name = "idx_rcontrib_user",     columnList = "user_id")
-    }
-)
+@Table("research_contributors")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchContributor extends BaseAuditEntity {
+public class ResearchContributor extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "research_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_rcontrib_research"))
-    private Research research;
+    @Column("research_id")
+    private UUID researchId;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_rcontrib_user"))
+    @Column("user_id")
+    @Getter(AccessLevel.NONE)
+    private UUID userId;
+
+    /** The contributing user. Not a column — loaded with the row by {@code ResearchContributorHydrator}. */
+    @Transient
     private User user;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "role", nullable = false, length = 30)
+    public UUID getUserId() {
+        return user != null ? user.getId() : userId;
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (user != null) userId = user.getId();
+    }
+
+    @Column("role")
     @Builder.Default
     private ContributorRole role = ContributorRole.CO_AUTHOR;
 
     /** Position in the author/contributor list — lower = listed earlier. */
-    @Column(name = "display_order", nullable = false)
+    @Column("display_order")
     @Builder.Default
     private Integer displayOrder = 0;
 
     /** Optional free-text describing the specific contribution. */
-    @Column(name = "contribution_note", length = 500)
+    @Column("contribution_note")
     private String contributionNote;
 }

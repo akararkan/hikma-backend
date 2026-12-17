@@ -1,49 +1,39 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "research_downloads",
-    indexes = {
-        @Index(name = "idx_rdownload_research", columnList = "research_id"),
-        @Index(name = "idx_rdownload_user",     columnList = "user_id")
-    }
-)
+@Table("research_downloads")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchDownload extends BaseAuditEntity {
+public class ResearchDownload extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "research_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_rdownload_research"))
-    private Research research;
+    @Column("research_id")
+    private UUID researchId;
 
     /** Which specific media file was downloaded (nullable = whole research bundle) */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "media_id",
-                foreignKey = @ForeignKey(name = "fk_rdownload_media"))
-    private ResearchMedia media;
+    @Column("media_id")
+    private UUID mediaId;
 
     /** Nullable for anonymous downloads */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "user_id",
-                foreignKey = @ForeignKey(name = "fk_rdownload_user"))
-    private User user;
+    @Column("user_id")
+    private UUID userId;
 
-    @Column(name = "ip_address", length = 45)
+    @Column("ip_address")
     private String ipAddress;
 }

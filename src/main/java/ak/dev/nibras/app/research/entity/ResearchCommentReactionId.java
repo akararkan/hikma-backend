@@ -1,20 +1,21 @@
 package ak.dev.nibras.app.research.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import org.springframework.data.relational.core.mapping.Column;
 import lombok.*;
 
 import java.io.Serializable;
 import java.util.UUID;
 
-@Embeddable
-@Getter @Setter @NoArgsConstructor @AllArgsConstructor
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
 @EqualsAndHashCode
 public class ResearchCommentReactionId implements Serializable {
 
-    @Column(name = "comment_id")
+    @Column("comment_id")
     private UUID commentId;
 
-    @Column(name = "user_id")
+    @Column("user_id")
     private UUID userId;
 }

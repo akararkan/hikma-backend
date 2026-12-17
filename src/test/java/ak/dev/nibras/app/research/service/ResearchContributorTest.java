@@ -35,7 +35,6 @@ import ak.dev.nibras.app.user.enums.Role;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -95,7 +94,6 @@ class ResearchContributorTest {
     @Mock private ResearchViewTracker        viewTracker;
     @Mock private ak.dev.nibras.app.share.FrontendUrlResolver frontendUrlResolver;
     @Mock private ak.dev.nibras.app.user.service.NotificationDispatcher notificationDispatcher;
-    @Mock private EntityManager              entityManager;
 
     @InjectMocks private ResearchServiceImpl service;
 
@@ -114,7 +112,6 @@ class ResearchContributorTest {
 
     @BeforeEach
     void setUp() {
-        ReflectionTestUtils.setField(service, "entityManager", entityManager);
 
         researchId    = UUID.randomUUID();
         ownerId       = UUID.randomUUID();
@@ -158,7 +155,7 @@ class ResearchContributorTest {
         verify(contributorRepo).save(saved.capture());
 
         ResearchContributor row = saved.getValue();
-        assertThat(row.getResearch()).isSameAs(research);
+        assertThat(row.getResearchId()).isEqualTo(research.getId());
         assertThat(row.getUser()).isSameAs(coAuthor);
         assertThat(row.getRole()).isEqualTo(ContributorRole.CO_AUTHOR);
         assertThat(row.getDisplayOrder()).isZero();
@@ -312,7 +309,7 @@ class ResearchContributorTest {
         UUID rowId = UUID.randomUUID();
         ResearchContributor row = ResearchContributor.builder()
                 .id(rowId)
-                .research(research)
+                .researchId(research.getId())
                 .user(coAuthor)
                 .role(ContributorRole.CO_AUTHOR)
                 .displayOrder(2)
@@ -345,7 +342,7 @@ class ResearchContributorTest {
         UUID rowId = UUID.randomUUID();
         Research otherResearch = Research.builder().id(UUID.randomUUID()).researcher(owner).build();
         ResearchContributor row = ResearchContributor.builder()
-                .id(rowId).research(otherResearch).user(coAuthor)
+                .id(rowId).researchId(otherResearch.getId()).user(coAuthor)
                 .role(ContributorRole.CO_AUTHOR).displayOrder(0).build();
 
         when(researchRepo.findByIdAndDeletedAtIsNull(researchId)).thenReturn(Optional.of(research));
@@ -421,7 +418,7 @@ class ResearchContributorTest {
     void removeContributor_happyPath() {
         UUID rowId = UUID.randomUUID();
         ResearchContributor row = ResearchContributor.builder()
-                .id(rowId).research(research).user(coAuthor)
+                .id(rowId).researchId(research.getId()).user(coAuthor)
                 .role(ContributorRole.CO_AUTHOR).displayOrder(0).build();
 
         when(researchRepo.findByIdAndDeletedAtIsNull(researchId)).thenReturn(Optional.of(research));
@@ -461,10 +458,10 @@ class ResearchContributorTest {
     @DisplayName("getContributors: returns mapped responses in displayOrder")
     void getContributors_returnsMappedList() {
         ResearchContributor a = ResearchContributor.builder()
-                .id(UUID.randomUUID()).research(research).user(coAuthor)
+                .id(UUID.randomUUID()).researchId(research.getId()).user(coAuthor)
                 .role(ContributorRole.CO_AUTHOR).displayOrder(0).build();
         ResearchContributor b = ResearchContributor.builder()
-                .id(UUID.randomUUID()).research(research).user(scholar)
+                .id(UUID.randomUUID()).researchId(research.getId()).user(scholar)
                 .role(ContributorRole.ADVISOR).displayOrder(1).build();
 
         when(contributorRepo.findByResearchIdOrderByDisplayOrderAsc(researchId))

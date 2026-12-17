@@ -1,101 +1,94 @@
 package ak.dev.nibras.app.research.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.research.enums.MediaType;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "research_media",
-    indexes = {
-        @Index(name = "idx_rmedia_research", columnList = "research_id"),
-        @Index(name = "idx_rmedia_type",     columnList = "media_type")
-    }
-)
+@Table("research_media")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchMedia extends BaseAuditEntity {
+public class ResearchMedia extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "research_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_rmedia_research"))
-    private Research research;
+    @Column("research_id")
+    private UUID researchId;
 
     // ── File metadata ─────────────────────────────────────────────────────────
 
     /** Public CDN / pre-signed URL */
-    @Column(name = "file_url", nullable = false, columnDefinition = "TEXT")
+    @Column("file_url")
     private String fileUrl;
 
     /** S3/R2 object key for management (delete, re-sign) */
-    @Column(name = "s3_key", nullable = false, columnDefinition = "TEXT")
+    @Column("s3_key")
     private String s3Key;
 
     /** Original file name as uploaded */
-    @Column(name = "original_file_name", nullable = false, length = 500)
+    @Column("original_file_name")
     private String originalFileName;
 
     /** MIME type e.g. video/mp4, image/png, application/pdf */
-    @Column(name = "mime_type", nullable = false, length = 100)
+    @Column("mime_type")
     private String mimeType;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "media_type", nullable = false, length = 20)
+    @Column("media_type")
     private MediaType mediaType;
 
     /** File size in bytes */
-    @Column(name = "file_size", nullable = false)
+    @Column("file_size")
     private Long fileSize;
 
     // ── Display ───────────────────────────────────────────────────────────────
 
     /** Ordering within the research media gallery */
-    @Column(name = "display_order", nullable = false)
+    @Column("display_order")
     @Builder.Default
     private Integer displayOrder = 0;
 
     /** Caption / label for this media item */
-    @Column(name = "caption", length = 500)
+    @Column("caption")
     private String caption;
 
     /** Alt text for accessibility (images) */
-    @Column(name = "alt_text", length = 300)
+    @Column("alt_text")
     private String altText;
 
     // ── Video-specific ────────────────────────────────────────────────────────
 
     /** Duration in seconds (only for video/audio) */
-    @Column(name = "duration_seconds")
+    @Column("duration_seconds")
     private Integer durationSeconds;
 
     /** Thumbnail URL (auto-generated or uploaded) */
-    @Column(name = "thumbnail_url", columnDefinition = "TEXT")
+    @Column("thumbnail_url")
     private String thumbnailUrl;
 
     /** S3/R2 object key for the thumbnail */
-    @Column(name = "thumbnail_s3_key", columnDefinition = "TEXT")
+    @Column("thumbnail_s3_key")
     private String thumbnailS3Key;
 
     /** media_assets id when this file went through the ingest pipeline; null for legacy rows. */
-    @Column(name = "media_asset_id")
+    @Column("media_asset_id")
     private UUID mediaAssetId;
 
     // ── Image-specific ────────────────────────────────────────────────────────
 
-    @Column(name = "width_px")
+    @Column("width_px")
     private Integer widthPx;
 
-    @Column(name = "height_px")
+    @Column("height_px")
     private Integer heightPx;
 }
