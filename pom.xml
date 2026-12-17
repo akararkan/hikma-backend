@@ -95,6 +95,12 @@
 		<!-- ══════════════════════════════════
              DATA — JPA / PostgreSQL
              ══════════════════════════════════ -->
+		<!-- Spring Data JDBC — repositories for the CQRS slices (no ORM, plain aggregates).
+		     Coexists with JPA while the legacy modules are migrated slice by slice. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-jdbc</artifactId>
+		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-jpa</artifactId>
@@ -265,6 +271,11 @@
 			<scope>test</scope>
 		</dependency>
 
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
 		<dependency>
 			<groupId>org.springframework.security</groupId>
 			<artifactId>spring-security-test</artifactId>

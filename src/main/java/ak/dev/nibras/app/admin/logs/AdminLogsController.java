@@ -61,15 +61,10 @@ public class AdminLogsController {
     private final ConsentService consentService;
     private final ReportRepository reportRepository;
     private final UserRepository userRepository;
-    private final SavedLogViewRepository savedViewRepository;
     private final LogAlertRuleRepository alertRuleRepository;
     private final LogAlertFiringRepository alertFiringRepository;
     private final ak.dev.nibras.app.security.otp.repository.OtpChallengeRepository otpChallengeRepository;
     private final AdminAuditor adminAuditor;
-
-    public record SavedViewBody(@NotBlank @Size(max = 80) String name,
-                                @NotBlank String query) {
-    }
 
     public record AlertRuleBody(String kind, @Size(max = 120) String name,
                                 Long threshold, Integer windowMinutes,
@@ -241,33 +236,7 @@ public class AdminLogsController {
     }
 
     // ── saved views (A7) ────────────────────────────────────────────────
-
-    @GetMapping("/views")
-    public ResponseEntity<List<AdminSavedLogView>> views(@AuthenticationPrincipal User admin) {
-        List<AdminSavedLogView> views = savedViewRepository.forAdmin(admin.getId());
-        if (views.isEmpty()) {
-            views = seedDefaultViews(admin.getId());
-        }
-        return ResponseEntity.ok(views);
-    }
-
-    @PostMapping("/views")
-    public ResponseEntity<AdminSavedLogView> createView(@RequestBody SavedViewBody body,
-                                                        @AuthenticationPrincipal User admin) {
-        return ResponseEntity.status(201).body(savedViewRepository.save(AdminSavedLogView.builder()
-                .adminId(admin.getId()).name(body.name().trim()).query(body.query().trim())
-                .build()));
-    }
-
-    @DeleteMapping("/views/{id}")
-    public ResponseEntity<Void> deleteView(@PathVariable UUID id,
-                                           @AuthenticationPrincipal User admin) {
-        AdminSavedLogView view = savedViewRepository.findById(id)
-                .filter(v -> v.getAdminId().equals(admin.getId()))
-                .orElseThrow(() -> new ResourceNotFoundException("SavedLogView", "id", id));
-        savedViewRepository.delete(view);
-        return ResponseEntity.noContent().build();
-    }
+    // Moved to the CQRS slice admin/logs/views (FlexAPI routes under /api/v1/admin/logs/views).
 
     // ── alert rules (A8) + firings (A9) ─────────────────────────────────
 
@@ -358,20 +327,6 @@ public class AdminLogsController {
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
-
-    private List<AdminSavedLogView> seedDefaultViews(UUID adminId) {
-        List<AdminSavedLogView> defaults = List.of(
-                view(adminId, "Failed logins 24h", "store:login outcome:FAILED since:24h"),
-                view(adminId, "Admin actions 7d", "store:audit path:/api/v1/admin/* since:7d"),
-                view(adminId, "Settings churn 24h", "store:settings since:24h"),
-                view(adminId, "Reports today", "store:reports since:24h"),
-                view(adminId, "DLQ today", "store:dlq since:24h"));
-        return savedViewRepository.saveAll(defaults);
-    }
-
-    private static AdminSavedLogView view(UUID adminId, String name, String query) {
-        return AdminSavedLogView.builder().adminId(adminId).name(name).query(query).build();
-    }
 
     private ExploreQuery resolveUsernameAnchor(ExploreQuery query) {
         if (query.usernameAnchor() == null) return query;
