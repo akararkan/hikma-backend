@@ -22,7 +22,8 @@ import java.util.Set;
 /**
  * Repository factory that hydrates what repositories return: after any read
  * method, the aggregates in the result are handed — grouped by type, as one
- * batch — to their {@link AggregateHydrator}, if one exists.
+ * batch — to their {@link AggregateHydrator}, if one exists. After a save, the
+ * aggregate's {@link AggregateCascade} (if any) writes the rows it owns.
  *
  * <p>Doing this at the repository boundary means no caller can receive an
  * aggregate whose relations were forgotten, and no relation is ever fetched
@@ -58,6 +59,7 @@ public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID e
         private final BeanFactory beanFactory;
         /** Resolved on first use: hydrators depend on repositories, which are still being built now. */
         private volatile Map<Class<?>, AggregateHydrator<Object>> hydrators;
+        private volatile Map<Class<?>, AggregateCascade<Object>> cascades;
 
         HydratingInterceptor(BeanFactory beanFactory) {
             this.beanFactory = beanFactory;
@@ -68,6 +70,10 @@ public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID e
             Object result = invocation.proceed();
             if (result == null) return null;
             Method method = invocation.getMethod();
+            if (isSave(method.getName())) {
+                cascade(result);
+                return result;
+            }
             if (method.isAnnotationPresent(Unhydrated.class) || isWrite(method.getName())) return result;
             Map<Class<?>, AggregateHydrator<Object>> known = hydrators();
             if (known.isEmpty()) return result;
@@ -77,6 +83,27 @@ public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID e
             collect(result, known, batches, seen);
             batches.forEach(AggregateHydrator::hydrate);
             return result;
+        }
+
+        private static boolean isSave(String name) {
+            return name.equals("save") || name.equals("saveAll") || name.equals("insert") || name.equals("update");
+        }
+
+        /** After a save: let the cascade bean of each saved aggregate write the rows it owns. */
+        private void cascade(Object saved) {
+            Map<Class<?>, AggregateCascade<Object>> known = cascades();
+            if (known.isEmpty()) return;
+            if (saved instanceof Iterable<?> iterable) {
+                for (Object aggregate : iterable) cascadeOne(aggregate, known);
+            } else {
+                cascadeOne(saved, known);
+            }
+        }
+
+        private static void cascadeOne(Object aggregate, Map<Class<?>, AggregateCascade<Object>> known) {
+            if (aggregate == null) return;
+            AggregateCascade<Object> cascade = known.get(aggregate.getClass());
+            if (cascade != null) cascade.afterSave(aggregate);
         }
 
         private static boolean isWrite(String name) {
@@ -122,6 +149,21 @@ public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID e
                     }
                 }
                 hydrators = resolved;
+            }
+            return resolved;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private Map<Class<?>, AggregateCascade<Object>> cascades() {
+            Map<Class<?>, AggregateCascade<Object>> resolved = cascades;
+            if (resolved == null) {
+                resolved = new HashMap<>();
+                if (beanFactory instanceof ListableBeanFactory listable) {
+                    for (AggregateCascade cascade : listable.getBeansOfType(AggregateCascade.class).values()) {
+                        resolved.put(cascade.type(), cascade);
+                    }
+                }
+                cascades = resolved;
             }
             return resolved;
         }

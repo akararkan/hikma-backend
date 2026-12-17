@@ -1,71 +1,79 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.user.enums.NotificationType;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "notifications",
-    indexes = {
-        @Index(name = "idx_notif_user",      columnList = "user_id"),
-        @Index(name = "idx_notif_is_read",   columnList = "user_id, is_read"),
-        @Index(name = "idx_notif_actor",     columnList = "actor_id"),
-        // Hot-path index for aggregation lookups: same recipient, same group,
-        // unread. Pushes the dedupe query down to a single index seek.
-        @Index(name = "idx_notif_group",     columnList = "user_id, group_key, is_read")
-    }
-)
+@Table("notifications")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Notification extends BaseAuditEntity {
+public class Notification extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     /** Who receives this notification */
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_notification_user"))
+    @Column("user_id")
+    @Getter(AccessLevel.NONE)
+    private UUID userId;
+
+    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    @Transient
     private User user;
 
+    public UUID getUserId() {
+        return user != null ? user.getId() : userId;
+    }
+
     /** Who triggered this notification — null for system notifications */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "actor_id",
-                foreignKey = @ForeignKey(name = "fk_notification_actor"))
+    @Column("actor_id")
+    @Getter(AccessLevel.NONE)
+    private UUID actorId;
+
+    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    @Transient
     private User actor;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "type", nullable = false, length = 40)
+    public UUID getActorId() {
+        return actor != null ? actor.getId() : actorId;
+    }
+
+    @Column("type")
     private NotificationType type;
 
-    @Column(name = "title", nullable = false, length = 200)
+    @Column("title")
     private String title;
 
-    @Column(name = "body", columnDefinition = "TEXT")
+    @Column("body")
     private String body;
 
     /** Optional reference to the related resource (publication, comment, etc.) */
-    @Column(name = "resource_id")
+    @Column("resource_id")
     private UUID resourceId;
 
-    @Column(name = "resource_type", length = 60)
+    @Column("resource_type")
     private String resourceType;
 
-    @Column(name = "is_read", nullable = false)
+    @Column("is_read")
     @Builder.Default
     private boolean isRead = false;
 
-    @Column(name = "read_at")
+    @Column("read_at")
     private LocalDateTime readAt;
 
     // ── Aggregation ────────────────────────────────────────────────────
@@ -75,19 +83,26 @@ public class Notification extends BaseAuditEntity {
      * Null disables aggregation for one-off notifications (system / unblock /
      * accepted / etc.).
      */
-    @Column(name = "group_key", length = 120)
+    @Column("group_key")
     private String groupKey;
 
     /** Number of underlying events this row represents. Defaults to 1. */
-    @Column(name = "aggregate_count", nullable = false)
+    @Column("aggregate_count")
     @Builder.Default
     private Long aggregateCount = 1L;
 
     /** Most recent actor in the aggregated stream — surfaced as the avatar. */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "last_actor_id",
-                foreignKey = @ForeignKey(name = "fk_notification_last_actor"))
+    @Column("last_actor_id")
+    @Getter(AccessLevel.NONE)
+    private UUID lastActorId;
+
+    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    @Transient
     private User lastActor;
+
+    public UUID getLastActorId() {
+        return lastActor != null ? lastActor.getId() : lastActorId;
+    }
 
     public void markAsRead() {
         this.isRead  = true;
@@ -117,5 +132,13 @@ public class Notification extends BaseAuditEntity {
         // A new event resets the read state — user should re-see it.
         this.isRead = false;
         this.readAt = null;
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (user != null) userId = user.getId();
+        if (actor != null) actorId = actor.getId();
+        if (lastActor != null) lastActorId = lastActor.getId();
     }
 }

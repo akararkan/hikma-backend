@@ -1,51 +1,57 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "refresh_tokens",
-    indexes = {
-        @Index(name = "idx_refresh_token_user",  columnList = "user_id"),
-        @Index(name = "idx_refresh_token_value", columnList = "token")
-    }
-)
+@Table("refresh_tokens")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class RefreshToken extends BaseAuditEntity {
+public class RefreshToken extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_refresh_token_user"))
+    @Column("user_id")
+    @Getter(AccessLevel.NONE)
+    private UUID userId;
+
+    /** Not a column — loaded with the row by {@code RefreshTokenHydrator}. */
+    @Transient
     private User user;
 
-    @Column(name = "token", nullable = false, unique = true, length = 512)
+    public UUID getUserId() {
+        return user != null ? user.getId() : userId;
+    }
+
+    @Column("token")
     private String token;
 
-    @Column(name = "device_info", length = 300)
+    @Column("device_info")
     private String deviceInfo;
 
-    @Column(name = "ip_address", length = 45)
+    @Column("ip_address")
     private String ipAddress;
 
-    @Column(name = "is_revoked", nullable = false)
+    @Column("is_revoked")
     @Builder.Default
     private boolean isRevoked = false;
 
-    @Column(name = "expires_at", nullable = false)
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
     // ── Session metadata (spec §2.4 / §12) ──────────────────────────────────
@@ -56,33 +62,33 @@ public class RefreshToken extends BaseAuditEntity {
 
     /** Stable session id — carried as the {@code sid} claim on the access token
      *  so a single session can be pinpointed for revoke / step-up / denylist. */
-    @Column(name = "sid")
+    @Column("sid")
     private UUID sid;
 
     /** Human-readable device label, e.g. "iPhone 15" or "Chrome on macOS". */
-    @Column(name = "device_name", length = 120)
+    @Column("device_name")
     private String deviceName;
 
     /** IOS | ANDROID | WEB | DESKTOP. */
-    @Column(name = "platform", length = 20)
+    @Column("platform")
     private String platform;
 
-    @Column(name = "user_agent", length = 400)
+    @Column("user_agent")
     private String userAgent;
 
-    @Column(name = "last_seen_at")
+    @Column("last_seen_at")
     private LocalDateTime lastSeenAt;
 
     /** Set when the session is revoked (mirrors {@link #isRevoked} with a timestamp). */
-    @Column(name = "revoked_at")
+    @Column("revoked_at")
     private LocalDateTime revokedAt;
 
     /** A trusted device may skip the 2FA prompt until this instant. */
-    @Column(name = "trusted_until")
+    @Column("trusted_until")
     private LocalDateTime trustedUntil;
 
     /** Stable hash of (platform, app-install-id, model) — NOT the IP. */
-    @Column(name = "device_fingerprint", length = 128)
+    @Column("device_fingerprint")
     private String deviceFingerprint;
 
     public boolean isExpired() {
@@ -95,5 +101,11 @@ public class RefreshToken extends BaseAuditEntity {
 
     public boolean isTrustedNow() {
         return trustedUntil != null && LocalDateTime.now().isBefore(trustedUntil);
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (user != null) userId = user.getId();
     }
 }

@@ -1,10 +1,15 @@
 package ak.dev.nibras.app.user.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.user.entity.Notification;
 import ak.dev.nibras.app.user.enums.NotificationType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -15,102 +20,141 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface NotificationRepository extends JpaRepository<Notification, UUID> {
+public interface NotificationRepository extends JdbcRepo<Notification, UUID> {
+
+    default Page<Notification> findByUserId(UUID userId, Pageable pageable) {
+        return Paging.of(pageable,
+                findByUserIdRows(userId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> findByUserIdCount(userId));
+    }
 
     @Query("""
-        SELECT n FROM Notification n
-        LEFT JOIN FETCH n.actor
-        LEFT JOIN FETCH n.lastActor
-        WHERE n.user.id = :userId
-        ORDER BY n.createdAt DESC
+        SELECT * FROM notifications
+        WHERE user_id = :userId
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<Notification> findByUserId(@Param("userId") UUID userId, Pageable pageable);
+    List<Notification> findByUserIdRows(@Param("userId") UUID userId,
+            @Param("limit") int limit, @Param("offset") long offset);
 
     @Query("""
-        SELECT n FROM Notification n
-        LEFT JOIN FETCH n.actor
-        LEFT JOIN FETCH n.lastActor
-        WHERE n.user.id = :userId
-          AND n.isRead  = false
-        ORDER BY n.createdAt DESC
+        SELECT COUNT(*) FROM notifications
+        WHERE user_id = :userId
         """)
-    Page<Notification> findUnreadByUserId(@Param("userId") UUID userId, Pageable pageable);
+    long findByUserIdCount(@Param("userId") UUID userId);
+
+    default Page<Notification> findUnreadByUserId(UUID userId, Pageable pageable) {
+        return Paging.of(pageable,
+                findUnreadByUserIdRows(userId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> findUnreadByUserIdCount(userId));
+    }
 
     @Query("""
-        SELECT n FROM Notification n
-        LEFT JOIN FETCH n.actor
-        LEFT JOIN FETCH n.lastActor
-        WHERE n.user.id = :userId
-          AND n.type IN :types
-        ORDER BY n.createdAt DESC
+        SELECT * FROM notifications
+        WHERE user_id = :userId
+          AND is_read = false
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<Notification> findByUserIdAndTypes(@Param("userId") UUID userId,
-                                            @Param("types") Collection<NotificationType> types,
-                                            Pageable pageable);
+    List<Notification> findUnreadByUserIdRows(@Param("userId") UUID userId,
+            @Param("limit") int limit, @Param("offset") long offset);
 
-    long countByUserIdAndIsRead(UUID userId, boolean isRead);
+    @Query("""
+        SELECT COUNT(*) FROM notifications
+        WHERE user_id = :userId
+          AND is_read = false
+        """)
+    long findUnreadByUserIdCount(@Param("userId") UUID userId);
 
-    long countByUserIdAndTypeInAndIsRead(UUID userId,
-                                         Collection<NotificationType> types,
-                                         boolean isRead);
+    default Page<Notification> findByUserIdAndTypes(UUID userId, Collection<NotificationType> types, Pageable pageable) {
+        String[] names = Sql.names(types);
+        return Paging.of(pageable,
+                findByUserIdAndTypesRows(userId, names, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countByUserIdAndTypes(userId, names));
+    }
+
+    @Query("""
+        SELECT * FROM notifications
+        WHERE user_id = :userId
+          AND type = ANY(:types)
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<Notification> findByUserIdAndTypesRows(@Param("userId") UUID userId, @Param("types") String[] types,
+                                                @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM notifications WHERE user_id = :userId AND type = ANY(:types)")
+    long countByUserIdAndTypes(@Param("userId") UUID userId, @Param("types") String[] types);
+
+    @Query("SELECT COUNT(*) FROM notifications WHERE user_id = :userId AND is_read = :isRead")
+    long countByUserIdAndIsRead(@Param("userId") UUID userId, @Param("isRead") boolean isRead);
+
+    default long countByUserIdAndTypeInAndIsRead(UUID userId, Collection<NotificationType> types, boolean isRead) {
+        return countByUserIdAndTypesAndIsRead(userId, Sql.names(types), isRead);
+    }
+
+    @Query("SELECT COUNT(*) FROM notifications WHERE user_id = :userId AND type = ANY(:types) AND is_read = :isRead")
+    long countByUserIdAndTypesAndIsRead(@Param("userId") UUID userId, @Param("types") String[] types,
+                                        @Param("isRead") boolean isRead);
 
     @Modifying
     @Query("""
-        UPDATE Notification n
-        SET n.isRead = true, n.readAt = CURRENT_TIMESTAMP
-        WHERE n.user.id = :userId AND n.isRead = false
+        UPDATE notifications
+        SET is_read = true, read_at = LOCALTIMESTAMP
+        WHERE user_id = :userId AND is_read = false
         """)
     void markAllReadForUser(@Param("userId") UUID userId);
 
     @Modifying
     @Query("""
-        UPDATE Notification n
-        SET n.isRead = true, n.readAt = CURRENT_TIMESTAMP
-        WHERE n.id = :id AND n.user.id = :userId
+        UPDATE notifications
+        SET is_read = true, read_at = LOCALTIMESTAMP
+        WHERE id = :id AND user_id = :userId
         """)
     void markOneRead(@Param("id") UUID id, @Param("userId") UUID userId);
 
-    @Modifying
-    @Query("""
-        UPDATE Notification n
-        SET n.isRead = true, n.readAt = CURRENT_TIMESTAMP
-        WHERE n.user.id = :userId
-          AND n.id IN :ids
-          AND n.isRead = false
-        """)
-    int markManyRead(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
+    default int markManyRead(UUID userId, Collection<UUID> ids) {
+        return markManyReadArr(userId, Sql.uuids(ids));
+    }
 
     @Modifying
     @Query("""
-        UPDATE Notification n
-        SET n.isRead = true, n.readAt = CURRENT_TIMESTAMP
-        WHERE n.user.id = :userId
-          AND n.type IN :types
-          AND n.isRead = false
+        UPDATE notifications
+        SET is_read = true, read_at = LOCALTIMESTAMP
+        WHERE user_id = :userId
+          AND id = ANY(:ids)
+          AND is_read = false
         """)
-    int markByTypesRead(@Param("userId") UUID userId,
-                        @Param("types") Collection<NotificationType> types);
+    int markManyReadArr(@Param("userId") UUID userId, @Param("ids") UUID[] ids);
+
+    default int markByTypesRead(UUID userId, Collection<NotificationType> types) {
+        return markByTypesReadArr(userId, Sql.names(types));
+    }
 
     @Modifying
     @Query("""
-        DELETE FROM Notification n
-        WHERE n.id = :id AND n.user.id = :userId
+        UPDATE notifications
+        SET is_read = true, read_at = LOCALTIMESTAMP
+        WHERE user_id = :userId
+          AND type = ANY(:types)
+          AND is_read = false
         """)
+    int markByTypesReadArr(@Param("userId") UUID userId, @Param("types") String[] types);
+
+    @Modifying
+    @Query("DELETE FROM notifications WHERE id = :id AND user_id = :userId")
     int deleteOne(@Param("id") UUID id, @Param("userId") UUID userId);
 
     @Modifying
-    @Query("""
-        DELETE FROM Notification n
-        WHERE n.user.id = :userId AND n.isRead = true
-        """)
+    @Query("DELETE FROM notifications WHERE user_id = :userId AND is_read = true")
     int deleteAllReadForUser(@Param("userId") UUID userId);
 
     @Modifying
     @Query("""
-        DELETE FROM Notification n
-        WHERE n.user.id  = :userId
-          AND n.actor.id = :actorId
-          AND n.type     = :type
+        DELETE FROM notifications
+        WHERE user_id  = :userId
+          AND actor_id = :actorId
+          AND type     = :type
         """)
     void deleteByUserActorAndType(@Param("userId")  UUID userId,
                                   @Param("actorId")  UUID actorId,
@@ -121,18 +165,24 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
      * given user — used by the consumer to decide whether to insert a new row
      * or merge with an existing one. Returns the freshest match.
      */
+    default List<Notification> findRecentUnreadInGroup(UUID userId, String groupKey, LocalDateTime since,
+                                                       Pageable pageable) {
+        return findRecentUnreadInGroupRows(userId, groupKey, since, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
     @Query("""
-        SELECT n FROM Notification n
-        WHERE n.user.id   = :userId
-          AND n.groupKey  = :groupKey
-          AND n.isRead    = false
-          AND n.createdAt >= :since
-        ORDER BY n.createdAt DESC
+        SELECT * FROM notifications
+        WHERE user_id    = :userId
+          AND group_key  = :groupKey
+          AND is_read    = false
+          AND created_at >= :since
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    List<Notification> findRecentUnreadInGroup(@Param("userId") UUID userId,
-                                                @Param("groupKey") String groupKey,
-                                                @Param("since") LocalDateTime since,
-                                                Pageable pageable);
+    List<Notification> findRecentUnreadInGroupRows(@Param("userId") UUID userId,
+                                                   @Param("groupKey") String groupKey,
+                                                   @Param("since") LocalDateTime since,
+                                                   @Param("limit") int limit, @Param("offset") long offset);
 
     default Optional<Notification> findFreshestUnreadInGroup(UUID userId, String groupKey, LocalDateTime since) {
         var list = findRecentUnreadInGroup(userId, groupKey, since,
@@ -143,10 +193,10 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
     /** Daily cleanup target: read notifications older than the cutoff. */
     @Modifying
     @Query("""
-        DELETE FROM Notification n
-        WHERE n.isRead = true
-          AND n.readAt IS NOT NULL
-          AND n.readAt < :cutoff
+        DELETE FROM notifications
+        WHERE is_read = true
+          AND read_at IS NOT NULL
+          AND read_at < :cutoff
         """)
     int deleteReadOlderThan(@Param("cutoff") LocalDateTime cutoff);
 
@@ -156,25 +206,23 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
      * don't leave dangling inbox rows referencing a row that no longer exists.
      */
     @Modifying
-    @Query("""
-        DELETE FROM Notification n
-        WHERE n.resourceId = :resourceId
-        """)
+    @Query("DELETE FROM notifications WHERE resource_id = :resourceId")
     int deleteAllByResourceId(@Param("resourceId") UUID resourceId);
 
     // ── Admin volume/read-rate aggregates (notifications-email.md §4).
     //    Caveat carried into the endpoint: the live write path moved to
     //    Cassandra — these aggregate the legacy PG inbox rows only.
 
-    @Query("SELECT n.type, COUNT(n) FROM Notification n GROUP BY n.type ORDER BY COUNT(n) DESC")
+    @Query(value = "SELECT type, COUNT(*) FROM notifications GROUP BY type ORDER BY COUNT(*) DESC",
+           rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> countGroupedByType();
 
-    @Query("""
-        SELECT n.type, COUNT(n), SUM(CASE WHEN n.isRead = TRUE THEN 1 ELSE 0 END)
-        FROM Notification n
-        WHERE n.createdAt >= :from AND n.createdAt <= :to
-        GROUP BY n.type ORDER BY COUNT(n) DESC
-        """)
+    @Query(value = """
+        SELECT type, COUNT(*), SUM(CASE WHEN is_read = TRUE THEN 1 ELSE 0 END)
+        FROM notifications
+        WHERE created_at >= :from AND created_at <= :to
+        GROUP BY type ORDER BY COUNT(*) DESC
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> volumeAndReadByTypeBetween(
             @Param("from") java.time.LocalDateTime from,
             @Param("to") java.time.LocalDateTime to);

@@ -1,12 +1,20 @@
 package ak.dev.nibras.app.user.entity;
 
 import ak.dev.nibras.app.knowledge.entity.Topic;
-import jakarta.persistence.*;
-import lombok.*;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.Transient;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.relational.core.mapping.Table;
 
-@Entity
-@Table(name = "user_topic_specializations")
-@IdClass(UserTopicSpecializationId.class)
+import java.util.UUID;
+
+/** A topic a scholar / researcher declares as a specialization, in display order. */
+@Table("user_topic_specializations")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -15,16 +23,21 @@ import lombok.*;
 public class UserTopicSpecialization {
 
     @Id
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", foreignKey = @ForeignKey(name = "fk_spec_profile"))
-    private UserProfile profile;
+    private UserTopicSpecializationId id;
 
-    @Id
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "topic_id", foreignKey = @ForeignKey(name = "fk_spec_topic"))
-    private Topic topic;
-
-    @Column(name = "display_order", nullable = false)
+    @Column("display_order")
     @Builder.Default
     private int displayOrder = 0;
+
+    /** The topic row. Not a column — loaded with the profile by {@code UserProfileHydrator}. */
+    @Transient
+    private Topic topic;
+
+    public static UserTopicSpecialization of(UUID profileId, Topic topic, int displayOrder) {
+        return UserTopicSpecialization.builder()
+                .id(new UserTopicSpecializationId(profileId, topic.getId()))
+                .topic(topic)
+                .displayOrder(displayOrder)
+                .build();
+    }
 }

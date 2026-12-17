@@ -1,42 +1,38 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.user.enums.ContactPlatform;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "user_contacts",
-    indexes = @Index(name = "idx_contact_profile", columnList = "profile_id")
-)
+@Table("user_contacts")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserContact extends BaseAuditEntity {
+public class UserContact extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "profile_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_contact_profile"))
-    private UserProfile profile;
+    @Column("profile_id")
+    private UUID profileId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "platform", nullable = false, length = 20)
+    @Column("platform")
     private ContactPlatform platform;
 
-    @Column(name = "value", nullable = false, length = 200)
+    @Column("value")
     private String value;
 
-    @Column(name = "is_public", nullable = false)
+    @Column("is_public")
     @Builder.Default
     private boolean isPublic = false;
 }

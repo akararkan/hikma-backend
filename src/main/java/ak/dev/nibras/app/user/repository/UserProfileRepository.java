@@ -1,8 +1,11 @@
 package ak.dev.nibras.app.user.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.domain.Pageable;
 import ak.dev.nibras.app.user.entity.UserProfile;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -12,43 +15,56 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface UserProfileRepository extends JpaRepository<UserProfile, UUID> {
+public interface UserProfileRepository extends JdbcRepo<UserProfile, UUID> {
 
-    @Query("SELECT p FROM UserProfile p WHERE p.user.id = :userId")
-    Optional<UserProfile> findByUserId(@Param("userId") UUID userId);
+    Optional<UserProfile> findByUserId(UUID userId);
 
-    @Query("SELECT p FROM UserProfile p LEFT JOIN FETCH p.specializations s LEFT JOIN FETCH s.topic WHERE p.user.id = :userId")
-    Optional<UserProfile> findByUserIdWithSpecializations(@Param("userId") UUID userId);
+    /** Same row as {@link #findByUserId}: specializations always come with a profile read here. */
+    default Optional<UserProfile> findByUserIdWithSpecializations(UUID userId) {
+        return findByUserId(userId);
+    }
 
     /** Bulk-load profiles by user IDs — used by suggestion hydration to avoid N+1. */
-    @Query("SELECT p FROM UserProfile p WHERE p.user.id IN :userIds")
-    List<UserProfile> findAllByUserIdIn(@Param("userIds") java.util.Collection<UUID> userIds);
+    default List<UserProfile> findAllByUserIdIn(java.util.Collection<UUID> userIds) {
+        return findAllByUserIds(Sql.uuids(userIds));
+    }
+
+    @Query("SELECT * FROM user_profiles WHERE user_id = ANY(:userIds)")
+    List<UserProfile> findAllByUserIds(@Param("userIds") UUID[] userIds);
 
     /**
      * Bulk profile load with specializations + topics fetched — used by the
      * friend-suggestion scorer for interest-overlap without N+1 lazy loads.
      */
-    @Query("""
-        SELECT DISTINCT p FROM UserProfile p
-        LEFT JOIN FETCH p.specializations s
-        LEFT JOIN FETCH s.topic
-        WHERE p.user.id IN :userIds
-        """)
-    List<UserProfile> findAllByUserIdInWithSpecializations(
-            @Param("userIds") java.util.Collection<UUID> userIds);
+    default List<UserProfile> findAllByUserIdInWithSpecializations(java.util.Collection<UUID> userIds) {
+        return findAllByUserIds(Sql.uuids(userIds));
+    }
 
     /**
      * Colleagues: active users sharing the caller's institution — the
      * workplace/education candidate source for friend suggestions.
      */
+    default List<UUID> findUserIdsByInstitution(String institution, UUID me, Pageable pageable) {
+        return findUserIdsByInstitutionRows(institution, me, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
     @Query("""
-        SELECT p.user.id FROM UserProfile p
-        WHERE p.user.id <> :me
-          AND p.user.deletedAt IS NULL
-          AND p.institutionName IS NOT NULL
-          AND LOWER(p.institutionName) = LOWER(:institution)
+        SELECT p.user_id FROM user_profiles p
+        JOIN users u ON u.id = p.user_id
+        WHERE p.user_id <> :me
+          AND u.deleted_at IS NULL
+          AND p.institution_name IS NOT NULL
+          AND LOWER(p.institution_name) = LOWER(:institution)
+        LIMIT :limit OFFSET :offset
         """)
-    List<UUID> findUserIdsByInstitution(@Param("institution") String institution,
-                                        @Param("me") UUID me,
-                                        org.springframework.data.domain.Pageable pageable);
+    List<UUID> findUserIdsByInstitutionRows(@Param("institution") String institution, @Param("me") UUID me,
+                                            @Param("limit") int limit, @Param("offset") long offset);
+
+    /**
+     * Profile rows only, for {@code UserHydrator}: the profile that rides along with a
+     * {@code User} carries its columns, not its links / contacts / attachments / specializations.
+     */
+    @ak.dev.nibras.app.common.jdbc.hydration.Unhydrated
+    @Query("SELECT * FROM user_profiles WHERE user_id = ANY(:userIds)")
+    List<UserProfile> findRowsByUserIds(@Param("userIds") UUID[] userIds);
 }

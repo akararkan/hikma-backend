@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.user.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import org.springframework.data.relational.core.mapping.Column;
 import lombok.*;
 
 import java.io.Serializable;
 import java.util.UUID;
 
-@Embeddable
 @Getter
 @Setter
 @NoArgsConstructor
@@ -15,9 +13,9 @@ import java.util.UUID;
 @EqualsAndHashCode
 public class UserRestrictionId implements Serializable {
 
-    @Column(name = "restrictor_id", nullable = false)
+    @Column("restrictor_id")
     private UUID restrictorId;
 
-    @Column(name = "restricted_id", nullable = false)
+    @Column("restricted_id")
     private UUID restrictedId;
 }

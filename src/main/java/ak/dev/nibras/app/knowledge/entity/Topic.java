@@ -1,10 +1,12 @@
 package ak.dev.nibras.app.knowledge.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
-@Entity
-@Table(name = "topics")
+@Table("topics")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -13,16 +15,17 @@ import lombok.*;
 public class Topic {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @AutoId
+    @Column("id")
     private Integer id;
 
-    @Column(name = "name_en", nullable = false, length = 150)
+    @Column("name_en")
     private String nameEn;
 
-    @Column(name = "name_ar", nullable = false, length = 150)
+    @Column("name_ar")
     private String nameAr;
 
-    @Column(name = "name_ckb", nullable = false, length = 150)
+    @Column("name_ckb")
     private String nameCkb;
 
     /**
@@ -30,6 +33,6 @@ public class Topic {
      * the pickers but stays resolvable by id, so existing profile references
      * never orphan. Hard delete is deliberately not offered.
      */
-    @Column(name = "archived_at")
+    @Column("archived_at")
     private java.time.LocalDateTime archivedAt;
 }

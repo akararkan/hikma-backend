@@ -1,10 +1,15 @@
 package ak.dev.nibras.app.user.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.user.entity.User;
 import ak.dev.nibras.app.user.enums.Role;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -15,7 +20,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface UserRepository extends JpaRepository<User, UUID> {
+public interface UserRepository extends JdbcRepo<User, UUID> {
 
     /**
      * Batched username lookup — single SQL round-trip via {@code WHERE
@@ -23,54 +28,69 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * single post with N @mentions resolves all of them at once instead of
      * issuing N sequential point reads.
      */
-    List<User> findAllByUsernameIn(Collection<String> usernames);
+    default List<User> findAllByUsernameIn(Collection<String> usernames) {
+        return findAllByUsernames(Sql.strings(usernames));
+    }
+
+    @Query("SELECT * FROM users WHERE username = ANY(:usernames)")
+    List<User> findAllByUsernames(@Param("usernames") String[] usernames);
 
     /** Finds a non-deleted user by email — use for profile lookups and auth. */
-    @Query("SELECT u FROM User u WHERE u.email = :email AND u.deletedAt IS NULL")
-    Optional<User> findByEmailAndDeletedAtIsNull(@Param("email") String email);
+    Optional<User> findByEmailAndDeletedAtIsNull(String email);
 
     /** Finds a non-deleted user by username — use for profile lookups and auth. */
-    @Query("SELECT u FROM User u WHERE u.username = :username AND u.deletedAt IS NULL")
-    Optional<User> findByUsernameAndDeletedAtIsNull(@Param("username") String username);
+    Optional<User> findByUsernameAndDeletedAtIsNull(String username);
 
     /** Live account already holding this verified E.164 — the one-number-one-account guard. */
-    @Query("SELECT u FROM User u WHERE u.phoneE164 = :e164 AND u.deletedAt IS NULL")
+    @Query("SELECT * FROM users WHERE phone_e164 = :e164 AND deleted_at IS NULL")
     Optional<User> findActiveByPhoneE164(@Param("e164") String e164);
 
-    @Query("SELECT COUNT(u) > 0 FROM User u WHERE u.email = :email")
-    boolean existsByEmail(@Param("email") String email);
+    boolean existsByEmail(String email);
 
-    @Query("SELECT COUNT(u) > 0 FROM User u WHERE u.username = :username")
-    boolean existsByUsername(@Param("username") String username);
+    boolean existsByUsername(String username);
 
     boolean existsByUsernameAndDeletedAtIsNull(String username);
 
     /** Cheap "owner is a live account" probe — used by the privacy VisibilityResolver. */
     boolean existsByIdAndDeletedAtIsNull(UUID id);
 
-    @Query("""
-        SELECT u FROM User u
-        WHERE u.deletedAt IS NULL
-          AND (LOWER(u.fname)    LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.lname)    LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.username) LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.email)    LIKE LOWER(CONCAT('%', :q, '%')))
-        """)
-    Page<User> searchUsers(@Param("q") String query, Pageable pageable);
+    default Page<User> searchUsers(String query, Pageable pageable) {
+        return Paging.of(pageable,
+                searchUsersRows(query, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> searchUsersCount(query));
+    }
+
+    /** Case-insensitive substring match on first name, last name, username or email. */
+    String NAME_MATCH = """
+          AND (LOWER(u.fname)    LIKE LOWER('%' || :q || '%')
+            OR LOWER(u.lname)    LIKE LOWER('%' || :q || '%')
+            OR LOWER(u.username) LIKE LOWER('%' || :q || '%')
+            OR LOWER(u.email)    LIKE LOWER('%' || :q || '%'))
+        """;
+
+    @Query("SELECT u.* FROM users u WHERE u.deleted_at IS NULL " + NAME_MATCH + " LIMIT :limit OFFSET :offset")
+    List<User> searchUsersRows(@Param("q") String query, @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL " + NAME_MATCH)
+    long searchUsersCount(@Param("q") String query);
 
     /** Search restricted to specific roles — powers the contributor picker (E2). Blank q matches all. */
-    @Query("""
-        SELECT u FROM User u
-        WHERE u.deletedAt IS NULL
-          AND u.role IN :roles
-          AND (LOWER(u.fname)    LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.lname)    LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.username) LIKE LOWER(CONCAT('%', :q, '%'))
-            OR LOWER(u.email)    LIKE LOWER(CONCAT('%', :q, '%')))
-        """)
-    Page<User> searchUsersByRoles(@Param("q") String query,
-                                  @Param("roles") java.util.Collection<ak.dev.nibras.app.user.enums.Role> roles,
-                                  Pageable pageable);
+    default Page<User> searchUsersByRoles(String query,
+                                          java.util.Collection<ak.dev.nibras.app.user.enums.Role> roles,
+                                          Pageable pageable) {
+        String[] names = Sql.names(roles);
+        return Paging.of(pageable,
+                searchUsersByRolesRows(query, names, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> searchUsersByRolesCount(query, names));
+    }
+
+    @Query("SELECT u.* FROM users u WHERE u.deleted_at IS NULL AND u.role = ANY(:roles) " + NAME_MATCH
+            + " LIMIT :limit OFFSET :offset")
+    List<User> searchUsersByRolesRows(@Param("q") String query, @Param("roles") String[] roles,
+                                      @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM users u WHERE u.deleted_at IS NULL AND u.role = ANY(:roles) " + NAME_MATCH)
+    long searchUsersByRolesCount(@Param("q") String query, @Param("roles") String[] roles);
 
     /**
      * Indexed full-text search across username + fname + lname + bio. Uses
@@ -90,7 +110,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
               @@ websearch_to_tsquery('simple', :q)
         ORDER BY score DESC, u.created_at DESC
         LIMIT :limit
-        """, nativeQuery = true)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> searchUsersFts(@Param("q") String q, @Param("limit") int limit);
 
     /**
@@ -108,7 +128,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             OR coalesce(u.lname,'')    % :q)
         ORDER BY score DESC, u.created_at DESC
         LIMIT :limit
-        """, nativeQuery = true)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> searchUsersTrgm(@Param("q") String q, @Param("limit") int limit);
 
     /**
@@ -137,11 +157,14 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             OR coalesce(u.lname,'')    % :q)
         ORDER BY score DESC, length(u.username) ASC
         LIMIT :limit
-        """, nativeQuery = true)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> findMentionCandidates(@Param("q") String q, @Param("limit") int limit);
 
-    @Query("SELECT u FROM User u WHERE u.deletedAt IS NULL")
-    Page<User> findAllActive(Pageable pageable);
+    default Page<User> findAllActive(Pageable pageable) {
+        return findByDeletedAtIsNull(pageable);
+    }
+
+    Page<User> findByDeletedAtIsNull(Pageable pageable);
 
     /**
      * Keyset-paginated ID-only scan of active, enabled users. Used by
@@ -152,25 +175,43 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * <p>Pass {@code null} for the first page; pass the last id of the
      * previous page for subsequent pages. Stop when the result is short.</p>
      */
+    default List<UUID> findActiveUserIdsAfter(UUID after, Pageable pageable) {
+        return findActiveUserIdsAfterRows(after, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
+    /** Keyset page over enabled, non-deleted user ids; a NULL {@code after} starts from the beginning. */
     @Query("""
-        SELECT u.id FROM User u
-        WHERE u.deletedAt IS NULL
-          AND u.isEnabled = true
-          AND (:after IS NULL OR u.id > :after)
-        ORDER BY u.id ASC
+        SELECT id FROM users
+        WHERE deleted_at IS NULL
+          AND is_enabled = true
+          AND (CAST(:after AS uuid) IS NULL OR id > :after)
+        ORDER BY id ASC
+        LIMIT :limit OFFSET :offset
         """)
-    List<UUID> findActiveUserIdsAfter(@Param("after") UUID after, Pageable pageable);
+    List<UUID> findActiveUserIdsAfterRows(@Param("after") UUID after,
+                                          @Param("limit") int limit, @Param("offset") long offset);
 
-        @Query("""
-                SELECT u FROM User u
-                WHERE u.deletedAt IS NULL
-                    AND u.role IN :roles
-                ORDER BY u.createdAt DESC, u.id ASC
-                """)
-        Page<User> findActiveByRoles(@Param("roles") Collection<ak.dev.nibras.app.user.enums.Role> roles,
-                                                                 Pageable pageable);
+    default Page<User> findActiveByRoles(Collection<ak.dev.nibras.app.user.enums.Role> roles, Pageable pageable) {
+        String[] names = Sql.names(roles);
+        return Paging.of(pageable,
+                findActiveByRolesRows(names, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countActiveByRoles(names));
+    }
 
-    @Query("SELECT u FROM User u WHERE u.id = :id AND u.deletedAt IS NULL")
+    @Query("""
+        SELECT * FROM users
+        WHERE deleted_at IS NULL
+          AND role = ANY(:roles)
+        ORDER BY created_at DESC, id ASC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<User> findActiveByRolesRows(@Param("roles") String[] roles,
+                                     @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND role = ANY(:roles)")
+    long countActiveByRoles(@Param("roles") String[] roles);
+
+    @Query("SELECT * FROM users WHERE id = :id AND deleted_at IS NULL")
     Optional<User> findActiveById(@Param("id") UUID id);
 
     /**
@@ -179,33 +220,30 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * round trip. Usernames are case-insensitive — extractor lower-cases them
      * before passing in.
      */
-    @Query("""
-        SELECT u FROM User u
-        WHERE u.deletedAt IS NULL
-          AND LOWER(u.username) IN :usernames
-        """)
-    List<User> findActiveByUsernameIn(@Param("usernames") Collection<String> usernames);
+    default List<User> findActiveByUsernameIn(Collection<String> usernames) {
+        return findActiveByLowerUsernames(Sql.strings(usernames));
+    }
+
+    @Query("SELECT * FROM users WHERE deleted_at IS NULL AND LOWER(username) = ANY(:usernames)")
+    List<User> findActiveByLowerUsernames(@Param("usernames") String[] usernames);
 
     /** Batch fetch active users by id — single round trip for the consumer side. */
-    @Query("""
-        SELECT u FROM User u
-        WHERE u.id IN :ids
-          AND u.deletedAt IS NULL
-        """)
-    List<User> findActiveByIdIn(@Param("ids") Collection<UUID> ids);
+    default List<User> findActiveByIdIn(Collection<UUID> ids) {
+        return findActiveByIds(Sql.uuids(ids));
+    }
+
+    @Query("SELECT * FROM users WHERE id = ANY(:ids) AND deleted_at IS NULL")
+    List<User> findActiveByIds(@Param("ids") UUID[] ids);
 
     /**
      * Batch fetch active users <em>with their profile eagerly joined</em> — one
      * round trip that also carries the avatar, so identity enrichment never
      * triggers an N+1 on the LAZY profile.
      */
-    @Query("""
-        SELECT u FROM User u
-        LEFT JOIN FETCH u.profile
-        WHERE u.id IN :ids
-          AND u.deletedAt IS NULL
-        """)
-    List<User> findActiveWithProfileByIdIn(@Param("ids") Collection<UUID> ids);
+    /** Same rows as {@link #findActiveByIdIn}: the profile row always comes with a user now. */
+    default List<User> findActiveWithProfileByIdIn(Collection<UUID> ids) {
+        return findActiveByIds(Sql.uuids(ids));
+    }
 
     /**
      * Slim projection for the email pipeline — just enough fields to decide
@@ -214,29 +252,24 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * envelope) on every notification.
      */
     @Query("""
-        SELECT new ak.dev.nibras.app.email.UserEmailContext(
-            u.id, u.email,
-            CONCAT(COALESCE(u.fname, ''), ' ', COALESCE(u.lname, '')),
-            u.emailNotificationsEnabled,
-            u.emailSocialEnabled,
-            u.emailMentionsEnabled,
-            u.emailSystemEnabled,
-            u.emailTrendingEnabled)
-        FROM User u
-        WHERE u.id = :id AND u.deletedAt IS NULL
+        SELECT u.id AS user_id, u.email AS email,
+               COALESCE(u.fname, '') || ' ' || COALESCE(u.lname, '') AS full_name,
+               u.email_notifications_enabled AS email_notifications_enabled,
+               u.email_social_enabled        AS email_social_enabled,
+               u.email_mentions_enabled      AS email_mentions_enabled,
+               u.email_system_enabled        AS email_system_enabled,
+               u.email_trending_enabled      AS email_trending_enabled
+        FROM users u
+        WHERE u.id = :id AND u.deleted_at IS NULL
         """)
     Optional<ak.dev.nibras.app.email.UserEmailContext> findEmailContextById(@Param("id") UUID id);
 
     @Modifying
-    @Query("UPDATE User u SET u.lastLoginAt = CURRENT_TIMESTAMP WHERE u.id = :id")
+    @Query("UPDATE users SET last_login_at = LOCALTIMESTAMP WHERE id = :id")
     void updateLastLogin(@Param("id") UUID id);
 
     @Modifying
-    @Query("""
-        UPDATE User u
-        SET u.deletedAt = CURRENT_TIMESTAMP, u.isEnabled = false
-        WHERE u.id = :id
-        """)
+    @Query("UPDATE users SET deleted_at = LOCALTIMESTAMP, is_enabled = false WHERE id = :id")
     void softDelete(@Param("id") UUID id);
 
     /**
@@ -267,7 +300,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             COALESCE(p.follower_count, 0) DESC,
             u.created_at ASC
         LIMIT :limit
-        """, nativeQuery = true)
+        """)
     List<User> findWhoToFollow(@Param("viewerId") UUID viewerId,
                                @Param("limit")    int limit);
 
@@ -285,7 +318,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             COALESCE(p.follower_count, 0) DESC,
             u.created_at ASC
         LIMIT :limit
-        """, nativeQuery = true)
+        """)
     List<User> findWhoToFollowAnon(@Param("limit") int limit);
 
     // ═════════════════════════════════════════════════════════════════════
@@ -298,56 +331,58 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * explicitly). Avatars are hydrated separately via
      * {@link #findActiveWithProfileByIdIn} (the profile join-fetch gotcha).
      */
-    @Query(value = """
-            SELECT u FROM User u
-            WHERE (:role IS NULL OR u.role = :role)
-              AND (:enabled IS NULL OR u.isEnabled = :enabled)
-              AND (:deleted IS NULL OR
-                   (CASE WHEN u.deletedAt IS NULL THEN FALSE ELSE TRUE END) = :deleted)
-              AND (:emailVerified IS NULL OR
-                   (CASE WHEN u.emailVerifiedAt IS NULL THEN FALSE ELSE TRUE END) = :emailVerified)
-              AND (CAST(:from AS timestamp) IS NULL OR u.createdAt >= :from)
-              AND (CAST(:to   AS timestamp) IS NULL OR u.createdAt <= :to)
-            ORDER BY u.createdAt DESC, u.id ASC
-            """,
-            countQuery = """
-            SELECT COUNT(u) FROM User u
-            WHERE (:role IS NULL OR u.role = :role)
-              AND (:enabled IS NULL OR u.isEnabled = :enabled)
-              AND (:deleted IS NULL OR
-                   (CASE WHEN u.deletedAt IS NULL THEN FALSE ELSE TRUE END) = :deleted)
-              AND (:emailVerified IS NULL OR
-                   (CASE WHEN u.emailVerifiedAt IS NULL THEN FALSE ELSE TRUE END) = :emailVerified)
-              AND (CAST(:from AS timestamp) IS NULL OR u.createdAt >= :from)
-              AND (CAST(:to   AS timestamp) IS NULL OR u.createdAt <= :to)
-            """)
-    Page<User> adminDirectory(@Param("role") Role role,
-                              @Param("enabled") Boolean enabled,
-                              @Param("deleted") Boolean deleted,
-                              @Param("emailVerified") Boolean emailVerified,
-                              @Param("from") java.time.LocalDateTime from,
-                              @Param("to") java.time.LocalDateTime to,
-                              Pageable pageable);
+    default Page<User> adminDirectory(Role role, Boolean enabled, Boolean deleted, Boolean emailVerified,
+                                      java.time.LocalDateTime from, java.time.LocalDateTime to,
+                                      Pageable pageable) {
+        return Paging.of(pageable,
+                adminDirectoryRows(role, enabled, deleted, emailVerified, from, to,
+                        Paging.limit(pageable), Paging.offset(pageable)),
+                () -> adminDirectoryCount(role, enabled, deleted, emailVerified, from, to));
+    }
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.deletedAt IS NULL")
+    /** Optional filters: a NULL parameter switches its predicate off (the casts give NULLs a type). */
+    String ADMIN_DIRECTORY_WHERE = """
+            WHERE (CAST(:role AS text) IS NULL OR u.role = :role)
+              AND (CAST(:enabled AS boolean) IS NULL OR u.is_enabled = :enabled)
+              AND (CAST(:deleted AS boolean) IS NULL OR (u.deleted_at IS NOT NULL) = :deleted)
+              AND (CAST(:emailVerified AS boolean) IS NULL OR (u.email_verified_at IS NOT NULL) = :emailVerified)
+              AND (CAST(:from AS timestamp) IS NULL OR u.created_at >= :from)
+              AND (CAST(:to   AS timestamp) IS NULL OR u.created_at <= :to)
+            """;
+
+    @Query("SELECT u.* FROM users u " + ADMIN_DIRECTORY_WHERE
+            + " ORDER BY u.created_at DESC, u.id ASC LIMIT :limit OFFSET :offset")
+    List<User> adminDirectoryRows(@Param("role") Role role,
+                                  @Param("enabled") Boolean enabled,
+                                  @Param("deleted") Boolean deleted,
+                                  @Param("emailVerified") Boolean emailVerified,
+                                  @Param("from") java.time.LocalDateTime from,
+                                  @Param("to") java.time.LocalDateTime to,
+                                  @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM users u " + ADMIN_DIRECTORY_WHERE)
+    long adminDirectoryCount(@Param("role") Role role,
+                             @Param("enabled") Boolean enabled,
+                             @Param("deleted") Boolean deleted,
+                             @Param("emailVerified") Boolean emailVerified,
+                             @Param("from") java.time.LocalDateTime from,
+                             @Param("to") java.time.LocalDateTime to);
+
     long countByDeletedAtIsNull();
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.role = :role AND u.deletedAt IS NULL")
-    long countByRoleAndDeletedAtIsNull(@Param("role") Role role);
+    long countByRoleAndDeletedAtIsNull(Role role);
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.createdAt >= :after AND u.deletedAt IS NULL")
+    @Query("SELECT COUNT(*) FROM users WHERE created_at >= :after AND deleted_at IS NULL")
     long countByCreatedAtGreaterThanEqualAndDeletedAtIsNull(@Param("after") java.time.LocalDateTime after);
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.emailVerifiedAt IS NOT NULL AND u.deletedAt IS NULL")
     long countByEmailVerifiedAtIsNotNullAndDeletedAtIsNull();
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.phoneVerifiedAt IS NOT NULL AND u.deletedAt IS NULL")
     long countByPhoneVerifiedAtIsNotNullAndDeletedAtIsNull();
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.twoFactorEnabled = TRUE AND u.deletedAt IS NULL")
     long countByTwoFactorEnabledTrueAndDeletedAtIsNull();
 
-    @Query("SELECT u.role, COUNT(u) FROM User u WHERE u.deletedAt IS NULL GROUP BY u.role")
+    @Query(value = "SELECT role, COUNT(*) FROM users WHERE deleted_at IS NULL GROUP BY role",
+           rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> countGroupedByRole();
 
     @Query(value = """
@@ -355,23 +390,27 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             FROM users u
             WHERE u.created_at >= :from
             GROUP BY 1 ORDER BY 1
-            """, nativeQuery = true)
+            """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> signupsPerDay(@Param("from") java.time.LocalDateTime from);
 
     /** Signup-cohort membership for the retention grid — ids only, index-range scan. */
-    @Query("""
-        SELECT u.id FROM User u
-        WHERE u.createdAt >= :from AND u.createdAt < :to AND u.deletedAt IS NULL
-        ORDER BY u.id ASC
-        """)
-    List<UUID> findIdsCreatedBetween(@Param("from") LocalDateTime from,
-                                     @Param("to") LocalDateTime to,
-                                     Pageable pageable);
+    default List<UUID> findIdsCreatedBetween(LocalDateTime from, LocalDateTime to, Pageable pageable) {
+        return findIdsCreatedBetweenRows(from, to, Paging.limit(pageable), Paging.offset(pageable));
+    }
 
-    @Query("SELECT COUNT(u) FROM User u WHERE u.createdAt >= :from AND u.createdAt < :to")
+    @Query("""
+        SELECT id FROM users
+        WHERE created_at >= :from AND created_at < :to AND deleted_at IS NULL
+        ORDER BY id ASC
+        LIMIT :limit OFFSET :offset
+        """)
+    List<UUID> findIdsCreatedBetweenRows(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                                         @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM users WHERE created_at >= :from AND created_at < :to")
     long countCreatedBetween(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
     /** Role-only point read — quota/permission checks that must not load the entity. */
-    @Query("SELECT u.role FROM User u WHERE u.id = :id AND u.deletedAt IS NULL")
+    @Query("SELECT role FROM users WHERE id = :id AND deleted_at IS NULL")
     Optional<Role> roleOf(@Param("id") UUID id);
 }

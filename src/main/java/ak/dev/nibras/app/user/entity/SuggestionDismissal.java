@@ -1,9 +1,8 @@
 package ak.dev.nibras.app.user.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.EmbeddedId;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.io.Serializable;
@@ -16,22 +15,29 @@ import java.util.UUID;
  * excluded from every future recompute (platforms treat ignored/hidden
  * suggestions as one of the strongest negative signals).
  */
-@Entity
-@Table(name = "suggestion_dismissals")
-@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+@Table("suggestion_dismissals")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class SuggestionDismissal {
 
-    @EmbeddedId
+    @Id
     private Key id;
 
-    @Column(name = "dismissed_at", nullable = false)
+    @Column("dismissed_at")
     private Instant dismissedAt;
 
-    @Getter @Setter @NoArgsConstructor @AllArgsConstructor
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
     @EqualsAndHashCode
-    @jakarta.persistence.Embeddable
     public static class Key implements Serializable {
-        @Column(name = "user_id",      nullable = false) private UUID userId;
-        @Column(name = "candidate_id", nullable = false) private UUID candidateId;
+        @Column("user_id")
+ private UUID userId;
+        @Column("candidate_id")
+ private UUID candidateId;
     }
 }

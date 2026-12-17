@@ -1,11 +1,14 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.common.enums.Language;
 import ak.dev.nibras.app.user.enums.Role;
-import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.BatchSize;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -31,16 +34,7 @@ import java.util.*;
  * This used to be overridden to return {@code email}, which silently broke
  * every business call site that asked for a user's display handle.</p>
  */
-@Entity
-@Table(
-    name = "users",
-    indexes = {
-        @Index(name = "idx_user_email",        columnList = "email"),
-        @Index(name = "idx_user_username",     columnList = "username"),
-        @Index(name = "idx_user_deleted",      columnList = "deleted_at"),
-        @Index(name = "idx_user_role",         columnList = "role")
-    }
-)
+@Table("users")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -48,37 +42,36 @@ import java.util.*;
 @Builder
 // Batch-init User proxies (feed authors, comment users, notification actors):
 // a page of rows resolves its lazy to-one User references in one IN query.
-@BatchSize(size = 50)
-public class User extends BaseAuditEntity implements UserDetails {
+public class User extends AuditedAggregate implements UserDetails {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     // ── Identity ──────────────────────────────────────────────────────────────
 
-    @Column(name = "fname", nullable = false, length = 80)
+    @Column("fname")
     private String fname;
 
-    @Column(name = "lname", nullable = false, length = 80)
+    @Column("lname")
     private String lname;
 
     /** User-chosen handle, e.g. {@code mala}. Never derived from email. */
-    @Column(name = "username", nullable = false, unique = true, length = 50)
+    @Column("username")
     private String username;
 
-    @Column(name = "email", nullable = false, unique = true, length = 255)
+    @Column("email")
     private String email;
 
-    @Column(name = "password", length = 255)
+    @Column("password")
     private String password;
 
     // ── Phone (spec §2 — phone registration / OTP; additive, populated only
     //    once a user verifies a phone number) ──────────────────────────────────
 
     /** Normalised E.164 phone, e.g. {@code +9647501234567}. Nullable until verified. */
-    @Column(name = "phone_e164", length = 20)
+    @Column("phone_e164")
     private String phoneE164;
 
     /**
@@ -86,58 +79,56 @@ public class User extends BaseAuditEntity implements UserDetails {
      * lets contact-sync match on phone without ever storing the raw number in a
      * form a DB dump could reverse. Indexed for the matching join.
      */
-    @Column(name = "phone_hmac", length = 64)
+    @Column("phone_hmac")
     private String phoneHmac;
 
-    @Column(name = "phone_verified_at")
+    @Column("phone_verified_at")
     private LocalDateTime phoneVerifiedAt;
 
     // ── Authorization ─────────────────────────────────────────────────────────
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "role", nullable = false, length = 20)
+    @Column("role")
     @Builder.Default
     private Role role = Role.SCHOLAR;
 
     /** ORCID researcher identifier, e.g. 0000-0002-1825-0097. */
-    @Column(name = "orcid_id", length = 20)
+    @Column("orcid_id")
     private String orcidId;
 
     /** User's preferred UI and email language. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "preferred_language", nullable = false, length = 5)
+    @Column("preferred_language")
     @Builder.Default
     private Language preferredLanguage = Language.EN;
 
     // ── Spring Security flags ─────────────────────────────────────────────────
 
-    @Column(name = "is_enabled", nullable = false)
+    @Column("is_enabled")
     @Builder.Default
     private boolean isEnabled = false;
 
-    @Column(name = "is_account_non_expired", nullable = false)
+    @Column("is_account_non_expired")
     @Builder.Default
     private boolean isAccountNonExpired = true;
 
-    @Column(name = "is_account_non_locked", nullable = false)
+    @Column("is_account_non_locked")
     @Builder.Default
     private boolean isAccountNonLocked = true;
 
-    @Column(name = "is_credentials_non_expired", nullable = false)
+    @Column("is_credentials_non_expired")
     @Builder.Default
     private boolean isCredentialsNonExpired = true;
 
     // ── Verification ──────────────────────────────────────────────────────────
 
-    @Column(name = "email_verified_at")
+    @Column("email_verified_at")
     private LocalDateTime emailVerifiedAt;
 
-    @Column(name = "two_factor_enabled", nullable = false)
+    @Column("two_factor_enabled")
     @Builder.Default
     private boolean twoFactorEnabled = false;
 
     /** AES-GCM-encrypted TOTP secret (spec §12). Decryptable to verify codes. */
-    @Column(name = "two_factor_secret", length = 255)
+    @Column("two_factor_secret")
     private String twoFactorSecret;
 
     /**
@@ -145,7 +136,7 @@ public class User extends BaseAuditEntity implements UserDetails {
      * used twice: verification requires the presented step to be strictly
      * greater than this value.
      */
-    @Column(name = "two_factor_last_step")
+    @Column("two_factor_last_step")
     private Long twoFactorLastStep;
 
     /**
@@ -153,24 +144,24 @@ public class User extends BaseAuditEntity implements UserDetails {
      * {@code Asia/Baghdad}. Stored as a zone id, never a UTC offset — offsets
      * break on DST changes. Nullable → DND evaluation falls back to UTC.
      */
-    @Column(name = "timezone", length = 40)
+    @Column("timezone")
     private String timezone;
 
     // ── Email notification preferences ────────────────────────────────────────
 
-    @Column(name = "email_notifications_enabled", nullable = false)
+    @Column("email_notifications_enabled")
     @Builder.Default
     private boolean emailNotificationsEnabled = true;
 
-    @Column(name = "email_social_enabled", nullable = false)
+    @Column("email_social_enabled")
     @Builder.Default
     private boolean emailSocialEnabled = true;
 
-    @Column(name = "email_mentions_enabled", nullable = false)
+    @Column("email_mentions_enabled")
     @Builder.Default
     private boolean emailMentionsEnabled = true;
 
-    @Column(name = "email_system_enabled", nullable = false)
+    @Column("email_system_enabled")
     @Builder.Default
     private boolean emailSystemEnabled = true;
 
@@ -183,40 +174,27 @@ public class User extends BaseAuditEntity implements UserDetails {
     // columnDefinition carries the DEFAULT so Hibernate's auto-DDL can ADD the
     // column on an existing table — without a DEFAULT, ALTER TABLE ADD COLUMN
     // … NOT NULL fails on any row already in the table.
-    @Column(name = "email_trending_enabled", nullable = false,
-            columnDefinition = "boolean not null default true")
+    @Column("email_trending_enabled")
     @Builder.Default
     private boolean emailTrendingEnabled = true;
 
     // ── Session ───────────────────────────────────────────────────────────────
 
-    @Column(name = "last_login_at")
+    @Column("last_login_at")
     private LocalDateTime lastLoginAt;
 
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
 
-    // ── Relationships ─────────────────────────────────────────────────────────
+    // ── Relations (not columns) ────────────────────────────────────────────────
 
-    /** 1-to-1 public profile — created together with the user on registration. */
-    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL,
-              orphanRemoval = true, fetch = FetchType.LAZY)
+    /**
+     * The public profile row, loaded with the user by {@code UserHydrator} — the
+     * row only: its links, contacts, attachments and specializations come with a
+     * profile read through {@code UserProfileRepository}.
+     */
+    @Transient
     private UserProfile profile;
-
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private List<UserAuthority> authorities = new ArrayList<>();
-
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private List<RefreshToken> refreshTokens = new ArrayList<>();
-
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @Builder.Default
-    private List<Notification> notifications = new ArrayList<>();
 
     // ── UserDetails ───────────────────────────────────────────────────────────
 
@@ -233,13 +211,18 @@ public class User extends BaseAuditEntity implements UserDetails {
         return List.of(new SimpleGrantedAuthority("ROLE_" + role.name()));
     }
 
-    @Override public String getPassword()              { return password; }
+    @Override
+ public String getPassword()              { return password; }
     // getUsername() is provided by Lombok's @Getter — returns the username field.
-    @Override public boolean isAccountNonExpired()     { return isAccountNonExpired; }
-    @Override public boolean isAccountNonLocked()      { return isAccountNonLocked; }
-    @Override public boolean isCredentialsNonExpired() { return isCredentialsNonExpired; }
+    @Override
+ public boolean isAccountNonExpired()     { return isAccountNonExpired; }
+    @Override
+ public boolean isAccountNonLocked()      { return isAccountNonLocked; }
+    @Override
+ public boolean isCredentialsNonExpired() { return isCredentialsNonExpired; }
 
-    @Override public boolean isEnabled()               { return isEnabled && deletedAt == null; }
+    @Override
+ public boolean isEnabled()               { return isEnabled && deletedAt == null; }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 

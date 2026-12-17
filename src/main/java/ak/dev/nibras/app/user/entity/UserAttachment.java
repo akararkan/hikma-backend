@@ -1,48 +1,45 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "user_attachments",
-    indexes = @Index(name = "idx_attachment_profile", columnList = "profile_id")
-)
+@Table("user_attachments")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserAttachment extends BaseAuditEntity {
+public class UserAttachment extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "profile_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_attachment_profile"))
-    private UserProfile profile;
+    @Column("profile_id")
+    private UUID profileId;
 
-    @Column(name = "file_url", nullable = false, columnDefinition = "TEXT")
+    @Column("file_url")
     private String fileUrl;
 
-    @Column(name = "s3_key", columnDefinition = "TEXT")
+    @Column("s3_key")
     private String s3Key;
 
-    @Column(name = "file_name", nullable = false, length = 255)
+    @Column("file_name")
     private String fileName;
 
-    @Column(name = "file_type", nullable = false, length = 50)
+    @Column("file_type")
     private String fileType;
 
-    @Column(name = "file_size", nullable = false)
+    @Column("file_size")
     private Long fileSize;
 
-    @Column(name = "description", length = 300)
+    @Column("description")
     private String description;
 }

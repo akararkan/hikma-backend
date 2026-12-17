@@ -1,46 +1,30 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
 
-@Entity
-@Table(
-    name = "user_restrictions",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uk_user_restrictions",
-        columnNames = {"restrictor_id", "restricted_id"}
-    ),
-    indexes = {
-        @Index(name = "idx_restrict_restrictor", columnList = "restrictor_id"),
-        @Index(name = "idx_restrict_restricted",  columnList = "restricted_id")
-    }
-)
+@Table("user_restrictions")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserRestriction extends BaseAuditEntity {
+public class UserRestriction extends AuditedAggregate {
 
-    @EmbeddedId
+    @Id
     private UserRestrictionId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("restrictorId")
-    @JoinColumn(name = "restrictor_id",
-                foreignKey = @ForeignKey(name = "fk_restriction_restrictor"))
-    private User restrictor;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("restrictedId")
-    @JoinColumn(name = "restricted_id",
-                foreignKey = @ForeignKey(name = "fk_restriction_restricted"))
-    private User restricted;
 
-    @Column(name = "restricted_at", nullable = false, updatable = false)
+    @Column("restricted_at")
+    @InsertOnlyProperty
     @Builder.Default
     private LocalDateTime restrictedAt = LocalDateTime.now();
 }

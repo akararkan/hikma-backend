@@ -1,46 +1,30 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
 
-@Entity
-@Table(
-    name = "user_blocks",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uk_user_blocks",
-        columnNames = {"blocker_id", "blocked_id"}
-    ),
-    indexes = {
-        @Index(name = "idx_block_blocker", columnList = "blocker_id"),
-        @Index(name = "idx_block_blocked", columnList = "blocked_id")
-    }
-)
+@Table("user_blocks")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserBlock extends BaseAuditEntity {
+public class UserBlock extends AuditedAggregate {
 
-    @EmbeddedId
+    @Id
     private UserBlockId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("blockerId")
-    @JoinColumn(name = "blocker_id",
-                foreignKey = @ForeignKey(name = "fk_block_blocker"))
-    private User blocker;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("blockedId")
-    @JoinColumn(name = "blocked_id",
-                foreignKey = @ForeignKey(name = "fk_block_blocked"))
-    private User blocked;
 
-    @Column(name = "blocked_at", nullable = false, updatable = false)
+    @Column("blocked_at")
+    @InsertOnlyProperty
     @Builder.Default
     private LocalDateTime blockedAt = LocalDateTime.now();
 }

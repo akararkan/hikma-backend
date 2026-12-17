@@ -1,21 +1,17 @@
 package ak.dev.nibras.app.user.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "close_friends",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uq_cf_owner_friend",
-        columnNames = {"owner_id", "friend_id"}
-    )
-)
+@Table("close_friends")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -23,31 +19,29 @@ import java.util.UUID;
 @Builder
 public class CloseFriendsList {
 
-    @EmbeddedId
+    @Id
     private CloseFriendsId id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("ownerId")
-    @JoinColumn(name = "owner_id")
-    private User owner;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("friendId")
-    @JoinColumn(name = "friend_id")
-    private User friend;
 
-    @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @Embeddable
+    @BeforeInsert
+    void onCreate() {
+        if (createdAt == null) createdAt = LocalDateTime.now();
+    }
+
     @Getter
     @Setter
     @NoArgsConstructor
     @AllArgsConstructor
     @EqualsAndHashCode
     public static class CloseFriendsId implements Serializable {
-        @Column(name = "owner_id",  nullable = false) private UUID ownerId;
-        @Column(name = "friend_id", nullable = false) private UUID friendId;
+        @Column("owner_id")
+ private UUID ownerId;
+        @Column("friend_id")
+ private UUID friendId;
     }
 }

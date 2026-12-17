@@ -1,16 +1,12 @@
 package ak.dev.nibras.app.user.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.user.enums.Role;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -26,12 +22,7 @@ import java.util.UUID;
  * Consuming the opaque token creates the account pre-verified with the
  * invited role via the shared provisioning path.
  */
-@Entity
-@Table(name = "user_invites",
-        indexes = {
-                @Index(name = "idx_user_invite_email", columnList = "email"),
-                @Index(name = "idx_user_invite_token", columnList = "token", unique = true)
-        })
+@Table("user_invites")
 @Getter
 @Setter
 @Builder
@@ -40,37 +31,37 @@ import java.util.UUID;
 public class UserInvite {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(nullable = false, length = 255)
+    @Column("email")
     private String email;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
+    @Column("role")
     private Role role;
 
     /** Opaque URL-safe token — single active use. */
-    @Column(nullable = false, unique = true, length = 64)
+    @Column("token")
     private String token;
 
-    @Column(name = "invited_by", nullable = false)
+    @Column("invited_by")
     private UUID invitedBy;
 
-    @Column(name = "expires_at", nullable = false)
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @Column(name = "used_at")
+    @Column("used_at")
     private LocalDateTime usedAt;
 
-    @Column(name = "revoked_at")
+    @Column("revoked_at")
     private LocalDateTime revokedAt;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (expiresAt == null) expiresAt = createdAt.plusDays(7);

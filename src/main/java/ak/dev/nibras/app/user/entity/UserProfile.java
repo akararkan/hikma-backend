@@ -1,40 +1,45 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.common.enums.Language;
 import ak.dev.nibras.app.knowledge.entity.Madhhab;
-import jakarta.persistence.*;
-import org.hibernate.annotations.BatchSize;
 import lombok.*;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "user_profiles",
-    indexes = {
-        @Index(name = "idx_profile_user",    columnList = "user_id"),
-        @Index(name = "idx_profile_madhhab", columnList = "madhhab_id")
-    }
-)
+@Table("user_profiles")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserProfile extends BaseAuditEntity {
+public class UserProfile extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @OneToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false, unique = true,
-                foreignKey = @ForeignKey(name = "fk_profile_user"))
+    @Column("user_id")
+    @Getter(AccessLevel.NONE)
+    private UUID userId;
+
+    /** Not a column — see {@code UserProfileHydrator}. */
+    @Transient
     private User user;
+
+    public UUID getUserId() {
+        return user != null ? user.getId() : userId;
+    }
 
     // ── Display identity ──────────────────────────────────────────────────────
 
@@ -42,124 +47,164 @@ public class UserProfile extends BaseAuditEntity {
      * Public name shown everywhere. For INSTITUTION/MEDIA accounts this is the
      * organisation name; can differ from User.fname + User.lname.
      */
-    @Column(name = "display_name", length = 120)
+    @Column("display_name")
     private String displayName;
 
-    @Column(name = "profile_bio", columnDefinition = "TEXT")
+    @Column("profile_bio")
     private String profileBio;
 
     /** Short tagline shown under the name. */
-    @Column(name = "self_describer", columnDefinition = "TEXT")
+    @Column("self_describer")
     private String selfDescriber;
 
-    @Column(name = "location", length = 200)
+    @Column("location")
     private String location;
 
-    @Column(name = "is_profile_locked", nullable = false)
+    @Column("is_profile_locked")
     @Builder.Default
     private boolean isProfileLocked = false;
 
     // ── Media ─────────────────────────────────────────────────────────────────
 
-    @Column(name = "avatar_url", columnDefinition = "TEXT")
+    @Column("avatar_url")
     private String avatarUrl;
 
-    @Column(name = "avatar_s3_key", columnDefinition = "TEXT")
+    @Column("avatar_s3_key")
     private String avatarS3Key;
 
-    @Column(name = "cover_image_url", columnDefinition = "TEXT")
+    @Column("cover_image_url")
     private String coverImageUrl;
 
-    @Column(name = "cover_image_s3_key", columnDefinition = "TEXT")
+    @Column("cover_image_s3_key")
     private String coverImageS3Key;
 
     /** media_assets id when the avatar went through the ingest pipeline; null for legacy uploads. */
-    @Column(name = "avatar_media_id")
+    @Column("avatar_media_id")
     private java.util.UUID avatarMediaId;
 
     /** 150px square micro-thumb of the avatar (pipeline uploads only). */
-    @Column(name = "avatar_thumb_url", columnDefinition = "TEXT")
+    @Column("avatar_thumb_url")
     private String avatarThumbUrl;
 
     /** media_assets id when the cover went through the ingest pipeline; null for legacy uploads. */
-    @Column(name = "cover_media_id")
+    @Column("cover_media_id")
     private java.util.UUID coverMediaId;
 
     // ── Academic / institutional ──────────────────────────────────────────────
 
-    @Column(name = "academic_title", length = 150)
+    @Column("academic_title")
     private String academicTitle;
 
-    @Column(name = "institution_name", length = 200)
+    @Column("institution_name")
     private String institutionName;
 
     /** Optional — not every user belongs to one madhhab. */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "madhhab_id", foreignKey = @ForeignKey(name = "fk_profile_madhhab"))
+    @Column("madhhab_id")
+    @Getter(AccessLevel.NONE)
+    private Integer madhhabId;
+
+    /** Not a column — see {@code UserProfileHydrator}. */
+    @Transient
     private Madhhab madhhab;
 
-    @Column(name = "website_url", columnDefinition = "TEXT")
+    public Integer getMadhhabId() {
+        return madhhab != null ? madhhab.getId() : madhhabId;
+    }
+
+    @Column("website_url")
     private String websiteUrl;
 
     // ── Denormalized counters (kept in sync by CounterCache) ──────────────────
 
-    @Column(name = "follower_count", nullable = false)
+    @Column("follower_count")
     @Builder.Default
     private long followerCount = 0L;
 
-    @Column(name = "following_count", nullable = false)
+    @Column("following_count")
     @Builder.Default
     private long followingCount = 0L;
 
-    @Column(name = "research_count", nullable = false)
+    @Column("research_count")
     @Builder.Default
     private int researchCount = 0;
 
-    @Column(name = "fatwa_count", nullable = false)
+    @Column("fatwa_count")
     @Builder.Default
     private int fatwaCount = 0;
 
     // ── Availability & content preferences ───────────────────────────────────
 
-    @Column(name = "is_for_hire", nullable = false)
+    @Column("is_for_hire")
     @Builder.Default
     private boolean isForHire = false;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "content_language", nullable = false, length = 5)
+    @Column("content_language")
     @Builder.Default
     private Language contentLanguage = Language.EN;
 
     /** Incremented via Redis on each profile visit; reconciled daily. */
-    @Column(name = "profile_views", nullable = false)
+    @Column("profile_views")
     @Builder.Default
     private long profileViews = 0L;
 
     // ── Relationships ─────────────────────────────────────────────────────────
 
-    @BatchSize(size = 100)   // page-of-profiles mapper walk -> one IN query, not one per profile
-    @OneToMany(mappedBy = "profile", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    // ── Owned rows (not columns: loaded in bulk by UserProfileHydrator) ───────
+    //
+    // null = not loaded: a profile that came along with a User (User.getProfile())
+    // is the row only. Read these through UserProfileRepository.
+
+    @Transient
     @Builder.Default
+    @Getter(AccessLevel.NONE)
     private List<UserTopicSpecialization> specializations = new ArrayList<>();
 
-    @BatchSize(size = 100)   // page-of-profiles mapper walk -> one IN query, not one per profile
-    @OneToMany(mappedBy = "profile", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    @Transient
     @Builder.Default
+    @Getter(AccessLevel.NONE)
     private List<UserLink> links = new ArrayList<>();
 
-    @BatchSize(size = 100)   // page-of-profiles mapper walk -> one IN query, not one per profile
-    @OneToMany(mappedBy = "profile", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
+    @Transient
     @Builder.Default
+    @Getter(AccessLevel.NONE)
     private List<UserContact> contacts = new ArrayList<>();
 
-    @BatchSize(size = 100)   // page-of-profiles mapper walk -> one IN query, not one per profile
-    @OneToMany(mappedBy = "profile", cascade = CascadeType.ALL,
-               orphanRemoval = true, fetch = FetchType.LAZY)
+    @Transient
     @Builder.Default
+    @Getter(AccessLevel.NONE)
     private List<UserAttachment> attachments = new ArrayList<>();
+
+    public List<UserTopicSpecialization> getSpecializations() { return loaded(specializations); }
+    public List<UserLink> getLinks()                         { return loaded(links); }
+    public List<UserContact> getContacts()                   { return loaded(contacts); }
+    public List<UserAttachment> getAttachments()             { return loaded(attachments); }
+
+    /** True when the owned rows are present (a profile read through its repository, or a new one). */
+    public boolean relationsLoaded() {
+        return links != null;
+    }
+
+    /** Called for the row-only profile attached to a User. */
+    public void markRelationsUnloaded() {
+        specializations = null;
+        links = null;
+        contacts = null;
+        attachments = null;
+    }
+
+    private <T> List<T> loaded(List<T> rows) {
+        if (rows == null) {
+            throw new IllegalStateException("UserProfile " + getId()
+                    + ": links / contacts / attachments / specializations are not loaded on a profile reached "
+                    + "through User.getProfile() — read the profile through UserProfileRepository");
+        }
+        return rows;
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (user != null) userId = user.getId();
+        if (madhhab != null) madhhabId = madhhab.getId();
+    }
 }

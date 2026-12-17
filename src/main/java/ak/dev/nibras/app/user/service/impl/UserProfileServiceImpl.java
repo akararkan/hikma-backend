@@ -222,11 +222,8 @@ public class UserProfileServiceImpl implements UserProfileService {
         for (UpdateSpecializationsRequest.SpecializationItem item : req.specializations()) {
             Topic topic = topicRepository.findById(item.topicId())
                 .orElseThrow(() -> new ResourceNotFoundException("Topic", "id", item.topicId()));
-            UserTopicSpecialization spec = UserTopicSpecialization.builder()
-                .profile(profile)
-                .topic(topic)
-                .displayOrder(item.displayOrder())
-                .build();
+            UserTopicSpecialization spec =
+                    UserTopicSpecialization.of(profile.getId(), topic, item.displayOrder());
             profile.getSpecializations().add(spec);
         }
 

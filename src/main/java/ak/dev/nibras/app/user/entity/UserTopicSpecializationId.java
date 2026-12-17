@@ -1,30 +1,27 @@
 package ak.dev.nibras.app.user.entity;
 
+import lombok.AllArgsConstructor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.springframework.data.relational.core.mapping.Column;
+
 import java.io.Serializable;
-import java.util.Objects;
 import java.util.UUID;
 
+/** Composite key of {@link UserTopicSpecialization}: one row per (profile, topic). */
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@EqualsAndHashCode
 public class UserTopicSpecializationId implements Serializable {
 
-    private UUID profile;
-    private Integer topic;
+    /** The profile ({@code user_profiles.id}) — the column is historically named {@code user_id}. */
+    @Column("user_id")
+    private UUID profileId;
 
-    public UserTopicSpecializationId() {}
-
-    public UserTopicSpecializationId(UUID profile, Integer topic) {
-        this.profile = profile;
-        this.topic   = topic;
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof UserTopicSpecializationId that)) return false;
-        return Objects.equals(profile, that.profile) && Objects.equals(topic, that.topic);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(profile, topic);
-    }
+    @Column("topic_id")
+    private Integer topicId;
 }

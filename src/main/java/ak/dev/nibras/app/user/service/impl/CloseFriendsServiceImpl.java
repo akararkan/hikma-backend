@@ -36,8 +36,10 @@ public class CloseFriendsServiceImpl implements CloseFriendsService {
     @Transactional(readOnly = true)
     public Page<UserResponse> getMyCloseFriends(Pageable pageable) {
         UUID myId = authenticatedUserId();
-        return closeFriendsRepository.findByOwnerId(myId, pageable)
-            .map(cf -> userMapper.toResponse(cf.getFriend()));
+        Page<CloseFriendsList> page = closeFriendsRepository.findByOwnerId(myId, pageable);
+        java.util.Map<UUID, UserResponse> friends = userMapper.toResponses(userRepository.findAllById(
+                page.getContent().stream().map(cf -> cf.getId().getFriendId()).toList()));
+        return page.map(cf -> friends.get(cf.getId().getFriendId()));
     }
 
     @Override
@@ -53,7 +55,7 @@ public class CloseFriendsServiceImpl implements CloseFriendsService {
 
         CloseFriendsList.CloseFriendsId id = new CloseFriendsList.CloseFriendsId(myId, friendId);
         CloseFriendsList cf = CloseFriendsList.builder()
-            .id(id).owner(me).friend(friend).build();
+            .id(id).build();
         closeFriendsRepository.save(cf);
         log.info("User [{}] added [{}] to close friends", myId, friendId);
     }

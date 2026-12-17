@@ -1,37 +1,34 @@
 package ak.dev.nibras.app.user.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.util.UUID;
 
-@Entity
-@Table(
-    name = "user_authorities",
-    indexes = @Index(name = "idx_authority_user", columnList = "user_id")
-)
+@Table("user_authorities")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserAuthority extends BaseAuditEntity {
+public class UserAuthority extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false,
-                foreignKey = @ForeignKey(name = "fk_authority_user"))
-    private User user;
+    @Column("user_id")
+    private UUID userId;
 
     /**
      * Spring Security authority string.
      * Examples: ROLE_ADMIN, WRITE_PUBLICATION, REVIEW_SUBMISSION
      */
-    @Column(name = "authority", nullable = false, length = 100)
+    @Column("authority")
     private String authority;
 }

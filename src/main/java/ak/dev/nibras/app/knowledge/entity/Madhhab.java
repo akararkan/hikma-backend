@@ -1,12 +1,12 @@
 package ak.dev.nibras.app.knowledge.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
-import org.hibernate.annotations.BatchSize;
 
-@Entity
-@BatchSize(size = 50)
-@Table(name = "madhhabs")
+@Table("madhhabs")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -15,19 +15,20 @@ import org.hibernate.annotations.BatchSize;
 public class Madhhab {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @AutoId
+    @Column("id")
     private Integer id;
 
-    @Column(name = "name_en", nullable = false, length = 100)
+    @Column("name_en")
     private String nameEn;
 
-    @Column(name = "name_ar", nullable = false, length = 100)
+    @Column("name_ar")
     private String nameAr;
 
-    @Column(name = "name_ckb", nullable = false, length = 100)
+    @Column("name_ckb")
     private String nameCkb;
 
     /** Soft-retire marker — see {@code Topic.archivedAt} for the rationale. */
-    @Column(name = "archived_at")
+    @Column("archived_at")
     private java.time.LocalDateTime archivedAt;
 }

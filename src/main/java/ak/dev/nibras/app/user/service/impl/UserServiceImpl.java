@@ -135,7 +135,7 @@ public class UserServiceImpl implements UserService {
         if (urlExists) throw new DuplicateResourceException("Link", "url", req.url());
 
         UserLink link = UserLink.builder()
-            .profile(profile)
+            .profileId(profile.getId())
             .platform(req.platform())
             .description(req.description())
             .url(req.url())
@@ -197,7 +197,7 @@ public class UserServiceImpl implements UserService {
             req.platform() + ":" + req.value());
 
         UserContact contact = UserContact.builder()
-            .profile(profile)
+            .profileId(profile.getId())
             .platform(req.platform())
             .value(req.value())
             .isPublic(req.isPublic())

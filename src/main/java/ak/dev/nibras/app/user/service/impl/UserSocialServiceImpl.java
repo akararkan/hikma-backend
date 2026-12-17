@@ -84,8 +84,6 @@ public class UserSocialServiceImpl implements UserSocialService {
         User meUser = findActiveOrThrow(me);
         UserFollow follow = UserFollow.builder()
                 .id(fid)
-                .follower(meUser)
-                .following(target)
                 .build();
         follow.audit(AuditAction.FOLLOW, "Followed user: " + target.getUsername());
         followRepository.save(follow);
@@ -184,8 +182,6 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         UserBlock block = UserBlock.builder()
                 .id(new UserBlockId(me, targetId))
-                .blocker(meUser)
-                .blocked(target)
                 .build();
         block.audit(AuditAction.BLOCK, "Blocked user: " + target.getUsername());
         blockRepository.save(block);
@@ -255,8 +251,6 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         UserRestriction restriction = UserRestriction.builder()
                 .id(rid)
-                .restrictor(meUser)
-                .restricted(target)
                 .build();
         restriction.audit(AuditAction.RESTRICT, "Restricted user: " + target.getUsername());
         restrictionRepository.save(restriction);
@@ -299,8 +293,8 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         findActiveOrThrow(userId);
 
-        Page<UserResponse> result = followRepository.findFollowers(userId, pageable)
-                .map(uf -> userMapper.toResponse(uf.getFollower()));
+        Page<UserResponse> result = mapUsers(followRepository.findFollowers(userId, pageable),
+                uf -> uf.getId().getFollowerId());
 
         log.debug("User [{}] has {} total follower(s)", userId, result.getTotalElements());
         return result;
@@ -313,24 +307,24 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         findActiveOrThrow(userId);
 
-        return followRepository.findFollowing(userId, pageable)
-                .map(uf -> userMapper.toResponse(uf.getFollowing()));
+        return mapUsers(followRepository.findFollowing(userId, pageable),
+                uf -> uf.getId().getFollowingId());
     }
 
     @Override
     @Transactional(readOnly = true)
     public Page<UserResponse> getBlockedUsers(Pageable pageable) {
         UUID me = authenticatedUserId();
-        return blockRepository.findBlockedUsers(me, pageable)
-                .map(ub -> userMapper.toResponse(ub.getBlocked()));
+        return mapUsers(blockRepository.findBlockedUsers(me, pageable),
+                ub -> ub.getId().getBlockedId());
     }
 
     @Override
     @Transactional(readOnly = true)
     public Page<UserResponse> getRestrictedUsers(Pageable pageable) {
         UUID me = authenticatedUserId();
-        return restrictionRepository.findRestrictedUsers(me, pageable)
-                .map(ur -> userMapper.toResponse(ur.getRestricted()));
+        return mapUsers(restrictionRepository.findRestrictedUsers(me, pageable),
+                ur -> ur.getId().getRestrictedId());
     }
 
     @Override
@@ -391,5 +385,16 @@ public class UserSocialServiceImpl implements UserSocialService {
                 followRepository.countByFollowingId(targetId),
                 followRepository.countByFollowerId(targetId)
         );
+    }
+
+    /**
+     * Maps a page of relationship rows (follow, block, restriction) to the users on
+     * their far side: the users and their full profiles are read in bulk for the page.
+     */
+    private <T> Page<UserResponse> mapUsers(Page<T> page, java.util.function.Function<T, UUID> userIdOf) {
+        if (page.isEmpty()) return page.map(row -> null);
+        java.util.Map<UUID, UserResponse> byId = userMapper.toResponses(userRepository.findAllById(
+                page.getContent().stream().map(userIdOf).toList()));
+        return page.map(row -> byId.get(userIdOf.apply(row)));
     }
 }

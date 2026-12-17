@@ -1,0 +1,109 @@
+package ak.dev.nibras.app.user.hydration;
+
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
+import ak.dev.nibras.app.knowledge.entity.Madhhab;
+import ak.dev.nibras.app.knowledge.entity.Topic;
+import ak.dev.nibras.app.knowledge.repository.MadhhabRepository;
+import ak.dev.nibras.app.knowledge.repository.TopicRepository;
+import ak.dev.nibras.app.user.entity.User;
+import ak.dev.nibras.app.user.entity.UserAttachment;
+import ak.dev.nibras.app.user.entity.UserContact;
+import ak.dev.nibras.app.user.entity.UserLink;
+import ak.dev.nibras.app.user.entity.UserProfile;
+import ak.dev.nibras.app.user.entity.UserTopicSpecialization;
+import ak.dev.nibras.app.user.repository.UserAttachmentRepository;
+import ak.dev.nibras.app.user.repository.UserContactRepository;
+import ak.dev.nibras.app.user.repository.UserLinkRepository;
+import ak.dev.nibras.app.user.repository.UserRepository;
+import ak.dev.nibras.app.user.repository.UserTopicSpecializationRepository;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * Completes profiles read through {@code UserProfileRepository}: the owning
+ * user, the madhhab, and the four owned lists — links, contacts, attachments
+ * and topic specializations (with their topics). One query per relation for
+ * the whole result set.
+ */
+@Component
+public class UserProfileHydrator implements AggregateHydrator<UserProfile> {
+
+    private final UserRepository users;
+    private final UserLinkRepository links;
+    private final UserContactRepository contacts;
+    private final UserAttachmentRepository attachments;
+    private final UserTopicSpecializationRepository specializations;
+    private final TopicRepository topics;
+    private final MadhhabRepository madhhabs;
+
+    public UserProfileHydrator(@Lazy UserRepository users, UserLinkRepository links,
+                               UserContactRepository contacts, UserAttachmentRepository attachments,
+                               UserTopicSpecializationRepository specializations,
+                               TopicRepository topics, MadhhabRepository madhhabs) {
+        this.users = users;
+        this.links = links;
+        this.contacts = contacts;
+        this.attachments = attachments;
+        this.specializations = specializations;
+        this.topics = topics;
+        this.madhhabs = madhhabs;
+    }
+
+    @Override
+    public Class<UserProfile> type() {
+        return UserProfile.class;
+    }
+
+    @Override
+    public void hydrate(Collection<UserProfile> profiles) {
+        UUID[] ids = Sql.uuids(profiles.stream().map(UserProfile::getId).toList());
+
+        Map<UUID, List<UserLink>> linksByProfile = links.findByProfileIds(ids).stream()
+                .collect(Collectors.groupingBy(UserLink::getProfileId));
+        Map<UUID, List<UserContact>> contactsByProfile = contacts.findByProfileIds(ids).stream()
+                .collect(Collectors.groupingBy(UserContact::getProfileId));
+        Map<UUID, List<UserAttachment>> attachmentsByProfile = attachments.findByProfileIds(ids).stream()
+                .collect(Collectors.groupingBy(UserAttachment::getProfileId));
+
+        List<UserTopicSpecialization> specs = specializations.findByProfileIds(ids);
+        Map<Integer, Topic> topicById = specs.isEmpty() ? Map.of()
+                : topics.findAllById(specs.stream().map(s -> s.getId().getTopicId()).distinct().toList())
+                        .stream().collect(Collectors.toMap(Topic::getId, t -> t));
+        specs.forEach(s -> s.setTopic(topicById.get(s.getId().getTopicId())));
+        Map<UUID, List<UserTopicSpecialization>> specsByProfile = specs.stream()
+                .collect(Collectors.groupingBy(s -> s.getId().getProfileId()));
+
+        List<Integer> madhhabIds = profiles.stream()
+                .map(UserProfile::getMadhhabId).filter(Objects::nonNull).distinct().toList();
+        Map<Integer, Madhhab> madhhabById = madhhabIds.isEmpty() ? Map.of()
+                : madhhabs.findAllById(madhhabIds).stream().collect(Collectors.toMap(Madhhab::getId, m -> m));
+
+        Map<UUID, User> userById = users.findAllById(profiles.stream()
+                        .map(UserProfile::getUserId).filter(Objects::nonNull).distinct().toList())
+                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+
+        for (UserProfile profile : profiles) {
+            UUID id = profile.getId();
+            profile.setLinks(new ArrayList<>(linksByProfile.getOrDefault(id, List.of())));
+            profile.setContacts(new ArrayList<>(contactsByProfile.getOrDefault(id, List.of())));
+            profile.setAttachments(new ArrayList<>(attachmentsByProfile.getOrDefault(id, List.of())));
+            profile.setSpecializations(new ArrayList<>(specsByProfile.getOrDefault(id, List.of())));
+            Integer madhhabId = profile.getMadhhabId();
+            profile.setMadhhab(madhhabId == null ? null : madhhabById.get(madhhabId));
+            User user = userById.get(profile.getUserId());
+            if (user != null) {
+                user.setProfile(profile);          // the user of a full profile points back at that full profile
+            }
+            profile.setUser(user);
+        }
+    }
+}
