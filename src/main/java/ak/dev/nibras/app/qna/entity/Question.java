@@ -1,9 +1,15 @@
 package ak.dev.nibras.app.qna.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.qna.enums.QuestionStatus;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -13,61 +19,59 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-@Entity
-@Table(
-        name = "questions",
-        indexes = {
-                @Index(name = "idx_question_author", columnList = "author_id"),
-                @Index(name = "idx_question_status", columnList = "status"),
-                @Index(name = "idx_question_deleted", columnList = "deleted_at"),
-                @Index(name = "idx_question_moderation", columnList = "moderation_status")
-        }
-)
+@Table("questions")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Question extends BaseAuditEntity {
+public class Question extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "author_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_question_author"))
+    @Column("author_id")
+    @Getter(AccessLevel.NONE)
+    private UUID authorId;
+
+    /** The author. Not a column — loaded with the row by {@code QuestionHydrator}. */
+    @Transient
     private User author;
 
-    @Column(name = "title", nullable = false, length = 500)
+    public UUID getAuthorId() {
+        return author != null ? author.getId() : authorId;
+    }
+
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (author != null) authorId = author.getId();
+    }
+
+    /**
+     * Normalised tag names ({@code question_tags}). Not a column — loaded with the
+     * row by {@code QuestionHydrator}, written by {@code QuestionRepository.replaceTags}.
+     */
+    @Transient
+    @Builder.Default
+    private Set<String> tags = new LinkedHashSet<>();
+
+    @Column("title")
     private String title;
 
-    @Column(name = "body", nullable = false, columnDefinition = "TEXT")
+    @Column("body")
     private String body;
 
     /**
      * Free-text keywords the author adds for discoverability (comma-separated,
      * not normalized). Indexed in Elasticsearch and boosted in global search.
      */
-    @Column(name = "keywords", columnDefinition = "TEXT")
+    @Column("keywords")
     private String keywords;
 
-    /**
-     * Normalized tags (lowercase, trimmed). Stored here for display + ES, and
-     * fanned out to the Cassandra tag subsystem for trending and tag feeds.
-     */
-    @ElementCollection(fetch = FetchType.LAZY)
-    @CollectionTable(
-            name = "question_tags",
-            joinColumns = @JoinColumn(name = "question_id"),
-            indexes = @Index(name = "idx_qtag_name", columnList = "tag_name"))
-    @Column(name = "tag_name", length = 100)
-    @Builder.Default
-    private Set<String> tags = new LinkedHashSet<>();
-
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column("status")
     @Builder.Default
     private QuestionStatus status = QuestionStatus.OPEN;
 
@@ -83,12 +87,11 @@ public class Question extends BaseAuditEntity {
      * null as visible, so turning the classifier on never retroactively hides the
      * archive.</p>
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "moderation_status", length = 20)
+    @Column("moderation_status")
     private ak.dev.nibras.app.moderation.enums.ModerationStatus moderationStatus;
 
     /** When the verdict above landed — inline at create, or later from the queue/sweeper/admin. */
-    @Column(name = "moderation_decided_at")
+    @Column("moderation_decided_at")
     private LocalDateTime moderationDecidedAt;
 
     /**
@@ -98,22 +101,22 @@ public class Question extends BaseAuditEntity {
      * edit would re-fire {@code QuestionCreatedEvent}, the activity record and a
      * full mention scan.
      */
-    @Column(name = "published_at")
+    @Column("published_at")
     private LocalDateTime publishedAt;
 
-    @Column(name = "answer_count", nullable = false)
+    @Column("answer_count")
     @Builder.Default
     private Long answerCount = 0L;
 
-    @Column(name = "view_count", nullable = false)
+    @Column("view_count")
     @Builder.Default
     private Long viewCount = 0L;
 
-    @Column(name = "save_count", nullable = false)
+    @Column("save_count")
     @Builder.Default
     private Long saveCount = 0L;
 
-    @Column(name = "share_count", nullable = false)
+    @Column("share_count")
     @Builder.Default
     private Long shareCount = 0L;
 
@@ -122,26 +125,21 @@ public class Question extends BaseAuditEntity {
      * cards can badge "resolved" ({@code hasAcceptedAnswer = acceptedAnswerCount > 0})
      * without loading answers. Maintained on accept / unaccept / delete.
      */
-    @Column(name = "accepted_answer_count", nullable = false)
+    @Column("accepted_answer_count")
     @Builder.Default
     private Long acceptedAnswerCount = 0L;
 
     /** When true, no new answers can be submitted. */
-    @Column(name = "answers_locked", nullable = false)
+    @Column("answers_locked")
     @Builder.Default
     private boolean answersLocked = false;
 
     /** Maximum number of answers allowed. Null means unlimited. */
-    @Column(name = "max_answers")
+    @Column("max_answers")
     private Integer maxAnswers;
 
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
-
-    @OneToMany(mappedBy = "question", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("createdAt ASC")
-    @Builder.Default
-    private List<QuestionAnswer> answers = new ArrayList<>();
 
     public boolean isDeleted() {
         return deletedAt != null;

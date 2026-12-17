@@ -1,9 +1,13 @@
 package ak.dev.nibras.app.qna.entity;
 
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.LocalDateTime;
 
@@ -16,15 +20,7 @@ import java.time.LocalDateTime;
  * an idempotent {@code existsById} check in the service short-circuits the
  * counter bump if the row already exists.</p>
  */
-@Entity
-@Table(
-    name = "question_saves",
-    indexes = {
-        @Index(name = "idx_qsave_question", columnList = "question_id"),
-        @Index(name = "idx_qsave_user", columnList = "user_id"),
-        @Index(name = "idx_qsave_user_collection", columnList = "user_id, collection_name")
-    }
-)
+@Table("question_saves")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -32,25 +28,20 @@ import java.time.LocalDateTime;
 @Builder
 public class QuestionSave {
 
-    @EmbeddedId
+    @Id
     private QuestionSaveId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("questionId")
-    @JoinColumn(name = "question_id",
-                foreignKey = @ForeignKey(name = "fk_qsave_question"))
-    private Question question;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("userId")
-    @JoinColumn(name = "user_id",
-                foreignKey = @ForeignKey(name = "fk_qsave_user"))
-    private User user;
 
-    @Column(name = "collection_name", length = 100)
+    @Column("collection_name")
     private String collectionName;
 
-    @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
+
+    @BeforeInsert
+    void onCreate() {
+        if (createdAt == null) createdAt = LocalDateTime.now();
+    }
 }

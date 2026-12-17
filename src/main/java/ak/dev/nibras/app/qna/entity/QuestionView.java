@@ -1,8 +1,11 @@
 package ak.dev.nibras.app.qna.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.io.Serializable;
 import java.time.LocalDateTime;
@@ -14,27 +17,35 @@ import java.util.UUID;
  * Redis 1h-window dedup so each authenticated user counts as a single view
  * forever.
  */
-@Entity
-@Table(name = "question_views", indexes = {
-        @Index(name = "idx_question_view_user", columnList = "user_id"),
-        @Index(name = "idx_question_view_question", columnList = "question_id")
-})
-@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+@Table("question_views")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class QuestionView {
 
-    @EmbeddedId
+    @Id
     private QuestionViewId id;
 
-    @CreationTimestamp
-    @Column(name = "first_viewed_at", updatable = false, nullable = false)
+    @Column("first_viewed_at")
+    @InsertOnlyProperty
     private LocalDateTime firstViewedAt;
 
-    @Embeddable
-    @Getter @Setter @NoArgsConstructor @AllArgsConstructor @EqualsAndHashCode
+    @BeforeInsert
+    void onCreate() {
+        if (firstViewedAt == null) firstViewedAt = LocalDateTime.now();
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @EqualsAndHashCode
     public static class QuestionViewId implements Serializable {
-        @Column(name = "question_id", nullable = false)
+        @Column("question_id")
         private UUID questionId;
-        @Column(name = "user_id", nullable = false)
+        @Column("user_id")
         private UUID userId;
     }
 }

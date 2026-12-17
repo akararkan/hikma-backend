@@ -1,8 +1,14 @@
 package ak.dev.nibras.app.qna.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.annotation.Transient;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -10,49 +16,53 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-@Entity
-@Table(
-        name = "question_answers",
-        indexes = {
-                @Index(name = "idx_qanswer_question", columnList = "question_id"),
-                @Index(name = "idx_qanswer_author", columnList = "author_id"),
-                @Index(name = "idx_qanswer_deleted", columnList = "deleted_at"),
-                @Index(name = "idx_qanswer_parent", columnList = "parent_answer_id"),
-                @Index(name = "idx_qanswer_moderation", columnList = "moderation_status")
-        }
-)
+@Table("question_answers")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class QuestionAnswer extends BaseAuditEntity {
+public class QuestionAnswer extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "question_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_qanswer_question"))
+    @Column("question_id")
+    @Getter(AccessLevel.NONE)
+    private UUID questionId;
+
+    /** The question this answers. Not a column — loaded with the row by {@code QuestionAnswerHydrator}. */
+    @Transient
     private Question question;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "author_id", nullable = false,
-            foreignKey = @ForeignKey(name = "fk_qanswer_author"))
+    public UUID getQuestionId() {
+        return question != null ? question.getId() : questionId;
+    }
+
+    @Column("author_id")
+    @Getter(AccessLevel.NONE)
+    private UUID authorId;
+
+    /** The author. Not a column — loaded with the row by {@code QuestionAnswerHydrator}. */
+    @Transient
     private User author;
 
-    /** Null = top-level answer; non-null = reanswer (reply) under another answer. */
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "parent_answer_id",
-            foreignKey = @ForeignKey(name = "fk_qanswer_parent"))
-    private QuestionAnswer parentAnswer;
+    public UUID getAuthorId() {
+        return author != null ? author.getId() : authorId;
+    }
 
-    @OneToMany(mappedBy = "parentAnswer", fetch = FetchType.LAZY)
-    @OrderBy("createdAt ASC")
-    @Builder.Default
-    private List<QuestionAnswer> replies = new ArrayList<>();
+    @BeforeInsert
+    @BeforeUpdate
+    void syncForeignKeys() {
+        if (author != null) authorId = author.getId();
+        if (question != null) questionId = question.getId();
+    }
+
+    /** Null = top-level answer; non-null = reanswer (reply) under another answer. */
+    @Column("parent_answer_id")
+    private UUID parentAnswerId;
 
     /**
      * The answer this reply was actually aimed at — captured BEFORE depth-1
@@ -61,51 +71,51 @@ public class QuestionAnswer extends BaseAuditEntity {
      * @X" natively. Equals {@code parentAnswer} when replying to a top-level
      * answer; null for top-level answers.
      */
-    @Column(name = "reply_to_answer_id")
+    @Column("reply_to_answer_id")
     private UUID replyToAnswerId;
 
     /** Author of {@link #replyToAnswerId} — the "@X" the reply addresses. */
-    @Column(name = "reply_to_user_id")
+    @Column("reply_to_user_id")
     private UUID replyToUserId;
 
-    @Column(name = "body", nullable = false, columnDefinition = "TEXT")
+    @Column("body")
     private String body;
 
     // ── Media attachments ───────────────────────────────────────
-    @Column(name = "media_url", columnDefinition = "TEXT")
+    @Column("media_url")
     private String mediaUrl;
 
     /** S3/R2 object key for the media file */
-    @Column(name = "media_s3_key", columnDefinition = "TEXT")
+    @Column("media_s3_key")
     private String mediaS3Key;
 
-    @Column(name = "media_type", length = 20)
+    @Column("media_type")
     private String mediaType;       // IMAGE, VIDEO
 
-    @Column(name = "media_thumbnail_url", columnDefinition = "TEXT")
+    @Column("media_thumbnail_url")
     private String mediaThumbnailUrl;
 
     /** S3/R2 object key for the media thumbnail */
-    @Column(name = "media_thumbnail_s3_key", columnDefinition = "TEXT")
+    @Column("media_thumbnail_s3_key")
     private String mediaThumbnailS3Key;
 
     // ── Voice recording ──────────────────────────────────────────
-    @Column(name = "voice_url", columnDefinition = "TEXT")
+    @Column("voice_url")
     private String voiceUrl;
 
     /** S3/R2 object key for the voice recording */
-    @Column(name = "voice_s3_key", columnDefinition = "TEXT")
+    @Column("voice_s3_key")
     private String voiceS3Key;
 
-    @Column(name = "voice_duration_seconds")
+    @Column("voice_duration_seconds")
     private Integer voiceDurationSeconds;
 
     // ── Links ────────────────────────────────────────────────────
-    @Column(name = "links", columnDefinition = "TEXT")
+    @Column("links")
     private String links;           // comma-separated URLs
 
     // ── Status ───────────────────────────────────────────────────
-    @Column(name = "reaction_count", nullable = false)
+    @Column("reaction_count")
     @Builder.Default
     private Long reactionCount = 0L;
 
@@ -114,22 +124,22 @@ public class QuestionAnswer extends BaseAuditEntity {
      * {@code PostComment.replyCount} so listings can render thread sizes
      * without a per-row count query.
      */
-    @Column(name = "reply_count", nullable = false)
+    @Column("reply_count")
     @Builder.Default
     private Long replyCount = 0L;
 
-    @Column(name = "is_accepted", nullable = false)
+    @Column("is_accepted")
     @Builder.Default
     private boolean accepted = false;
 
-    @Column(name = "is_edited", nullable = false)
+    @Column("is_edited")
     @Builder.Default
     private boolean edited = false;
 
-    @Column(name = "edited_at")
+    @Column("edited_at")
     private LocalDateTime editedAt;
 
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
 
     // ── Automated moderation (docs/moderation/) ──────────────────
@@ -139,11 +149,10 @@ public class QuestionAnswer extends BaseAuditEntity {
      * the classifier on does not retroactively hide the archive. Reanswers carry
      * the same column; a reply is just an answer with a parent.
      */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "moderation_status", length = 20)
+    @Column("moderation_status")
     private ak.dev.nibras.app.moderation.enums.ModerationStatus moderationStatus;
 
-    @Column(name = "moderation_decided_at")
+    @Column("moderation_decided_at")
     private LocalDateTime moderationDecidedAt;
 
     /**
@@ -153,18 +162,21 @@ public class QuestionAnswer extends BaseAuditEntity {
      * {@code replyCount}) from a re-approval after an edit put the answer back
      * under review (counters already reflect it).
      */
-    @Column(name = "published_at")
+    @Column("published_at")
     private LocalDateTime publishedAt;
 
-    // ── Attachments (PDF, Word, ZIP, video, audio, images) ────────
-    @OneToMany(mappedBy = "answer", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    // ── Relations (not columns: loaded in bulk by QuestionAnswerHydrator) ────
+
+    /** Direct replies, oldest first. */
+    @Transient
+    @Builder.Default
+    private List<QuestionAnswer> replies = new ArrayList<>();
+
+    @Transient
     @Builder.Default
     private List<AnswerAttachment> attachments = new ArrayList<>();
 
-    // ── Sources / references ────────────────────────────────────
-    @OneToMany(mappedBy = "answer", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("displayOrder ASC")
+    @Transient
     @Builder.Default
     private List<AnswerSource> sources = new ArrayList<>();
 

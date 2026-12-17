@@ -122,7 +122,7 @@ public class AdminQnaController {
                                              @AuthenticationPrincipal User admin) {
         QuestionAnswer answer = answerRepository.findByIdAndDeletedAtIsNull(answerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
-        UUID questionId = answer.getQuestion().getId();
+        UUID questionId = answer.getQuestionId();
         moderationRecorder.decision("ANSWER", answerId.toString(), "ADMIN_ANSWER_DELETE",
                 body != null ? body.reason() : null, null, "questionId=" + questionId);
         questionService.deleteAnswer(questionId, answerId, admin.getId());

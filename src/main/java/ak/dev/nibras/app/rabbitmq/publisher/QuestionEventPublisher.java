@@ -86,7 +86,7 @@ public class QuestionEventPublisher {
                 reactor.getUsername(),
                 reactor.getFullName(),
                 reactionType,
-                answer.getParentAnswer() != null
+                answer.getParentAnswerId() != null
         );
 
         publish(RabbitMQConstants.QNA_ANSWER_REACTED, event,

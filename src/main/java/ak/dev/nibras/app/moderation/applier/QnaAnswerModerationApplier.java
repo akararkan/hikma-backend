@@ -86,14 +86,14 @@ public class QnaAnswerModerationApplier implements ModerationApplier {
             // column without re-seeding Redis would leave every reader showing the
             // pre-rejection number indefinitely — the same reason deleteAnswer
             // sets the cache right after its own decrement.
-            if (answer.getParentAnswer() == null) {
-                UUID questionId = answer.getQuestion().getId();
+            if (answer.getParentAnswerId() == null) {
+                UUID questionId = answer.getQuestionId();
                 questionRepository.adjustAnswerCount(questionId, -1);
                 Long fresh = questionRepository.findAnswerCount(questionId);
                 counterCache.set(CounterCache.Kind.QUESTION, questionId,
                         CounterCache.F_ANSWERS, fresh == null ? 0L : fresh);
             } else {
-                UUID parentId = answer.getParentAnswer().getId();
+                UUID parentId = answer.getParentAnswerId();
                 answerRepository.updateReplyCount(parentId, -1);
                 Long fresh = answerRepository.findReplyCount(parentId);
                 counterCache.set(CounterCache.Kind.ANSWER, parentId,

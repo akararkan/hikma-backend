@@ -1,21 +1,18 @@
 package ak.dev.nibras.app.qna.entity;
 
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
+import java.util.UUID;
 import ak.dev.nibras.app.qna.enums.AnswerReactionType;
 import ak.dev.nibras.app.user.entity.User;
-import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.LocalDateTime;
 
-@Entity
-@Table(
-        name = "answer_reactions",
-        indexes = {
-                @Index(name = "idx_areaction_answer", columnList = "answer_id"),
-                @Index(name = "idx_areaction_user", columnList = "user_id")
-        }
-)
+@Table("answer_reactions")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -23,26 +20,20 @@ import java.time.LocalDateTime;
 @Builder
 public class AnswerReaction {
 
-    @EmbeddedId
+    @Id
     private AnswerReactionId id;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("answerId")
-    @JoinColumn(name = "answer_id",
-            foreignKey = @ForeignKey(name = "fk_areaction_answer"))
-    private QuestionAnswer answer;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("userId")
-    @JoinColumn(name = "user_id",
-            foreignKey = @ForeignKey(name = "fk_areaction_user"))
-    private User user;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "reaction_type", nullable = false, length = 20)
+    @Column("reaction_type")
     private AnswerReactionType reactionType;
 
-    @CreationTimestamp
-    @Column(name = "created_at", updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
+
+    @BeforeInsert
+    void onCreate() {
+        if (createdAt == null) createdAt = LocalDateTime.now();
+    }
 }

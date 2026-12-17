@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.qna.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import org.springframework.data.relational.core.mapping.Column;
 import lombok.*;
 
 import java.io.Serializable;
 import java.util.UUID;
 
-@Embeddable
 @Getter
 @Setter
 @NoArgsConstructor
@@ -15,9 +13,9 @@ import java.util.UUID;
 @EqualsAndHashCode
 public class QuestionSaveId implements Serializable {
 
-    @Column(name = "question_id", nullable = false)
+    @Column("question_id")
     private UUID questionId;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 }

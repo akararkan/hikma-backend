@@ -38,8 +38,6 @@ import ak.dev.nibras.app.user.enums.Role;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,6 +54,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -93,8 +92,6 @@ public class QuestionServiceImpl implements QuestionService {
     /** Automated text moderation (docs/moderation/) — questions and answers both go through it. */
     private final ContentModerationService contentModeration;
 
-    @PersistenceContext
-    private EntityManager entityManager;
 
     // Self-reference for proxy-mediated calls (so REQUIRES_NEW takes effect on internal calls).
     @Autowired @Lazy
@@ -130,6 +127,7 @@ public class QuestionServiceImpl implements QuestionService {
         // evidence it holds survive while a CONTENT_REJECTED unwinds this
         // transaction and leaves no question behind at all.
         question = questionRepository.save(question);
+        storeTags(question);
 
         ModerationOutcome moderation = contentModeration.submitOrThrow(
                 ModerationSubmission.of(ModeratedEntityType.QNA_QUESTION,
@@ -140,6 +138,7 @@ public class QuestionServiceImpl implements QuestionService {
                         .fields("tag", normTags));
         question.setModerationStatus(moderation.status());
         question.setModerationDecidedAt(LocalDateTime.now());
+        questionRepository.save(question);
 
         if (moderation.held()) {
             // Written, not published. Nothing below has run, so there is nothing
@@ -282,6 +281,7 @@ public class QuestionServiceImpl implements QuestionService {
             normTags = ak.dev.nibras.app.common.tag.service.ContentTagService.normalize(request.getTags());
             question.getTags().clear();
             question.getTags().addAll(normTags);
+            storeTags(question);
             tagsChanged = true;
         }
 
@@ -645,7 +645,9 @@ public class QuestionServiceImpl implements QuestionService {
             // depth-1 reanswer, hoist the parent up to the top-level answer so
             // every reanswer is a sibling under the root. Mirrors the UI rule
             // and prevents a misbehaving client from producing depth-2 trees.
-            if (parent.getParentAnswer() != null) parent = parent.getParentAnswer();
+            if (parent.getParentAnswerId() != null) {
+                parent = answerRepository.findById(parent.getParentAnswerId()).orElse(parent);
+            }
             socialGuard.requireNotBlockedBetween(
                     authorId, parent.getAuthor().getId(), QnaMessages.REANSWER_BLOCKED_RELATIONSHIP);
             // The parent's replyCount is bumped in publishAnswer, not here: it is
@@ -662,7 +664,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = QuestionAnswer.builder()
                 .question(question)
                 .author(author)
-                .parentAnswer(parent)
+                .parentAnswerId(parent == null ? null : parent.getId())
                 .body(request.getBody().trim())
                 .mediaUrl(request.getMediaUrl())
                 .mediaType(request.getMediaType())
@@ -681,7 +683,7 @@ public class QuestionServiceImpl implements QuestionService {
             int order = 0;
             for (CreateAnswerSourceRequest srcReq : request.getSources()) {
                 AnswerSource source = AnswerSource.builder()
-                        .answer(answer)
+                        .answerId(answer.getId())
                         .sourceType(srcReq.getSourceType())
                         .title(srcReq.getTitle().trim())
                         .citationText(srcReq.getCitationText() != null ? srcReq.getCitationText().trim() : null)
@@ -705,6 +707,7 @@ public class QuestionServiceImpl implements QuestionService {
                 answerSubmission(answer, parent));
         answer.setModerationStatus(moderation.status());
         answer.setModerationDecidedAt(LocalDateTime.now());
+        answerRepository.save(answer);
 
         if (moderation.held()) {
             log.debug("[QNA] answer {} held for moderation ({}), publication deferred",
@@ -760,7 +763,7 @@ public class QuestionServiceImpl implements QuestionService {
                         answer.getId().toString(),
                         answer.getAuthor() == null ? null : answer.getAuthor().getId())
                 .parent(parent != null ? parent.getId().toString()
-                        : (answer.getQuestion() == null ? null : answer.getQuestion().getId().toString()))
+                        : (answer.getQuestionId() == null ? null : answer.getQuestionId().toString()))
                 .field("body", answer.getBody())
                 .field("links", answer.getLinks());
 
@@ -808,8 +811,9 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     private void publishAnswer(QuestionAnswer answer) {
-        Question question = answer.getQuestion();
-        QuestionAnswer parent = answer.getParentAnswer();
+        Question question = answer.getQuestion() != null ? answer.getQuestion()
+                : findQuestionOrThrow(answer.getQuestionId());
+        QuestionAnswer parent = parentOf(answer);
         User author = answer.getAuthor();
         UUID authorId = author.getId();
         boolean isReanswer = parent != null;
@@ -943,7 +947,7 @@ public class QuestionServiceImpl implements QuestionService {
         // rejection throws and the rollback restores the previous wording.
         backfillPublishedAt(answer);
         ModerationOutcome moderation = contentModeration.submitOrThrow(
-                answerSubmission(answer, answer.getParentAnswer()));
+                answerSubmission(answer, parentOf(answer)));
         answer.setModerationStatus(moderation.status());
         answer.setModerationDecidedAt(LocalDateTime.now());
 
@@ -979,7 +983,7 @@ public class QuestionServiceImpl implements QuestionService {
                 .actorUsername(actor != null ? actor.getUsername() : null)
                 .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                 .answerId(answer.getId())
-                .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                .parentAnswerId(answer.getParentAnswerId())
                 .answer(answerEventDto(answer))
                 .body(answer.getBody())
                 .build());
@@ -1152,18 +1156,11 @@ public class QuestionServiceImpl implements QuestionService {
         // Answers next — parent-self FK (parent_answer_id) means we have to
         // null those out or delete in reverse insert order; simpler: clear
         // the parent ref in bulk before dropping the rows.
-        entityManager.createQuery(
-                "UPDATE QuestionAnswer a SET a.parentAnswer = NULL WHERE a.question.id = :qid")
-                .setParameter("qid", questionId)
-                .executeUpdate();
+        answerRepository.clearParentsByQuestionId(questionId);
         answerRepository.deleteAllByQuestionId(questionId);
 
-        // Detach the JPA-managed children so the row delete doesn't try to
-        // re-cascade across already-purged collections.
-        question.getAnswers().clear();
-        question.getTags().clear();
+        questionRepository.deleteTags(questionId);
         questionRepository.delete(question);
-        entityManager.flush();
 
         // ── Best-effort external cleanup (post-Postgres) ─────────────────
         try { qnaSearch.deleteAsync(question.getId()); }
@@ -1230,7 +1227,7 @@ public class QuestionServiceImpl implements QuestionService {
         answer.audit(AuditAction.DELETE, "Deleted answer");
         answerRepository.save(answer);
 
-        UUID parentId = answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null;
+        UUID parentId = answer.getParentAnswerId();
 
         eventPublisher.publishAnswerDeleted(question.getId(), answer.getId(), parentId, requesterId);
 
@@ -1240,10 +1237,10 @@ public class QuestionServiceImpl implements QuestionService {
         boolean wasCounted = answer.getPublishedAt() != null || answer.getModerationStatus() == null;
 
         // Reanswers don't count toward the question's answerCount, so only adjust for top-level deletions.
-        if (wasCounted && answer.getParentAnswer() == null) {
+        if (wasCounted && answer.getParentAnswerId() == null) {
             // Atomic clamp-at-zero — entity setter + save was racy under concurrent deletes.
             questionRepository.adjustAnswerCount(question.getId(), -1);
-            entityManager.refresh(question);
+            refresh(question);
             long remainingAnswers = question.getAnswerCount();
             if (remainingAnswers == 0 && question.getStatus() == ak.dev.nibras.app.qna.enums.QuestionStatus.ANSWERED) {
                 question.setStatus(ak.dev.nibras.app.qna.enums.QuestionStatus.OPEN);
@@ -1255,10 +1252,9 @@ public class QuestionServiceImpl implements QuestionService {
         } else if (wasCounted) {
             // Reanswer deletion drops the parent's denormalised counter.
             answerRepository.updateReplyCount(parentId, -1);
-            entityManager.flush(); entityManager.refresh(answer.getParentAnswer());
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER,
                     parentId, ak.dev.nibras.app.common.cache.CounterCache.F_REPLIES,
-                    answer.getParentAnswer().getReplyCount());
+                    answerRepository.findById(parentId).map(QuestionAnswer::getReplyCount).orElse(0L));
         }
 
         Long parentReplyCount = parentId != null
@@ -1344,7 +1340,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (answer.getParentAnswer() != null) {
+        if (answer.getParentAnswerId() != null) {
             throw new BadRequestException(QnaMessages.REANSWER_NOT_ACCEPTABLE_MSG, QnaMessages.REANSWER_NOT_ACCEPTABLE);
         }
 
@@ -1411,7 +1407,7 @@ public class QuestionServiceImpl implements QuestionService {
         MediaType mediaType = resolveMediaType(mimeType);
 
         AnswerAttachment attachment = AnswerAttachment.builder()
-                .answer(answer)
+                .answerId(answer.getId())
                 .fileUrl(ingest.url())
                 .s3Key(ingest.storageKey())
                 .thumbnailUrl(ingest.thumbnailUrl())
@@ -1452,7 +1448,7 @@ public class QuestionServiceImpl implements QuestionService {
         AnswerAttachment attachment = attachmentRepository.findById(attachmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attachment", "id", attachmentId));
 
-        if (!attachment.getAnswer().getId().equals(answerId)) {
+        if (!attachment.getAnswerId().equals(answerId)) {
             throw new BadRequestException(QnaMessages.ATTACHMENT_MISMATCH_MSG, QnaMessages.ATTACHMENT_MISMATCH);
         }
 
@@ -1484,7 +1480,7 @@ public class QuestionServiceImpl implements QuestionService {
         AnswerAttachment attachment = attachmentRepository.findById(attachmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attachment", "id", attachmentId));
 
-        if (!attachment.getAnswer().getId().equals(answerId)) {
+        if (!attachment.getAnswerId().equals(answerId)) {
             throw new BadRequestException(QnaMessages.ATTACHMENT_MISMATCH_MSG, QnaMessages.ATTACHMENT_MISMATCH);
         }
 
@@ -1514,7 +1510,7 @@ public class QuestionServiceImpl implements QuestionService {
         int nextOrder = answer.getSources() != null ? answer.getSources().size() : 0;
 
         AnswerSource source = AnswerSource.builder()
-                .answer(answer)
+                .answerId(answer.getId())
                 .sourceType(request.getSourceType())
                 .title(request.getTitle().trim())
                 .citationText(request.getCitationText() != null ? request.getCitationText().trim() : null)
@@ -1542,7 +1538,7 @@ public class QuestionServiceImpl implements QuestionService {
         }
         AnswerSource source = sourceRepository.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
-        if (source.getAnswer() == null || !source.getAnswer().getId().equals(answerId)) {
+        if (source.getAnswerId() == null || !source.getAnswerId().equals(answerId)) {
             throw new BadRequestException(QnaMessages.SOURCE_MISMATCH_MSG, QnaMessages.SOURCE_MISMATCH);
         }
 
@@ -1581,7 +1577,7 @@ public class QuestionServiceImpl implements QuestionService {
         AnswerSource source = sourceRepository.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
 
-        if (!source.getAnswer().getId().equals(answerId)) {
+        if (!source.getAnswerId().equals(answerId)) {
             throw new BadRequestException(QnaMessages.SOURCE_MISMATCH_MSG, QnaMessages.SOURCE_MISMATCH);
         }
 
@@ -1630,7 +1626,7 @@ public class QuestionServiceImpl implements QuestionService {
         AnswerSource source = sourceRepository.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
 
-        if (!source.getAnswer().getId().equals(answerId)) {
+        if (!source.getAnswerId().equals(answerId)) {
             throw new BadRequestException(QnaMessages.SOURCE_MISMATCH_MSG, QnaMessages.SOURCE_MISMATCH);
         }
 
@@ -1670,7 +1666,7 @@ public class QuestionServiceImpl implements QuestionService {
             // Refresh from DB (not cache) so the broadcast carries the real
             // current count — otherwise a stale cache value would leak into
             // the SSE stream and visibly desync the UI on the next click.
-            entityManager.refresh(answer);
+            refresh(answer);
             long current = answer.getReactionCount() == null ? 0L : answer.getReactionCount();
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER, answerId,
                     ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, current);
@@ -1681,7 +1677,7 @@ public class QuestionServiceImpl implements QuestionService {
                     .actorUsername(user.getUsername())
                     .actorAvatarUrl(user.getProfileImage())
                     .answerId(answer.getId())
-                    .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                    .parentAnswerId(answer.getParentAnswerId())
                     .answer(answerEventDto(answer))
                     .reactionType(AnswerReactionType.LIKE.name())
                     .answerReactionCount(current)
@@ -1691,15 +1687,13 @@ public class QuestionServiceImpl implements QuestionService {
 
         AnswerReaction reaction = AnswerReaction.builder()
                 .id(new AnswerReactionId(answerId, requesterId))
-                .answer(answer)
-                .user(user)
                 .reactionType(AnswerReactionType.LIKE)
                 .build();
         reactionRepository.save(reaction);
         // Atomic JPQL update — entity setter + save was racy under concurrent
         // reactions and let the counter drift below the actual reaction-row count.
         answerRepository.updateReactionCount(answerId, 1);
-        entityManager.refresh(answer);
+        refresh(answer);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER, answerId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, answer.getReactionCount());
 
@@ -1717,7 +1711,7 @@ public class QuestionServiceImpl implements QuestionService {
                 .actorUsername(user.getUsername())
                 .actorAvatarUrl(user.getProfileImage())
                 .answerId(answer.getId())
-                .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                .parentAnswerId(answer.getParentAnswerId())
                 .answer(answerEventDto(answer))
                 .reactionType(AnswerReactionType.LIKE.name())
                 .answerReactionCount(answer.getReactionCount())
@@ -1740,7 +1734,7 @@ public class QuestionServiceImpl implements QuestionService {
             reactionRepository.delete(existing.get());
             // Atomic JPQL update with clamp-at-zero — entity setter + save was racy.
             answerRepository.updateReactionCount(answerId, -1);
-            entityManager.refresh(answer);
+            refresh(answer);
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER, answerId,
                     ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, answer.getReactionCount());
 
@@ -1754,7 +1748,7 @@ public class QuestionServiceImpl implements QuestionService {
                     .actorUsername(actor != null ? actor.getUsername() : null)
                     .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                     .answerId(answer.getId())
-                    .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                    .parentAnswerId(answer.getParentAnswerId())
                     .answer(answerEventDto(answer))
                     .answerReactionCount(answer.getReactionCount())
                     .build());
@@ -1763,7 +1757,7 @@ public class QuestionServiceImpl implements QuestionService {
         // No row to remove — broadcast the authoritative count so a stale UI
         // that did a local -1 can reconcile against the DB (without this, a
         // double-click or out-of-sync state would visibly lose a like).
-        entityManager.refresh(answer);
+        refresh(answer);
         long current = answer.getReactionCount() == null ? 0L : answer.getReactionCount();
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER, answerId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, current);
@@ -1774,7 +1768,7 @@ public class QuestionServiceImpl implements QuestionService {
                 .actorUsername(actor != null ? actor.getUsername() : null)
                 .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                 .answerId(answer.getId())
-                .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                .parentAnswerId(answer.getParentAnswerId())
                 .answer(answerEventDto(answer))
                 .answerReactionCount(current)
                 .build());
@@ -1803,7 +1797,7 @@ public class QuestionServiceImpl implements QuestionService {
         // Already saved — refresh from DB so the broadcast carries the truth,
         // write through the cache, and return the current state. Idempotent.
         if (saveRepository.existsById(sid)) {
-            entityManager.refresh(question);
+            refresh(question);
             long current = question.getSaveCount() == null ? 0L : question.getSaveCount();
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.QUESTION, questionId,
                     ak.dev.nibras.app.common.cache.CounterCache.F_SAVES, current);
@@ -1818,16 +1812,15 @@ public class QuestionServiceImpl implements QuestionService {
             return mapper.toQuestionResponse(question, true);
         }
 
-        User user = userRepository.getReferenceById(userId);
         QuestionSave save = QuestionSave.builder()
-                .id(sid).question(question).user(user)
+                .id(sid)
                 .collectionName(collectionName != null && !collectionName.isBlank()
                         ? collectionName.trim() : "Default")
                 .build();
         saveRepository.save(save);
         questionRepository.adjustSaveCount(questionId, 1);
         // JPQL bulk UPDATE bypasses the L1 cache — refresh, then write through.
-        entityManager.refresh(question);
+        refresh(question);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.QUESTION, questionId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_SAVES, question.getSaveCount());
 
@@ -1863,7 +1856,7 @@ public class QuestionServiceImpl implements QuestionService {
         if (saveRepository.existsById(sid)) {
             saveRepository.deleteById(sid);
             questionRepository.adjustSaveCount(questionId, -1);
-            entityManager.refresh(question);
+            refresh(question);
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.QUESTION, questionId,
                     ak.dev.nibras.app.common.cache.CounterCache.F_SAVES, question.getSaveCount());
 
@@ -1879,7 +1872,7 @@ public class QuestionServiceImpl implements QuestionService {
         }
         // No row to remove — broadcast the authoritative count so a stale UI
         // doing an optimistic local -1 can reconcile against the DB.
-        entityManager.refresh(question);
+        refresh(question);
         long current = question.getSaveCount() == null ? 0L : question.getSaveCount();
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.QUESTION, questionId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_SAVES, current);
@@ -1897,8 +1890,7 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional(readOnly = true)
     public Page<QuestionResponse> getSavedQuestions(UUID userId, Pageable pageable) {
-        return saveRepository.findVisibleByUserId(userId, pageable)
-                .map(s -> mapper.toQuestionResponse(s.getQuestion(), true, s.getCreatedAt()));
+        return mapSavedQuestions(saveRepository.findVisibleByUserId(userId, pageable));
     }
 
     @Override
@@ -1908,9 +1900,8 @@ public class QuestionServiceImpl implements QuestionService {
         if (collectionName == null || collectionName.isBlank()) {
             throw new BadRequestException(QnaMessages.MISSING_COLLECTION_NAME_MSG, QnaMessages.MISSING_COLLECTION_NAME);
         }
-        return saveRepository.findVisibleByUserIdAndCollectionName(
-                        userId, collectionName.trim(), pageable)
-                .map(s -> mapper.toQuestionResponse(s.getQuestion(), true, s.getCreatedAt()));
+        return mapSavedQuestions(saveRepository.findVisibleByUserIdAndCollectionName(
+                        userId, collectionName.trim(), pageable));
     }
 
     @Override
@@ -2058,7 +2049,7 @@ public class QuestionServiceImpl implements QuestionService {
                 .actorUsername(actor != null ? actor.getUsername() : null)
                 .actorAvatarUrl(actor != null ? actor.getProfileImage() : null)
                 .answerId(answer.getId())
-                .parentAnswerId(answer.getParentAnswer() != null ? answer.getParentAnswer().getId() : null)
+                .parentAnswerId(answer.getParentAnswerId())
                 .answer(answerEventDto(answer))
                 .build());
     }
@@ -2082,7 +2073,7 @@ public class QuestionServiceImpl implements QuestionService {
         List<UUID> ids = answers.stream().map(QuestionAnswer::getId).toList();
         Map<UUID, AnswerReactionType> map = new HashMap<>();
         for (Object[] row : answerRepository.findMyReactionsForAnswers(requesterId, ids)) {
-            map.put((UUID) row[0], (AnswerReactionType) row[1]);
+            map.put((UUID) row[0], AnswerReactionType.valueOf(String.valueOf(row[1])));
         }
         return map;
     }
@@ -2115,5 +2106,46 @@ public class QuestionServiceImpl implements QuestionService {
                 || lower.contains("7z") || lower.contains("gzip"))
             return MediaType.ARCHIVE;
         return MediaType.OTHER;
+    }
+
+    // ── row access helpers ──────────────────────────────────────────────────
+
+    /** The saved questions of a page, loaded in one batch (a save row only carries the question id). */
+    private Page<QuestionResponse> mapSavedQuestions(Page<QuestionSave> page) {
+        if (page.isEmpty()) return page.map(s -> null);
+        Map<UUID, Question> questions = questionRepository
+                .findAllById(page.getContent().stream().map(s -> s.getId().getQuestionId()).toList())
+                .stream().collect(Collectors.toMap(Question::getId, q -> q));
+        return page.map(s -> mapper.toQuestionResponse(
+                questions.get(s.getId().getQuestionId()), true, s.getCreatedAt()));
+    }
+
+    /** The answer a reanswer hangs under, or {@code null} for a top-level answer. */
+    private QuestionAnswer parentOf(QuestionAnswer answer) {
+        return answer.getParentAnswerId() == null ? null
+                : answerRepository.findById(answer.getParentAnswerId()).orElse(null);
+    }
+
+    /** Stores the tag set of a question: the rows of {@code question_tags} are replaced as a whole. */
+    private void storeTags(Question question) {
+        questionRepository.deleteTags(question.getId());
+        if (question.getTags() != null && !question.getTags().isEmpty()) {
+            questionRepository.insertTags(question.getId(), question.getTags().toArray(String[]::new));
+        }
+    }
+
+    /**
+     * Re-reads the row into the object in hand. An atomic counter UPDATE leaves
+     * the loaded object stale; this brings it back in line before it is
+     * broadcast or cached.
+     */
+    private void refresh(Question question) {
+        questionRepository.findById(question.getId())
+                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, question));
+    }
+
+    private void refresh(QuestionAnswer answer) {
+        answerRepository.findById(answer.getId())
+                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, answer));
     }
 }

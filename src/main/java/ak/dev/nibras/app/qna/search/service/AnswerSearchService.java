@@ -143,7 +143,7 @@ public class AnswerSearchService {
     private static AnswerSearchDocument buildDoc(QuestionAnswer a) {
         return AnswerSearchDocument.builder()
                 .id(AnswerSearchDocument.idOf(a.getId()))
-                .questionId(a.getQuestion() == null ? null : a.getQuestion().getId().toString())
+                .questionId(a.getQuestion() == null ? null : a.getQuestionId().toString())
                 .questionTitle(a.getQuestion() == null ? null : a.getQuestion().getTitle())
                 .body(a.getBody())
                 .authorId(a.getAuthor() == null ? null : a.getAuthor().getId().toString())

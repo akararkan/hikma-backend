@@ -1,12 +1,14 @@
 package ak.dev.nibras.app.qna.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.qna.entity.QuestionAnswer;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.EntityGraph;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -15,7 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, UUID> {
+public interface QuestionAnswerRepository extends JdbcRepo<QuestionAnswer, UUID> {
 
     Page<QuestionAnswer> findByQuestionIdAndDeletedAtIsNullOrderByCreatedAtAsc(UUID questionId, Pageable pageable);
 
@@ -25,34 +27,51 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
      * held and rejected rows are excluded outright; the null case is the
      * pre-pipeline archive, which stays indexed.
      */
+    default Page<QuestionAnswer> findIndexable(Pageable pageable) {
+        return Paging.of(pageable,
+                findIndexableRows(Paging.limit(pageable), Paging.offset(pageable)),
+                this::countIndexable);
+    }
+
     @Query("""
-        SELECT a FROM QuestionAnswer a
-        WHERE a.deletedAt IS NULL
-          AND (a.moderationStatus IS NULL
-               OR a.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED)
+        SELECT a.* FROM question_answers a
+        WHERE a.deleted_at IS NULL
+          AND (a.moderation_status IS NULL OR a.moderation_status = 'APPROVED')
+        ORDER BY a.created_at, a.id
+        LIMIT :limit OFFSET :offset
         """)
-    Page<QuestionAnswer> findIndexable(Pageable pageable);
+    List<QuestionAnswer> findIndexableRows(@Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("""
+        SELECT COUNT(*) FROM question_answers a
+        WHERE a.deleted_at IS NULL
+          AND (a.moderation_status IS NULL OR a.moderation_status = 'APPROVED')
+        """)
+    long countIndexable();
 
     /** Used by the dedup window to recover the original write on a duplicate submission. */
     @Query("""
-           SELECT a FROM QuestionAnswer a
-           WHERE a.question.id = :questionId
-             AND a.author.id   = :authorId
-             AND a.body        = :body
-             AND a.deletedAt   IS NULL
-           ORDER BY a.createdAt DESC
+           SELECT * FROM question_answers
+           WHERE question_id = :questionId
+             AND author_id   = :authorId
+             AND body        = :body
+             AND deleted_at  IS NULL
+           ORDER BY created_at DESC
            """)
     List<QuestionAnswer> findRecentByAuthorAndBody(@Param("questionId") UUID questionId,
                                                    @Param("authorId") UUID authorId,
                                                    @Param("body") String body);
 
     /** Top-level answers only (no reanswers). */
-    @EntityGraph(attributePaths = {"author", "author.profile", "parentAnswer"})
-    Page<QuestionAnswer> findByQuestionIdAndParentAnswerIsNullAndDeletedAtIsNullOrderByCreatedAtAsc(
+    default Page<QuestionAnswer> findByQuestionIdAndParentAnswerIsNullAndDeletedAtIsNullOrderByCreatedAtAsc(
+            UUID questionId, Pageable pageable) {
+        return findByQuestionIdAndParentAnswerIdIsNullAndDeletedAtIsNullOrderByCreatedAtAsc(questionId, pageable);
+    }
+
+    Page<QuestionAnswer> findByQuestionIdAndParentAnswerIdIsNullAndDeletedAtIsNullOrderByCreatedAtAsc(
             UUID questionId, Pageable pageable);
 
     /** Reanswers (replies) under a given parent answer. */
-    @EntityGraph(attributePaths = {"author", "author.profile", "parentAnswer"})
     Page<QuestionAnswer> findByParentAnswerIdAndDeletedAtIsNullOrderByCreatedAtAsc(
             UUID parentAnswerId, Pageable pageable);
 
@@ -60,8 +79,7 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
 
     Optional<QuestionAnswer> findByIdAndQuestionIdAndDeletedAtIsNull(UUID answerId, UUID questionId);
 
-    @Query("SELECT a FROM QuestionAnswer a WHERE a.id = :answerId AND a.deletedAt IS NULL")
-    Optional<QuestionAnswer> findByIdAndDeletedAtIsNull(@Param("answerId") UUID answerId);
+    Optional<QuestionAnswer> findByIdAndDeletedAtIsNull(UUID answerId);
 
     /**
      * Restriction-aware top-level answer listing — answers authored by users
@@ -85,56 +103,87 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
      * restriction is their own decision about someone else's answer, whereas a
      * held answer has not cleared the platform's checks for anyone yet.</p>
      */
-    @EntityGraph(attributePaths = {"author", "author.profile", "parentAnswer"})
-    @Query("""
-        SELECT a FROM QuestionAnswer a
-        WHERE a.question.id = :questionId
-          AND a.parentAnswer IS NULL
-          AND a.deletedAt IS NULL
-          AND (:blockedIds IS NULL OR a.author.id NOT IN :blockedIds)
-          AND (a.moderationStatus IS NULL
-               OR a.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED
-               OR (:requesterId IS NOT NULL AND a.author.id = :requesterId))
-          AND (
-            (:requesterId IS NOT NULL AND a.question.author.id = :requesterId)
-            OR (:requesterId IS NOT NULL AND a.author.id = :requesterId)
-            OR NOT EXISTS (
-              SELECT 1 FROM ak.dev.nibras.app.user.entity.UserRestriction r
-              WHERE r.restrictor.id = a.question.author.id
-                AND r.restricted.id = a.author.id
-            )
-          )
-        ORDER BY a.createdAt ASC
-        """)
-    Page<QuestionAnswer> findVisibleTopLevelAnswers(@Param("questionId") UUID questionId,
-                                                    @Param("requesterId") UUID requesterId,
-                                                    @Param("blockedIds") List<UUID> blockedIds,
-                                                    Pageable pageable);
+    default Page<QuestionAnswer> findVisibleTopLevelAnswers(UUID questionId, UUID requesterId,
+                                                            List<UUID> blockedIds, Pageable pageable) {
+        UUID[] blocked = Sql.uuids(blockedIds);
+        return Paging.of(pageable,
+                findVisibleTopLevelAnswerRows(questionId, requesterId, blocked,
+                        Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countVisibleTopLevelAnswers(questionId, requesterId, blocked));
+    }
 
-    @EntityGraph(attributePaths = {"author", "author.profile", "parentAnswer"})
-    @Query("""
-        SELECT a FROM QuestionAnswer a
-        WHERE a.parentAnswer.id = :parentAnswerId
-          AND a.deletedAt IS NULL
-          AND (:blockedIds IS NULL OR a.author.id NOT IN :blockedIds)
-          AND (a.moderationStatus IS NULL
-               OR a.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED
-               OR (:requesterId IS NOT NULL AND a.author.id = :requesterId))
-          AND (
-            (:requesterId IS NOT NULL AND a.question.author.id = :requesterId)
-            OR (:requesterId IS NOT NULL AND a.author.id = :requesterId)
-            OR NOT EXISTS (
-              SELECT 1 FROM ak.dev.nibras.app.user.entity.UserRestriction r
-              WHERE r.restrictor.id = a.question.author.id
-                AND r.restricted.id = a.author.id
-            )
-          )
-        ORDER BY a.createdAt ASC
-        """)
-    Page<QuestionAnswer> findVisibleReanswers(@Param("parentAnswerId") UUID parentAnswerId,
-                                              @Param("requesterId") UUID requesterId,
-                                              @Param("blockedIds") List<UUID> blockedIds,
-                                              Pageable pageable);
+    /**
+     * Top-level answers a reader may see: live, not from a blocked author, cleared
+     * by moderation (or the reader's own), and not from someone the question's
+     * author restricted — unless the reader is that author or the answer's author.
+     * A NULL requester simply matches none of the "own" arms.
+     */
+    String VISIBLE_TOP_LEVEL = """
+        FROM question_answers a
+        JOIN questions q ON q.id = a.question_id
+        WHERE a.question_id = :questionId
+          AND a.parent_answer_id IS NULL
+          AND a.deleted_at IS NULL
+          AND a.author_id <> ALL(:blockedIds)
+          AND (a.moderation_status IS NULL
+               OR a.moderation_status = 'APPROVED'
+               OR a.author_id = :requesterId)
+          AND (q.author_id = :requesterId
+               OR a.author_id = :requesterId
+               OR NOT EXISTS (
+                   SELECT 1 FROM user_restrictions r
+                   WHERE r.restrictor_id = q.author_id
+                     AND r.restricted_id = a.author_id))
+        """;
+
+    @Query("SELECT a.* " + VISIBLE_TOP_LEVEL + " ORDER BY a.created_at ASC LIMIT :limit OFFSET :offset")
+    List<QuestionAnswer> findVisibleTopLevelAnswerRows(@Param("questionId") UUID questionId,
+                                                       @Param("requesterId") UUID requesterId,
+                                                       @Param("blockedIds") UUID[] blockedIds,
+                                                       @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) " + VISIBLE_TOP_LEVEL)
+    long countVisibleTopLevelAnswers(@Param("questionId") UUID questionId,
+                                     @Param("requesterId") UUID requesterId,
+                                     @Param("blockedIds") UUID[] blockedIds);
+
+    default Page<QuestionAnswer> findVisibleReanswers(UUID parentAnswerId, UUID requesterId,
+                                                      List<UUID> blockedIds, Pageable pageable) {
+        UUID[] blocked = Sql.uuids(blockedIds);
+        return Paging.of(pageable,
+                findVisibleReanswerRows(parentAnswerId, requesterId, blocked,
+                        Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countVisibleReanswers(parentAnswerId, requesterId, blocked));
+    }
+
+    /** Reanswers under one answer, with the same visibility rules as {@link #VISIBLE_TOP_LEVEL}. */
+    String VISIBLE_REANSWERS = """
+        FROM question_answers a
+        JOIN questions q ON q.id = a.question_id
+        WHERE a.parent_answer_id = :parentAnswerId
+          AND a.deleted_at IS NULL
+          AND a.author_id <> ALL(:blockedIds)
+          AND (a.moderation_status IS NULL
+               OR a.moderation_status = 'APPROVED'
+               OR a.author_id = :requesterId)
+          AND (q.author_id = :requesterId
+               OR a.author_id = :requesterId
+               OR NOT EXISTS (
+                   SELECT 1 FROM user_restrictions r
+                   WHERE r.restrictor_id = q.author_id
+                     AND r.restricted_id = a.author_id))
+        """;
+
+    @Query("SELECT a.* " + VISIBLE_REANSWERS + " ORDER BY a.created_at ASC LIMIT :limit OFFSET :offset")
+    List<QuestionAnswer> findVisibleReanswerRows(@Param("parentAnswerId") UUID parentAnswerId,
+                                                 @Param("requesterId") UUID requesterId,
+                                                 @Param("blockedIds") UUID[] blockedIds,
+                                                 @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) " + VISIBLE_REANSWERS)
+    long countVisibleReanswers(@Param("parentAnswerId") UUID parentAnswerId,
+                               @Param("requesterId") UUID requesterId,
+                               @Param("blockedIds") UUID[] blockedIds);
 
     /**
      * Atomic clamp-at-zero increment/decrement of the denormalised
@@ -142,12 +191,7 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
      * so a high-traffic question never produces negative counters.
      */
     @Modifying
-    @Query("""
-        UPDATE QuestionAnswer a
-        SET a.replyCount = CASE WHEN a.replyCount + :delta < 0 THEN 0
-                                ELSE a.replyCount + :delta END
-        WHERE a.id = :id
-        """)
+    @Query("UPDATE question_answers SET reply_count = GREATEST(reply_count + :delta, 0) WHERE id = :id")
     void updateReplyCount(@Param("id") UUID id, @Param("delta") long delta);
 
     /**
@@ -156,7 +200,7 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
      * {@code QuestionRepository.findAnswerCount}: the publication path can run
      * from the moderation applier, where the parent is a lazy association.
      */
-    @Query("SELECT a.replyCount FROM QuestionAnswer a WHERE a.id = :id")
+    @Query("SELECT reply_count FROM question_answers WHERE id = :id")
     Long findReplyCount(@Param("id") UUID id);
 
     /**
@@ -167,12 +211,7 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
      * actual reaction-row count.
      */
     @Modifying
-    @Query("""
-        UPDATE QuestionAnswer a
-        SET a.reactionCount = CASE WHEN a.reactionCount + :delta < 0 THEN 0
-                                   ELSE a.reactionCount + :delta END
-        WHERE a.id = :id
-        """)
+    @Query("UPDATE question_answers SET reaction_count = GREATEST(reaction_count + :delta, 0) WHERE id = :id")
     void updateReactionCount(@Param("id") UUID id, @Param("delta") long delta);
 
     // ── Reconciliation source-of-truth queries ─────────────────────────────
@@ -183,22 +222,20 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
 
     /** Live, published top-level answers on a question. Used to rebuild {@code question.answerCount}. */
     @Query("""
-        SELECT COUNT(a) FROM QuestionAnswer a
-        WHERE a.question.id = :questionId
-          AND a.parentAnswer IS NULL
-          AND a.deletedAt IS NULL
-          AND (a.moderationStatus IS NULL
-               OR a.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED)
+        SELECT COUNT(*) FROM question_answers a
+        WHERE a.question_id = :questionId
+          AND a.parent_answer_id IS NULL
+          AND a.deleted_at IS NULL
+          AND (a.moderation_status IS NULL OR a.moderation_status = 'APPROVED')
         """)
     long countLiveTopLevelByQuestionId(@Param("questionId") UUID questionId);
 
     /** Live, published reanswers under a parent answer. Used to rebuild {@code answer.replyCount}. */
     @Query("""
-        SELECT COUNT(a) FROM QuestionAnswer a
-        WHERE a.parentAnswer.id = :parentId
-          AND a.deletedAt IS NULL
-          AND (a.moderationStatus IS NULL
-               OR a.moderationStatus = ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED)
+        SELECT COUNT(*) FROM question_answers a
+        WHERE a.parent_answer_id = :parentId
+          AND a.deleted_at IS NULL
+          AND (a.moderation_status IS NULL OR a.moderation_status = 'APPROVED')
         """)
     long countLiveRepliesByParentId(@Param("parentId") UUID parentId);
 
@@ -209,7 +246,7 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
         UPDATE question_answers SET reaction_count = (
             SELECT COUNT(*) FROM answer_reactions r WHERE r.answer_id = question_answers.id
         )
-        """, nativeQuery = true)
+        """)
     int bulkReconcileReactionCount();
 
     @Modifying
@@ -219,41 +256,44 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
             WHERE a.parent_answer_id = parent.id AND a.deleted_at IS NULL
               AND (a.moderation_status IS NULL OR a.moderation_status = 'APPROVED')
         )
-        """, nativeQuery = true)
+        """)
     int bulkReconcileReplyCount();
 
     /**
      * Pre-cascade lookup — every answer ID under a question, used to drive the
      * S3 cleanup pass before the rows themselves are deleted.
      */
-    @Query("SELECT a.id FROM QuestionAnswer a WHERE a.question.id = :questionId")
+    @Query("SELECT id FROM question_answers WHERE question_id = :questionId")
     List<UUID> findIdsByQuestionId(@Param("questionId") UUID questionId);
 
     /** S3 keys we need to delete from object storage before the row is dropped. */
-    @Query("""
-        SELECT a.mediaS3Key, a.mediaThumbnailS3Key, a.voiceS3Key
-        FROM QuestionAnswer a
-        WHERE a.question.id = :questionId
-        """)
+    @Query(value = """
+        SELECT media_s3_key, media_thumbnail_s3_key, voice_s3_key
+        FROM question_answers
+        WHERE question_id = :questionId
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> findMediaKeysByQuestionId(@Param("questionId") UUID questionId);
 
     /** Cascade purge — used when the parent question is hard-deleted. */
     @Modifying
-    @Query("DELETE FROM QuestionAnswer a WHERE a.question.id = :questionId")
+    @Query("DELETE FROM question_answers WHERE question_id = :questionId")
     int deleteAllByQuestionId(@Param("questionId") UUID questionId);
 
     /**
      * Bulk fetch of {@code (answerId, reactionType)} for a viewer over a page
      * of answers — supports rendering "myReaction" without N round-trips.
      */
-    @Query("""
-        SELECT r.id.answerId, r.reactionType
-        FROM ak.dev.nibras.app.qna.entity.AnswerReaction r
-        WHERE r.user.id = :userId
-          AND r.id.answerId IN :answerIds
-        """)
-    List<Object[]> findMyReactionsForAnswers(@Param("userId") UUID userId,
-                                              @Param("answerIds") List<UUID> answerIds);
+    default List<Object[]> findMyReactionsForAnswers(UUID userId, List<UUID> answerIds) {
+        return findMyReactionsForAnswersArr(userId, Sql.uuids(answerIds));
+    }
+
+    @Query(value = """
+        SELECT answer_id, reaction_type
+        FROM answer_reactions
+        WHERE user_id = :userId
+          AND answer_id = ANY(:answerIds)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
+    List<Object[]> findMyReactionsForAnswersArr(@Param("userId") UUID userId, @Param("answerIds") UUID[] answerIds);
 
     // ── Full-text search on answer body (block-aware) ──────────────
     @Query(value = """
@@ -268,8 +308,18 @@ public interface QuestionAnswerRepository extends JpaRepository<QuestionAnswer, 
                OR a.author_id <> ALL(CAST(:blockedIds AS uuid[])))
         ORDER BY score DESC, a.created_at DESC
         LIMIT :limit
-        """, nativeQuery = true)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     List<Object[]> searchFts(@Param("q") String q,
                               @Param("blockedIds") java.util.UUID[] blockedIds,
                               @Param("limit") int limit);
+
+    /** Detaches every reanswer of a question from its parent (the self-FK blocks a bulk delete otherwise). */
+    @Modifying
+    @Query("UPDATE question_answers SET parent_answer_id = NULL WHERE question_id = :questionId")
+    int clearParentsByQuestionId(@Param("questionId") UUID questionId);
+
+    /** Replies of the given answers, oldest first — rows only; {@code QuestionAnswerHydrator} attaches them. */
+    @ak.dev.nibras.app.common.jdbc.hydration.Unhydrated
+    @Query("SELECT * FROM question_answers WHERE parent_answer_id = ANY(:parentIds) ORDER BY created_at ASC")
+    List<QuestionAnswer> findRepliesOf(@Param("parentIds") UUID[] parentIds);
 }

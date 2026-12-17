@@ -120,8 +120,8 @@ public class QuestionMapper {
         List<AnswerSourceResponse> sources = deleted ? Collections.emptyList()
                 : mapSources(answer.getSources());
 
-        UUID parentAnswerId = answer.getParentAnswer() != null
-                ? answer.getParentAnswer().getId()
+        UUID parentAnswerId = answer.getParentAnswerId() != null
+                ? answer.getParentAnswerId()
                 : null;
         long replyCount;
         if (replyCountOverride != null) {
@@ -134,7 +134,7 @@ public class QuestionMapper {
 
         return new QuestionAnswerResponse(
                 answer.getId(),
-                answer.getQuestion().getId(),
+                answer.getQuestionId(),
                 author.getId(),
                 author.getUsername(),
                 author.getFullName(),
@@ -181,7 +181,7 @@ public class QuestionMapper {
         var set = attachment.getMediaAssetId() == null ? null : sets.get(attachment.getMediaAssetId());
         return new AnswerAttachmentResponse(
                 attachment.getId(),
-                attachment.getAnswer().getId(),
+                attachment.getAnswerId(),
                 attachment.getFileUrl(),
                 attachment.getOriginalFileName(),
                 attachment.getMimeType(),
@@ -200,7 +200,7 @@ public class QuestionMapper {
     public AnswerSourceResponse toSourceResponse(AnswerSource source) {
         return new AnswerSourceResponse(
                 source.getId(),
-                source.getAnswer().getId(),
+                source.getAnswerId(),
                 source.getSourceType(),
                 source.getTitle(),
                 source.getCitationText(),
