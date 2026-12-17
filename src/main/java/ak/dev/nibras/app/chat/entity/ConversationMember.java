@@ -6,7 +6,7 @@ import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
 import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.chat.enums.MemberRole;
 import ak.dev.nibras.app.chat.enums.MemberStatus;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -28,7 +28,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ConversationMember extends AuditedAggregate {
+public class ConversationMember extends BaseAuditEntity {
 
     @Id
     private ConversationMemberId id;

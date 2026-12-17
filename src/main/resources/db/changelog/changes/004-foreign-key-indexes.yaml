@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 004-foreign-key-indexes
+      author: nibras
+      comment: >
+        Indexes for the foreign-key columns that had none. PostgreSQL does not
+        index a referencing column by itself, so every lookup "rows of this
+        parent" (tags of a question, specializations of a profile) and every
+        parent delete (the FK check) scanned the child table.
+      changes:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_question_tags_question ON question_tags (question_id);
+              CREATE INDEX IF NOT EXISTS idx_user_topic_spec_profile ON user_topic_specializations (user_id);
+              CREATE INDEX IF NOT EXISTS idx_close_friends_friend ON close_friends (friend_id);
+              CREATE INDEX IF NOT EXISTS idx_research_downloads_media ON research_downloads (media_id);
+              CREATE INDEX IF NOT EXISTS idx_notifications_last_actor ON notifications (last_actor_id) WHERE last_actor_id IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_rcomment_hidden_by ON research_comments (hidden_by_user_id) WHERE hidden_by_user_id IS NOT NULL;

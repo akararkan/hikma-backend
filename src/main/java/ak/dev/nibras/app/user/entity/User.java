@@ -5,7 +5,7 @@ import ak.dev.nibras.app.common.jdbc.AutoId;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import ak.dev.nibras.app.common.enums.Language;
 import ak.dev.nibras.app.user.enums.Role;
 import lombok.*;
@@ -42,7 +42,7 @@ import java.util.*;
 @Builder
 // Batch-init User proxies (feed authors, comment users, notification actors):
 // a page of rows resolves its lazy to-one User references in one IN query.
-public class User extends AuditedAggregate implements UserDetails {
+public class User extends BaseAuditEntity implements UserDetails {
 
     @Id
     @AutoId

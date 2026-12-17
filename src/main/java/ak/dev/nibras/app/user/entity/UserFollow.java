@@ -5,7 +5,7 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
 import org.springframework.data.relational.core.mapping.Table;
 import java.util.UUID;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserFollow extends AuditedAggregate {
+public class UserFollow extends BaseAuditEntity {
 
     @Id
     private UserFollowId id;

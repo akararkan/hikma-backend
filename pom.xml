@@ -99,15 +99,11 @@
 		<!-- ══════════════════════════════════
              DATA — JPA / PostgreSQL
              ══════════════════════════════════ -->
-		<!-- Spring Data JDBC — repositories for the CQRS slices (no ORM, plain aggregates).
-		     Coexists with JPA while the legacy modules are migrated slice by slice. -->
+		<!-- Spring Data JDBC — the only relational persistence layer: plain aggregates,
+		     hand-written SQL, no ORM session / lazy loading / dirty checking. -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-jdbc</artifactId>
-		</dependency>
-		<dependency>
-			<groupId>org.springframework.boot</groupId>
-			<artifactId>spring-boot-starter-data-jpa</artifactId>
 		</dependency>
 
 		<!-- WebSocket + STOMP — realtime conversations, events and read receipts -->

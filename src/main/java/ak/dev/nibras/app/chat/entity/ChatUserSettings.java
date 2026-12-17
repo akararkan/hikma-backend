@@ -3,7 +3,7 @@ package ak.dev.nibras.app.chat.entity;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.*;
 
 import java.util.UUID;
@@ -19,7 +19,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ChatUserSettings extends AuditedAggregate {
+public class ChatUserSettings extends BaseAuditEntity {
 
     /** The user id is the primary key (one settings row per user). */
     @Id

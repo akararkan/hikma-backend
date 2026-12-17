@@ -7,7 +7,7 @@ import ak.dev.nibras.app.common.jdbc.AutoId;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import ak.dev.nibras.app.user.enums.NotificationType;
 import lombok.*;
 
@@ -20,7 +20,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Notification extends AuditedAggregate {
+public class Notification extends BaseAuditEntity {
 
     @Id
     @AutoId

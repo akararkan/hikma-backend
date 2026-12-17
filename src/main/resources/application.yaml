@@ -18,31 +18,26 @@ spring:
       connection-timeout: 30000
       idle-timeout: 600000
       max-lifetime: 1800000
+      # PostgreSQL driver tuning, applied whatever the JDBC URL is:
+      data-source-properties:
+        # saveAll() sends a JDBC batch; the driver folds it into multi-row INSERTs
+        # (one round trip for N rows instead of N).
+        reWriteBatchedInserts: true
+        # Statements are written once with stable text (array parameters instead
+        # of expanded IN lists), so a larger per-connection statement cache pays off.
+        preparedStatementCacheQueries: 512
+        preparedStatementCacheSizeMiB: 8
+        ApplicationName: nibras-backend
 
   # ── Liquibase (versioned YAML schema migrations) ───────────────────────────────
   liquibase:
     enabled: true
     change-log: classpath:db/changelog/db.changelog-master.yaml
 
-  # ── JPA Configuration (PostgreSQL) ──────────────────────────────────────────────
-  jpa:
-    hibernate:
-      # Schema is owned by Liquibase (db/changelog); Hibernate only validates it.
-      ddl-auto: validate
-    open-in-view: false
-    show-sql: true
-    properties:
-      hibernate:
-        format_sql: true
-        use_sql_comments: true
-        jdbc:
-          batch_size: 30
-          fetch_size: 50
-        order_inserts: true
-        order_updates: true
-        default_batch_fetch_size: 20
-        query:
-          in_clause_parameter_padding: true
+  # ── Relational persistence ─────────────────────────────────────────────────────
+  # Spring Data JDBC only (no JPA / Hibernate): SQL is written by hand in the
+  # repositories, nothing is logged per statement, and the schema is owned by
+  # Liquibase above. See ak.dev.nibras.app.common.jdbc.
 
   # ── SQL init disabled (no mock/seed data) ──────────────────────────────────────
   sql:
@@ -626,8 +621,7 @@ logging:
     org.springframework.amqp: WARN
     org.springframework.data.cassandra: WARN
     com.datastax.oss.driver: ERROR
-    org.hibernate.SQL: WARN
-    org.hibernate: WARN
+    org.springframework.jdbc.core: WARN
     io.netty: ERROR
     io.netty.util.internal: ERROR
     software.amazon.awssdk: WARN

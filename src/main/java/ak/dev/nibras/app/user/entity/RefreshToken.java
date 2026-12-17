@@ -7,7 +7,7 @@ import ak.dev.nibras.app.common.jdbc.AutoId;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -19,7 +19,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class RefreshToken extends AuditedAggregate {
+public class RefreshToken extends BaseAuditEntity {
 
     @Id
     @AutoId

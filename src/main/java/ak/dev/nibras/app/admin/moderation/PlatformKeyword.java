@@ -45,7 +45,6 @@ public class PlatformKeyword {
     @Column("keyword_normalized")
     private String keywordNormalized;
 
-    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
     @Column("severity")
     private Severity severity;
 

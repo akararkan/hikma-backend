@@ -3,7 +3,7 @@ package ak.dev.nibras.app.settings.core.entity;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -29,7 +29,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserSettings extends AuditedAggregate {
+public class UserSettings extends BaseAuditEntity {
 
     /** Shared primary key: equals the owning user's id. Not generated. */
     @Id

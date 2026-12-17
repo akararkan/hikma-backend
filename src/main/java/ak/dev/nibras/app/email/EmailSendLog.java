@@ -46,7 +46,6 @@ public class EmailSendLog {
     @Column("group_key")
     private String groupKey;
 
-    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
     @Column("outcome")
     private Outcome outcome;
 

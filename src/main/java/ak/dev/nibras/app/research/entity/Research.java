@@ -8,7 +8,7 @@ import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
 import org.springframework.data.annotation.Version;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import ak.dev.nibras.app.common.text.BodyFormat;
 import ak.dev.nibras.app.research.enums.ResearchStatus;
 import ak.dev.nibras.app.research.enums.ResearchVisibility;
@@ -24,7 +24,7 @@ import java.util.*;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Research extends AuditedAggregate {
+public class Research extends BaseAuditEntity {
 
     @Id
     @AutoId

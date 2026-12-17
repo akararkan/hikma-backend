@@ -4,7 +4,7 @@ import ak.dev.nibras.app.common.jdbc.AutoId;
 import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import ak.dev.nibras.app.user.enums.LinkPlatform;
 import lombok.*;
 
@@ -16,7 +16,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserLink extends AuditedAggregate {
+public class UserLink extends BaseAuditEntity {
 
     @Id
     @AutoId

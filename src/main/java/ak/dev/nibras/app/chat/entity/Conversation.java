@@ -6,7 +6,7 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.chat.dto.GroupSettings;
 import ak.dev.nibras.app.chat.enums.ConversationType;
-import ak.dev.nibras.app.common.AuditedAggregate;
+import ak.dev.nibras.app.common.BaseAuditEntity;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -25,7 +25,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Conversation extends AuditedAggregate {
+public class Conversation extends BaseAuditEntity {
 
     @Id
     @AutoId
