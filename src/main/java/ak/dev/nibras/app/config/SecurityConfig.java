@@ -87,18 +87,10 @@ public class SecurityConfig {
     private final JwtAuthenticationEntryPoint jwtEntryPoint;
     private final JwtAccessDeniedHandler jwtAccessDeniedHandler;
     private final UserDetailsService userDetailsService;
+    private final CorsOrigins corsOrigins;
 
     @Value("${app.security.permit-all:false}")
     private boolean permitAll;
-
-    /**
-     * Extra origins from {@code CORS_ORIGINS} env var (comma-separated, exact).
-     * Combined with the always-on baseline below (localhost + Vercel
-     * production domain). Set in Railway → Variables → CORS_ORIGINS to add
-     * additional production frontend domain(s) without a redeploy.
-     */
-    @Value("${app.cors.allowed-origins:}")
-    private String corsAllowedOrigins;
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -170,35 +162,7 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
 
-        // ── Exact origins only ──────────────────────────────────────────────
-        // The CORS spec forbids `Access-Control-Allow-Origin: *` together with
-        // credentials, and exact origins are the simplest, most predictable
-        // shape for `allowCredentials=true`. Each entry is matched on
-        // scheme+host+port — never path, never trailing slash.
-        //
-        // Add a new production domain here (then redeploy), OR add it without
-        // a redeploy via the CORS_ORIGINS env var on Railway (comma-separated
-        // exact origins, same format).
-        List<String> origins = new ArrayList<>(List.of(
-                // production
-                "https://ika-frontend-six.vercel.app",
-                // local Vite dev server (default + common alt port)
-                "http://localhost:5173",
-                "http://localhost:5174",
-                "http://127.0.0.1:5173",
-                "http://127.0.0.1:5174",
-                // local Next.js / generic dev server
-                "http://localhost:3000",
-                "http://127.0.0.1:3000"
-        ));
-
-        // Merge in anything the operator set via CORS_ORIGINS env var.
-        if (corsAllowedOrigins != null && !corsAllowedOrigins.isBlank()) {
-            Arrays.stream(corsAllowedOrigins.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isBlank())
-                    .forEach(origins::add);
-        }
+        List<String> origins = corsOrigins.allowedOrigins();
         log.info("CORS allowed origins: {}", origins);
 
         config.setAllowedOrigins(origins);

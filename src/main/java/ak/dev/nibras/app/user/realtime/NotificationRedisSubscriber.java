@@ -25,6 +25,7 @@ import java.util.UUID;
 public class NotificationRedisSubscriber implements MessageListener {
 
     private final NotificationSseService sseService;
+    private final ak.dev.nibras.app.realtime.ws.StompPushService stompPush;
     private final ObjectMapper           objectMapper;
 
     @Override
@@ -43,6 +44,7 @@ public class NotificationRedisSubscriber implements MessageListener {
             Object data = objectMapper.treeToValue(dataNode, Object.class);
 
             sseService.push(userId, eventName, data);
+            stompPush.pushEvent(userId, eventName, data);
             log.debug("[SSE-SUB] Forwarded {} to SSE for user={}", eventName, userId);
 
         } catch (IllegalArgumentException ex) {

@@ -22,6 +22,7 @@ import java.util.UUID;
 public class ChatRedisSubscriber implements MessageListener {
 
     private final ChatSseService sseService;
+    private final ak.dev.nibras.app.realtime.ws.StompPushService stompPush;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -35,6 +36,7 @@ public class ChatRedisSubscriber implements MessageListener {
             JsonNode dataNode = root.has("data") ? root.path("data") : root;
             Object data = objectMapper.treeToValue(dataNode, Object.class);
             sseService.push(userId, eventName, data);
+            stompPush.pushChat(userId, eventName, data);
         } catch (IllegalArgumentException ex) {
             log.warn("[CHAT-SUB] bad userId in channel='{}': {}", channel, ex.getMessage());
         } catch (Exception ex) {
