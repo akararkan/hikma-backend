@@ -126,8 +126,12 @@ public class RedisCacheConfig {
                         // Knowledge taxonomy (topics / madhhabs) — tiny static
                         // vocabularies hit by every profile editor; they change
                         // only via migrations, so an hour of staleness is free.
-                        Map.entry("knowledge-topics",   defaults.entryTtl(Duration.ofHours(1))),
-                        Map.entry("knowledge-madhhabs", defaults.entryTtl(Duration.ofHours(1)))
+                        // ":v2" — entries written before the lists became readable
+                        // (see KnowledgeVocabularyService) must not be read again.
+                        Map.entry("knowledge-topics",   defaults.entryTtl(Duration.ofHours(1))
+                                .computePrefixWith(cacheName -> cacheName + ":v2::")),
+                        Map.entry("knowledge-madhhabs", defaults.entryTtl(Duration.ofHours(1))
+                                .computePrefixWith(cacheName -> cacheName + ":v2::"))
                 ))
                 .build();
     }

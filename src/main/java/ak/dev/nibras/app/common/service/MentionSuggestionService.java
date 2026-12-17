@@ -3,6 +3,8 @@ package ak.dev.nibras.app.common.service;
 import ak.dev.nibras.app.user.entity.User;
 import ak.dev.nibras.app.user.repository.UserRepository;
 import lombok.Builder;
+import lombok.AllArgsConstructor;
+import lombok.NoArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.Cacheable;
@@ -11,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -50,17 +53,18 @@ public class MentionSuggestionService {
                key = "#q + ':' + #limit + ':' + #viewerId",
                unless = "#q == null || #q.isBlank()")
     public List<Suggestion> suggest(String q, int limit, UUID viewerId) {
-        if (q == null) return List.of();
+        if (q == null) return new ArrayList<>();
         String normalized = q.startsWith("@") ? q.substring(1) : q;
         normalized = normalized.trim();
-        if (normalized.length() < 1) return List.of();
+        // ArrayList, not List.of(): the result is cached, and the cache cannot read an immutable list back
+        if (normalized.length() < 1) return new ArrayList<>();
 
         int safe = Math.max(1, Math.min(limit, MAX_LIMIT));
 
         // Over-fetch by 50% so we can drop blocked users without producing
         // a short result set on a single-block edge case.
         List<Object[]> rows = userRepo.findMentionCandidates(normalized, safe + safe / 2);
-        if (rows.isEmpty()) return List.of();
+        if (rows.isEmpty()) return new ArrayList<>();
 
         Map<UUID, Double> scoreById = new HashMap<>(rows.size() * 2);
         for (Object[] row : rows) {
@@ -94,6 +98,8 @@ public class MentionSuggestionService {
     /** Compact payload for a mention picker — avoids streaming the full User entity. */
     @Data
     @Builder
+    @NoArgsConstructor      // the cache reads suggestions back from JSON
+    @AllArgsConstructor
     public static class Suggestion {
         private UUID id;
         private String username;

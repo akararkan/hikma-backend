@@ -9,7 +9,9 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Cached reads of the knowledge taxonomy (topics + madhhabs). These are
@@ -30,9 +32,12 @@ public class KnowledgeVocabularyService {
     public List<Topic> allTopics() {
         // Retired rows leave the pickers but stay findById-resolvable, so
         // existing profile references never orphan (admin soft-retire).
+        // A mutable ArrayList on purpose: the cache serializer writes no type
+        // header for the immutable list Stream.toList() returns, and the entry
+        // then fails to read back (every request for the next hour was a 500).
         return topicRepository.findAll().stream()
                 .filter(t -> t.getArchivedAt() == null)
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     @Cacheable("knowledge-madhhabs")
@@ -40,6 +45,6 @@ public class KnowledgeVocabularyService {
     public List<Madhhab> allMadhhabs() {
         return madhhabRepository.findAll().stream()
                 .filter(m -> m.getArchivedAt() == null)
-                .toList();
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 }
