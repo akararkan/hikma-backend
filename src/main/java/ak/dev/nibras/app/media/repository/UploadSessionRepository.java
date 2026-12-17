@@ -1,7 +1,7 @@
 package ak.dev.nibras.app.media.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
 import ak.dev.nibras.app.media.entity.UploadSession;
-import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -10,7 +10,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface UploadSessionRepository extends JpaRepository<UploadSession, UUID> {
+public interface UploadSessionRepository extends JdbcRepo<UploadSession, UUID> {
 
     Optional<UploadSession> findByIdAndOwnerId(UUID id, UUID ownerId);
 

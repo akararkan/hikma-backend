@@ -1,12 +1,10 @@
 package ak.dev.nibras.app.media.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
-import jakarta.persistence.EmbeddedId;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
@@ -25,9 +23,7 @@ import java.util.UUID;
  * for surfaces that registered a {@code MediaReadyHandler}; read-time hydration
  * surfaces (posts/stories) don't need them.
  */
-@Entity
-@Table(name = "media_attachments",
-       indexes = @Index(name = "idx_media_attachment_asset", columnList = "asset_id"))
+@Table("media_attachments")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -35,22 +31,22 @@ import java.util.UUID;
 @Builder
 public class MediaAttachment {
 
-    @EmbeddedId
+    @Id
     private MediaAttachmentId id;
 
     /** Handler key — matches {@code MediaReadyHandler.surface()} (e.g. CHAT_MESSAGE). */
-    @Column(name = "surface", nullable = false, length = 32)
+    @Column("surface")
     private String surface;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }
 
-    @Embeddable
     @Getter
     @Setter
     @NoArgsConstructor
@@ -58,10 +54,10 @@ public class MediaAttachment {
     @Builder
     @EqualsAndHashCode
     public static class MediaAttachmentId implements Serializable {
-        @Column(name = "asset_id", nullable = false)
+        @Column("asset_id")
         private UUID assetId;
         /** Surface-scoped entity reference (e.g. the chat message id). */
-        @Column(name = "entity_key", nullable = false, length = 128)
+        @Column("entity_key")
         private String entityKey;
     }
 }

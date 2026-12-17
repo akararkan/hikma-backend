@@ -1,28 +1,27 @@
 package ak.dev.nibras.app.email;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
-public interface EmailSendLogRepository extends JpaRepository<EmailSendLog, UUID> {
+public interface EmailSendLogRepository extends JdbcRepo<EmailSendLog, UUID> {
 
-    @Query(value = "SELECT l FROM EmailSendLog l ORDER BY l.createdAt DESC",
-           countQuery = "SELECT COUNT(l) FROM EmailSendLog l")
     Page<EmailSendLog> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     Page<EmailSendLog> findByRecipientIdOrderByCreatedAtDesc(UUID recipientId, Pageable pageable);
 
-    @Query("""
-        SELECT l.outcome, COUNT(l) FROM EmailSendLog l
-        WHERE l.createdAt >= :from AND l.createdAt <= :to
-        GROUP BY l.outcome
-        """)
-    List<Object[]> countByOutcomeBetween(@Param("from") LocalDateTime from,
-                                         @Param("to") LocalDateTime to);
+    @Query(value = """
+            SELECT l.outcome, COUNT(*) FROM email_send_log l
+            WHERE l.created_at >= :from AND l.created_at <= :to
+            GROUP BY l.outcome
+            """, rowMapperClass = ObjectArrayRowMapper.class)
+        List<Object[]> countByOutcomeBetween(@Param("from") LocalDateTime from,
+                                             @Param("to") LocalDateTime to);
 }

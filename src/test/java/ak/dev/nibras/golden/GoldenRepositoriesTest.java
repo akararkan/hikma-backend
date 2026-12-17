@@ -231,6 +231,11 @@ class GoldenRepositoriesTest {
         Throwable root = t;
         while (root.getCause() != null && root.getCause() != root) root = root.getCause();
         String msg = String.valueOf(root.getMessage()).replaceAll("\\s+", " ");
+        if (System.getenv("NIBRAS_GOLDEN_TRACE") != null) {
+            StringBuilder sb = new StringBuilder("[GOLDEN-TRACE] " + root);
+            for (int i = 0; i < Math.min(14, root.getStackTrace().length); i++) sb.append("\n    at ").append(root.getStackTrace()[i]);
+            System.out.println(sb);
+        }
         return root.getClass().getSimpleName() + ": " + (msg.length() > 160 ? msg.substring(0, 160) : msg);
     }
 

@@ -1,9 +1,10 @@
 package ak.dev.nibras.app.media.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.media.entity.MediaAttachment;
 import ak.dev.nibras.app.media.entity.MediaAttachment.MediaAttachmentId;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -12,10 +13,12 @@ import java.util.UUID;
 
 @Repository
 public interface MediaAttachmentRepository
-        extends JpaRepository<MediaAttachment, MediaAttachmentId> {
+        extends JdbcRepo<MediaAttachment, MediaAttachmentId> {
 
-    @Query("SELECT a FROM MediaAttachment a WHERE a.id.assetId = :assetId")
-    List<MediaAttachment> findByIdAssetId(@Param("assetId") UUID assetId);
+    @Query("SELECT * FROM media_attachments WHERE asset_id = :assetId")
+        List<MediaAttachment> findByIdAssetId(@Param("assetId") UUID assetId);
 
-    void deleteByIdAssetId(UUID assetId);
+    @Modifying
+        @Query("DELETE FROM media_attachments WHERE asset_id = :assetId")
+        void deleteByIdAssetId(@Param("assetId") UUID assetId);
 }

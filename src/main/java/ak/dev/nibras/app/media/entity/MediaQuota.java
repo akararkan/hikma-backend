@@ -1,12 +1,9 @@
 package ak.dev.nibras.app.media.entity;
 
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.user.enums.Role;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -19,8 +16,7 @@ import lombok.Setter;
  * the staff tiers stay unlimited. Counted against upload intents since
  * midnight UTC, using declared original sizes.
  */
-@Entity
-@Table(name = "media_quotas")
+@Table("media_quotas")
 @Getter
 @Setter
 @Builder
@@ -29,17 +25,16 @@ import lombok.Setter;
 public class MediaQuota {
 
     @Id
-    @Enumerated(EnumType.STRING)
-    @Column(name = "role", nullable = false, length = 20)
+    @Column("role")
     private Role role;
 
-    @Column(name = "daily_uploads", nullable = false)
+    @Column("daily_uploads")
     private int dailyUploads;
 
-    @Column(name = "daily_bytes", nullable = false)
+    @Column("daily_bytes")
     private long dailyBytes;
 
-    @Column(name = "enabled", nullable = false)
+    @Column("enabled")
     @Builder.Default
     private boolean enabled = true;
 }

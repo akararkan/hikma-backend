@@ -1,6 +1,10 @@
 package ak.dev.nibras.app.common;
 
 import ak.dev.nibras.app.common.enums.AuditAction;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import ak.dev.nibras.app.security.SecurityUtils;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -25,57 +29,91 @@ public abstract class BaseAuditEntity {
 
     @CreatedDate
     @Column(name = "created_at", updatable = false, nullable = false)
+    @org.springframework.data.relational.core.mapping.Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
     @LastModifiedDate
     @Column(name = "updated_at", nullable = false)
+    @org.springframework.data.relational.core.mapping.Column("updated_at")
     private LocalDateTime updatedAt;
 
     // ── Who ───────────────────────────────────────────────────────────────────
 
     @CreatedBy
     @Column(name = "created_by", updatable = false)
+    @org.springframework.data.relational.core.mapping.Column("created_by")
+    @InsertOnlyProperty
     private UUID createdBy;
 
     @LastModifiedBy
     @Column(name = "updated_by")
+    @org.springframework.data.relational.core.mapping.Column("updated_by")
     private UUID updatedBy;
 
     // ── Where (IP + Device) ───────────────────────────────────────────────────
 
     @Column(name = "created_by_ip", updatable = false, length = 45)
+    @org.springframework.data.relational.core.mapping.Column("created_by_ip")
+    @InsertOnlyProperty
     private String createdByIp;
 
     @Column(name = "updated_by_ip", length = 45)
+    @org.springframework.data.relational.core.mapping.Column("updated_by_ip")
     private String updatedByIp;
 
     @Column(name = "created_by_device", updatable = false, length = 300)
+    @org.springframework.data.relational.core.mapping.Column("created_by_device")
+    @InsertOnlyProperty
     private String createdByDevice;
 
     @Column(name = "updated_by_device", length = 300)
+    @org.springframework.data.relational.core.mapping.Column("updated_by_device")
     private String updatedByDevice;
 
     // ── What ──────────────────────────────────────────────────────────────────
 
     @Enumerated(EnumType.STRING)
     @Column(name = "last_action", length = 30)
+    @org.springframework.data.relational.core.mapping.Column("last_action")
     private AuditAction lastAction;
 
     @Column(name = "action_note", length = 500)
+    @org.springframework.data.relational.core.mapping.Column("action_note")
     private String actionNote;
 
     // ── Lifecycle hooks ───────────────────────────────────────────────────────
 
     @PrePersist
+    @BeforeInsert
     protected void onPrePersist() {
+        stamp(true);
         captureRequestContext(true);
         if (lastAction == null) lastAction = AuditAction.CREATE;
     }
 
     @PreUpdate
+    @BeforeUpdate
     protected void onPreUpdate() {
+        stamp(false);
         captureRequestContext(false);
         if (lastAction == null) lastAction = AuditAction.UPDATE;
+    }
+
+    /**
+     * When / who. Same rules Spring Data auditing applies: creation stamps both
+     * pairs, a modification only the "updated" pair, and the acting user is
+     * recorded only when there is one (jobs and consumers have none).
+     */
+    private void stamp(boolean isCreate) {
+        LocalDateTime now = LocalDateTime.now();
+        UUID actor = SecurityUtils.getCurrentUserId().orElse(null);
+        if (isCreate) {
+            if (createdAt == null) createdAt = now;
+            if (createdBy == null) createdBy = actor;
+        }
+        updatedAt = now;
+        if (actor != null) updatedBy = actor;
     }
 
     private void captureRequestContext(boolean isCreate) {

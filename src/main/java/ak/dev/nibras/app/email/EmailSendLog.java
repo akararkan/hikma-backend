@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.email;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,12 +21,7 @@ import java.util.UUID;
  * line — "why didn't I get the email?" was unanswerable, and the admin email
  * health strip had no data.
  */
-@Entity
-@Table(name = "email_send_log",
-        indexes = {
-                @Index(name = "idx_email_log_time", columnList = "created_at"),
-                @Index(name = "idx_email_log_recipient", columnList = "recipient_id, created_at")
-        })
+@Table("email_send_log")
 @Getter
 @Setter
 @Builder
@@ -40,30 +33,31 @@ public class EmailSendLog {
     public enum Outcome {QUEUED, THROTTLED, DISABLED, MUTED, NO_ADDRESS, SKIPPED, FAILED}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "recipient_id")
+    @Column("recipient_id")
     private UUID recipientId;
 
-    @Column(name = "kind", length = 40)
+    @Column("kind")
     private String kind;
 
-    @Column(name = "group_key", length = 160)
+    @Column("group_key")
     private String groupKey;
 
     @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
-    @Column(name = "outcome", nullable = false, length = 16)
+    @Column("outcome")
     private Outcome outcome;
 
-    @Column(name = "error", length = 500)
+    @Column("error")
     private String error;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

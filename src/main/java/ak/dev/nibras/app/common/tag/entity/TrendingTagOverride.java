@@ -1,15 +1,11 @@
 package ak.dev.nibras.app.common.tag.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -26,9 +22,7 @@ import java.util.UUID;
  * {@code TrendingTagJob} on every rebuild, so an override takes effect within
  * one refresh interval (≤10 min) with zero read-path changes.
  */
-@Entity
-@Table(name = "trending_tag_overrides",
-        indexes = @Index(name = "idx_trending_override_active", columnList = "revoked_at, scope"))
+@Table("trending_tag_overrides")
 @Getter
 @Setter
 @Builder
@@ -39,40 +33,40 @@ public class TrendingTagOverride {
     public enum OverrideType {PIN, BAN}
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "tag_normalized", nullable = false, length = 100)
+    @Column("tag_normalized")
     private String tagNormalized;
 
     /** ALL / QUESTION / RESEARCH / POST / REEL — ALL applies to every scope. */
-    @Column(name = "scope", nullable = false, length = 20)
+    @Column("scope")
     private String scope;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "type", nullable = false, length = 10)
+    @Column("type")
     private OverrideType type;
 
-    @Column(name = "pinned_rank")
+    @Column("pinned_rank")
     private Integer pinnedRank;
 
-    @Column(name = "reason", length = 500)
+    @Column("reason")
     private String reason;
 
-    @Column(name = "created_by")
+    @Column("created_by")
     private UUID createdBy;
 
-    @Column(name = "expires_at")
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @Column(name = "revoked_at")
+    @Column("revoked_at")
     private LocalDateTime revokedAt;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

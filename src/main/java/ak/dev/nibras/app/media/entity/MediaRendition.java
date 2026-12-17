@@ -1,6 +1,8 @@
 package ak.dev.nibras.app.media.entity;
 
-import jakarta.persistence.*;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.io.Serializable;
@@ -14,9 +16,7 @@ import java.util.UUID;
  * <p>Labels: {@code 1080p | 720p | 480p | 360p | avif | webp | jpeg | poster |
  * captions | hls | original}.</p>
  */
-@Entity
-@Table(name = "media_renditions",
-       indexes = @Index(name = "idx_rendition_object_key", columnList = "object_key"))
+@Table("media_renditions")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -24,28 +24,27 @@ import java.util.UUID;
 @Builder
 public class MediaRendition {
 
-    @EmbeddedId
+    @Id
     private MediaRenditionId id;
 
-    @Column(name = "object_key", columnDefinition = "text")
+    @Column("object_key")
     private String objectKey;
 
-    @Column(name = "url", columnDefinition = "text")
+    @Column("url")
     private String url;
 
-    @Column(name = "bytes")
+    @Column("bytes")
     private Long bytes;
 
-    @Column(name = "width")
+    @Column("width")
     private Integer width;
 
-    @Column(name = "height")
+    @Column("height")
     private Integer height;
 
-    @Column(name = "mime", length = 64)
+    @Column("mime")
     private String mime;
 
-    @Embeddable
     @Getter
     @Setter
     @NoArgsConstructor
@@ -53,9 +52,9 @@ public class MediaRendition {
     @Builder
     @EqualsAndHashCode
     public static class MediaRenditionId implements Serializable {
-        @Column(name = "media_id", nullable = false)
+        @Column("media_id")
         private UUID mediaId;
-        @Column(name = "label", nullable = false, length = 16)
+        @Column("label")
         private String label;
     }
 }
