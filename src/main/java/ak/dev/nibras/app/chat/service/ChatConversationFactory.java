@@ -33,7 +33,7 @@ public class ChatConversationFactory {
      */
     @Transactional
     public UUID createDirect(UUID creatorId, UUID recipientId, String directKey) {
-        Conversation c = conversationRepo.saveAndFlush(Conversation.builder()
+        Conversation c = conversationRepo.save(Conversation.builder()
                 .type(ConversationType.DIRECT)
                 .ownerId(creatorId)
                 .directKey(directKey)

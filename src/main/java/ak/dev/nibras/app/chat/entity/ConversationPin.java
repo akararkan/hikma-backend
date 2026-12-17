@@ -1,7 +1,10 @@
 package ak.dev.nibras.app.chat.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -13,35 +16,29 @@ import java.util.UUID;
  * are pinned so "show pinned messages" is a cheap relational lookup. Multiple
  * messages may be pinned per conversation (newest pin first).
  */
-@Entity
-@Table(
-    name = "conversation_pins",
-    uniqueConstraints = @UniqueConstraint(name = "uk_pin_conversation_message",
-                                          columnNames = {"conversation_id", "message_id"}),
-    indexes = @Index(name = "idx_pin_conversation", columnList = "conversation_id")
-)
+@Table("conversation_pins")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ConversationPin extends BaseAuditEntity {
+public class ConversationPin extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
-    @Column(name = "message_id", nullable = false)
+    @Column("message_id")
     private long messageId;
 
-    @Column(name = "pinned_by", nullable = false)
+    @Column("pinned_by")
     private UUID pinnedBy;
 
-    @Column(name = "pinned_at", nullable = false)
+    @Column("pinned_at")
     @Builder.Default
     private LocalDateTime pinnedAt = LocalDateTime.now();
 }

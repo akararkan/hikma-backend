@@ -23,6 +23,8 @@ public class JdbcConfig extends AbstractJdbcConfiguration {
             ak.dev.nibras.app.settings.core.entity.MessageSettings.class,
             ak.dev.nibras.app.settings.core.entity.MediaSettings.class,
             ak.dev.nibras.app.settings.privacy.entity.PrivacyPolicyDocument.class,
+            ak.dev.nibras.app.chat.dto.GroupSettings.class,
+            ak.dev.nibras.app.chat.entity.MediaRefList.class,
     };
 
     @Override

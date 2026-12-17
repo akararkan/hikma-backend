@@ -1,7 +1,9 @@
 package ak.dev.nibras.app.chat.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.chat.entity.ConversationInvite;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -10,12 +12,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface ConversationInviteRepository extends JpaRepository<ConversationInvite, UUID> {
+public interface ConversationInviteRepository extends JdbcRepo<ConversationInvite, UUID> {
 
     Optional<ConversationInvite> findByTokenHash(String tokenHash);
 
-    @Query("SELECT i FROM ConversationInvite i WHERE i.conversationId = :conversationId AND i.revoked = false")
-    List<ConversationInvite> findByConversationIdAndRevokedFalse(@Param("conversationId") UUID conversationId);
+    List<ConversationInvite> findByConversationIdAndRevokedFalse(UUID conversationId);
 
     /**
      * Atomically consume one use iff the link is still usable (not revoked, not
@@ -25,21 +26,21 @@ public interface ConversationInviteRepository extends JpaRepository<Conversation
      */
     @Modifying
     @Query("""
-        UPDATE ConversationInvite i SET i.useCount = i.useCount + 1
-         WHERE i.id = :id
-           AND i.revoked = false
-           AND (i.expiresAt IS NULL OR i.expiresAt > CURRENT_TIMESTAMP)
-           AND (i.maxUses IS NULL OR i.useCount < i.maxUses)
+        UPDATE conversation_invites SET use_count = use_count + 1
+         WHERE id = :id
+           AND revoked = false
+           AND (expires_at IS NULL OR expires_at > LOCALTIMESTAMP)
+           AND (max_uses IS NULL OR use_count < max_uses)
         """)
     int consumeUse(@Param("id") UUID id);
 
     @Modifying
-    @Query("UPDATE ConversationInvite i SET i.revoked = true WHERE i.conversationId = :cid AND i.revoked = false")
+    @Query("UPDATE conversation_invites SET revoked = true WHERE conversation_id = :cid AND revoked = false")
     void revokeAllForConversation(@Param("cid") UUID conversationId);
 
     /** Whole-conversation purge (ConversationPurgeJob) only — hard delete, unlike
      *  the soft {@link #revokeAllForConversation} the leave/kick paths use. */
     @Modifying
-    @Query("DELETE FROM ConversationInvite i WHERE i.conversationId = :cid")
+    @Query("DELETE FROM conversation_invites WHERE conversation_id = :cid")
     int deleteAllForConversation(@Param("cid") UUID conversationId);
 }

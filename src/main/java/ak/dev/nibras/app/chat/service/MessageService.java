@@ -538,9 +538,7 @@ public class MessageService {
                 .orElseThrow(() -> new ForbiddenException(
                         ChatMessages.NOT_A_MEMBER_MSG, ChatMessages.NOT_A_MEMBER));
         if (hiddenRepo.existsByUserIdAndMessageId(userId, messageId)) return; // idempotent
-        hiddenRepo.save(ak.dev.nibras.app.chat.entity.HiddenMessage.builder()
-                .userId(userId).messageId(messageId).conversationId(m.getConversationId())
-                .build());
+        hiddenRepo.insert(ak.dev.nibras.app.chat.entity.HiddenMessage.of(userId, messageId, m.getConversationId()));
     }
 
     // ── PIN / UNPIN ──────────────────────────────────────────────────────────────────

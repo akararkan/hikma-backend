@@ -1,10 +1,16 @@
 package ak.dev.nibras.app.chat.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
+import java.util.List;
+import java.time.LocalDateTime;
 import ak.dev.nibras.app.chat.entity.MessageRequest;
 import ak.dev.nibras.app.chat.enums.MessageRequestStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -12,41 +18,48 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface MessageRequestRepository extends JpaRepository<MessageRequest, UUID> {
+public interface MessageRequestRepository extends JdbcRepo<MessageRequest, UUID> {
 
     Optional<MessageRequest> findByRecipientIdAndRequesterId(UUID recipientId, UUID requesterId);
 
     Optional<MessageRequest> findByConversationId(UUID conversationId);
 
+    default Page<MessageRequest> findInbox(UUID recipientId, MessageRequestStatus status, Pageable pageable) {
+        return Paging.of(pageable,
+                findInboxRows(recipientId, status, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countByRecipientIdAndStatus(recipientId, status));
+    }
+
     @Query("""
-        SELECT r FROM MessageRequest r
-        WHERE r.recipientId = :uid AND r.status = :status
-        ORDER BY r.createdAt DESC
+        SELECT * FROM message_requests
+        WHERE recipient_id = :uid AND status = :status
+        ORDER BY created_at DESC
+        LIMIT :limit OFFSET :offset
         """)
-    Page<MessageRequest> findInbox(@Param("uid") UUID recipientId,
-                                   @Param("status") MessageRequestStatus status,
-                                   Pageable pageable);
+    List<MessageRequest> findInboxRows(@Param("uid") UUID recipientId,
+                                       @Param("status") MessageRequestStatus status,
+                                       @Param("limit") int limit, @Param("offset") long offset);
 
     long countByRecipientIdAndStatus(UUID recipientId, MessageRequestStatus status);
 
     @Modifying
-    @Query("UPDATE MessageRequest r SET r.messageCount = r.messageCount + 1 WHERE r.id = :id")
+    @Query("UPDATE message_requests SET message_count = message_count + 1 WHERE id = :id")
     void incrementMessageCount(@Param("id") UUID id);
 
     // ── Admin quarantine stats ────────────────────────────────────────────
 
-    @Query("SELECT COUNT(r) FROM MessageRequest r WHERE r.status = :status")
-    long countByStatus(@Param("status") ak.dev.nibras.app.chat.enums.MessageRequestStatus status);
+    long countByStatus(ak.dev.nibras.app.chat.enums.MessageRequestStatus status);
 
     /** All-time totals per status in one scan (admin funnel). */
-    @Query("SELECT r.status, COUNT(r) FROM MessageRequest r GROUP BY r.status")
+    @Query(value = "SELECT status, COUNT(*) FROM message_requests GROUP BY status",
+           rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> countGroupedByStatus();
 
-    @Query("""
-        SELECT r.status, COUNT(r) FROM MessageRequest r
-        WHERE r.createdAt >= :from AND r.createdAt <= :to
-        GROUP BY r.status
-        """)
+    @Query(value = """
+        SELECT status, COUNT(*) FROM message_requests
+        WHERE created_at >= :from AND created_at <= :to
+        GROUP BY status
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> countByStatusBetween(@Param("from") java.time.LocalDateTime from,
                                                   @Param("to") java.time.LocalDateTime to);
 
@@ -58,11 +71,11 @@ public interface MessageRequestRepository extends JpaRepository<MessageRequest, 
         GROUP BY r.requester_id
         ORDER BY blocked_by DESC
         LIMIT :limit
-        """, nativeQuery = true)
+        """, rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> topBlockedRequesters(@Param("limit") int limit);
 
     /** Whole-conversation purge (ConversationPurgeJob) only. */
     @Modifying
-    @Query("DELETE FROM MessageRequest r WHERE r.conversationId = :cid")
+    @Query("DELETE FROM message_requests WHERE conversation_id = :cid")
     int deleteAllForConversation(@Param("cid") UUID conversationId);
 }

@@ -1,11 +1,12 @@
 package ak.dev.nibras.app.chat.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.chat.dto.request.MediaRefDto;
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
 
 import java.util.List;
 import java.util.UUID;
@@ -14,40 +15,51 @@ import java.util.UUID;
  * A per-user unsent draft for one conversation (Telegram drafts). One row per
  * (user, conversation); saving overwrites, sending/clearing deletes.
  */
-@Entity
-@Table(
-    name = "conversation_drafts",
-    uniqueConstraints = @UniqueConstraint(name = "uk_draft_member",
-                                          columnNames = {"user_id", "conversation_id"}),
-    indexes = @Index(name = "idx_draft_user", columnList = "user_id")
-)
+@Table("conversation_drafts")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ConversationDraft extends BaseAuditEntity {
+public class ConversationDraft extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
-    @Column(name = "body", columnDefinition = "TEXT")
+    @Column("body")
     private String body;
 
     /** Pre-uploaded attachments waiting in the draft. */
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "media", columnDefinition = "jsonb")
-    private List<MediaRefDto> media;
+    @Column("media")
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private MediaRefList media;
 
     /** Snowflake id of the message being replied to, carried by the draft. */
-    @Column(name = "reply_to_id")
+    @Column("reply_to_id")
     private Long replyToId;
+
+    public List<MediaRefDto> getMedia() {
+        return media == null ? null : media.items();
+    }
+
+    public void setMedia(List<MediaRefDto> media) {
+        this.media = MediaRefList.of(media);
+    }
+
+    /** Lets {@code builder().media(list)} keep taking the plain list. */
+    public static class ConversationDraftBuilder {
+        public ConversationDraftBuilder media(List<MediaRefDto> media) {
+            this.media = MediaRefList.of(media);
+            return this;
+        }
+    }
 }

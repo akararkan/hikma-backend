@@ -1,9 +1,12 @@
 package ak.dev.nibras.app.chat.entity;
 
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.chat.enums.MemberRole;
 import ak.dev.nibras.app.chat.enums.MemberStatus;
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -19,74 +22,57 @@ import java.util.UUID;
  * key is a plain column (the {@code User} entity is never needed for a member
  * row — only its id).</p>
  */
-@Entity
-@Table(
-    name = "conversation_members",
-    indexes = {
-        // The inbox query: "my conversations, newest first" scans by user_id.
-        @Index(name = "idx_member_inbox", columnList = "user_id, archived"),
-        @Index(name = "idx_member_conversation", columnList = "conversation_id")
-    }
-)
+@Table("conversation_members")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ConversationMember extends BaseAuditEntity {
+public class ConversationMember extends AuditedAggregate {
 
-    @EmbeddedId
+    @Id
     private ConversationMemberId id;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @MapsId("conversationId")
-    @JoinColumn(name = "conversation_id",
-                foreignKey = @ForeignKey(name = "fk_member_conversation"))
-    private Conversation conversation;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "role", nullable = false, length = 8)
+    @Column("role")
     @Builder.Default
     private MemberRole role = MemberRole.MEMBER;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 10)
+    @Column("status")
     @Builder.Default
     private MemberStatus status = MemberStatus.ACTIVE;
 
     /** High-water read marker — Snowflake id of the last message this user read. */
-    @Column(name = "last_read_message_id", nullable = false)
+    @Column("last_read_message_id")
     @Builder.Default
     private long lastReadMessageId = 0L;
 
     /** High-water DELIVERED marker — Snowflake id of the last message that reached
      *  this user's device (advanced by {@code /delivered}). Drives the DM double-tick. */
-    @Column(name = "last_delivered_message_id", nullable = false,
-            columnDefinition = "bigint not null default 0")
+    @Column("last_delivered_message_id")
     @Builder.Default
     private long lastDeliveredMessageId = 0L;
 
-    @Column(name = "unread_count", nullable = false)
+    @Column("unread_count")
     @Builder.Default
     private int unreadCount = 0;
 
     /** User explicitly "marked as unread" (WhatsApp/Telegram) — keeps the chat
      *  flagged unread in the inbox even when the read marker is current, until it
      *  is next opened/read. */
-    @Column(name = "marked_unread", nullable = false,
-            columnDefinition = "boolean not null default false")
+    @Column("marked_unread")
     @Builder.Default
     private boolean markedUnread = false;
 
     /** Null = not muted. Mute suppresses push but NOT the unread count. */
-    @Column(name = "muted_until")
+    @Column("muted_until")
     private LocalDateTime mutedUntil;
 
-    @Column(name = "pinned", nullable = false)
+    @Column("pinned")
     @Builder.Default
     private boolean pinned = false;
 
-    @Column(name = "archived", nullable = false)
+    @Column("archived")
     @Builder.Default
     private boolean archived = false;
 
@@ -99,8 +85,7 @@ public class ConversationMember extends BaseAuditEntity {
      * {@code ddl-auto=update} add the column to an existing table and back-fill
      * old rows to 0.
      */
-    @Column(name = "cleared_before_message_id", nullable = false,
-            columnDefinition = "bigint not null default 0")
+    @Column("cleared_before_message_id")
     @Builder.Default
     private long clearedBeforeMessageId = 0L;
 
@@ -116,16 +101,17 @@ public class ConversationMember extends BaseAuditEntity {
      * WHERE cleared_before_message_id > 0}) or they pop back into inboxes as
      * empty rows.
      */
-    @Column(name = "deleted_at")
+    @Column("deleted_at")
     private LocalDateTime deletedAt;
 
-    @Column(name = "joined_at", nullable = false, updatable = false)
+    @Column("joined_at")
+    @InsertOnlyProperty
     @Builder.Default
     private LocalDateTime joinedAt = LocalDateTime.now();
 
     /** How this member arrived: OWNER | INVITE_LINK | ADDED_BY_ADMIN.
      *  Null on legacy rows. */
-    @Column(name = "join_source", length = 20)
+    @Column("join_source")
     private String joinSource;
 
     public boolean isActive()      { return status == MemberStatus.ACTIVE; }
@@ -142,7 +128,6 @@ public class ConversationMember extends BaseAuditEntity {
     public static ConversationMember of(Conversation c, UUID userId, MemberRole role, String joinSource) {
         return ConversationMember.builder()
                 .id(new ConversationMemberId(c.getId(), userId))
-                .conversation(c)
                 .role(role)
                 .status(MemberStatus.ACTIVE)
                 .joinedAt(LocalDateTime.now())

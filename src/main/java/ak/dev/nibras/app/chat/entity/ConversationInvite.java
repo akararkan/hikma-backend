@@ -1,7 +1,10 @@
 package ak.dev.nibras.app.chat.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -14,47 +17,42 @@ import java.util.UUID;
  * chars of UUID entropy, so an unsalted digest is not brute-forceable). Revoking rotates the token by
  * marking this row revoked and (optionally) issuing a new one.
  */
-@Entity
-@Table(
-    name = "conversation_invites",
-    uniqueConstraints = @UniqueConstraint(name = "uk_invite_token_hash", columnNames = "token_hash"),
-    indexes = @Index(name = "idx_invite_conversation", columnList = "conversation_id")
-)
+@Table("conversation_invites")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ConversationInvite extends BaseAuditEntity {
+public class ConversationInvite extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
     /** SHA-256 hash of the opaque token. */
-    @Column(name = "token_hash", nullable = false, length = 64)
+    @Column("token_hash")
     private String tokenHash;
 
-    @Column(name = "created_by_user", nullable = false)
+    @Column("created_by_user")
     private UUID createdByUser;
 
     /** Null = never expires. */
-    @Column(name = "expires_at")
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
     /** Null = unlimited uses. */
-    @Column(name = "max_uses")
+    @Column("max_uses")
     private Integer maxUses;
 
-    @Column(name = "use_count", nullable = false)
+    @Column("use_count")
     @Builder.Default
     private int useCount = 0;
 
-    @Column(name = "revoked", nullable = false)
+    @Column("revoked")
     @Builder.Default
     private boolean revoked = false;
 

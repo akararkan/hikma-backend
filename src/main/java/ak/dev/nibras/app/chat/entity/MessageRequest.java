@@ -1,8 +1,11 @@
 package ak.dev.nibras.app.chat.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.chat.enums.MessageRequestStatus;
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.util.UUID;
@@ -12,51 +15,42 @@ import java.util.UUID;
  * you are not connected to. Exactly one pending row per (recipient, requester)
  * is enforced by the unique constraint, which is the anti-spam backbone.
  */
-@Entity
-@Table(
-    name = "message_requests",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uk_message_request_pair",
-        columnNames = {"recipient_id", "requester_id"}
-    ),
-    indexes = @Index(name = "idx_request_inbox", columnList = "recipient_id, status, created_at DESC")
-)
+@Table("message_requests")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class MessageRequest extends BaseAuditEntity {
+public class MessageRequest extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
     /** Who sent the first message. */
-    @Column(name = "requester_id", nullable = false)
+    @Column("requester_id")
     private UUID requesterId;
 
     /** Who must accept. */
-    @Column(name = "recipient_id", nullable = false)
+    @Column("recipient_id")
     private UUID recipientId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 10)
+    @Column("status")
     @Builder.Default
     private MessageRequestStatus status = MessageRequestStatus.PENDING;
 
-    @Column(name = "first_message_id", nullable = false)
+    @Column("first_message_id")
     private long firstMessageId;
 
     /**
      * Count of messages the stranger has sent into this un-accepted thread — used
      * to cap pre-acceptance spam (further sends blocked once the cap is hit).
      */
-    @Column(name = "message_count", nullable = false)
+    @Column("message_count")
     @Builder.Default
     private int messageCount = 1;
 }

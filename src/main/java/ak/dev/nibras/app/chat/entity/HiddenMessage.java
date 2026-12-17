@@ -1,45 +1,51 @@
 package ak.dev.nibras.app.chat.entity;
 
-import jakarta.persistence.*;
-import lombok.*;
+import lombok.AllArgsConstructor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.relational.core.mapping.Table;
 
 import java.io.Serializable;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 /**
- * A message a user has "deleted for me" (WhatsApp "Delete for me"). Per-user
- * hide of a single message — the message stays in the timeline for everyone
- * else. The read path filters these ids out for the owning user.
- *
- * <p>Composite key (user_id, message_id). Kept deliberately lean (no audit
- * columns) — it is a high-cardinality tombstone set, not a domain entity.</p>
+ * "Delete for me" marker: this user no longer sees this message, everyone else
+ * still does. Composite key {@code (user_id, message_id)}.
  */
-@Entity
-@Table(name = "hidden_messages",
-       indexes = @Index(name = "idx_hidden_user", columnList = "user_id"))
+@Table("hidden_messages")
 @Getter
 @Setter
 @NoArgsConstructor
-@AllArgsConstructor
-@Builder
-@IdClass(HiddenMessage.Key.class)
 public class HiddenMessage {
 
     @Id
-    @Column(name = "user_id", nullable = false)
-    private UUID userId;
+    private Key id;
 
-    @Id
-    @Column(name = "message_id", nullable = false)
-    private long messageId;
-
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
-    @Column(name = "hidden_at", nullable = false)
-    @Builder.Default
+    @Column("hidden_at")
     private LocalDateTime hiddenAt = LocalDateTime.now();
+
+    public static HiddenMessage of(UUID userId, long messageId, UUID conversationId) {
+        HiddenMessage hidden = new HiddenMessage();
+        hidden.setId(new Key(userId, messageId));
+        hidden.setConversationId(conversationId);
+        return hidden;
+    }
+
+    public UUID getUserId() {
+        return id.getUserId();
+    }
+
+    public long getMessageId() {
+        return id.getMessageId();
+    }
 
     @Getter
     @Setter
@@ -47,7 +53,9 @@ public class HiddenMessage {
     @AllArgsConstructor
     @EqualsAndHashCode
     public static class Key implements Serializable {
+        @Column("user_id")
         private UUID userId;
+        @Column("message_id")
         private long messageId;
     }
 }

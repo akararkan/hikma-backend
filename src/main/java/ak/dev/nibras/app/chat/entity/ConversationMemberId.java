@@ -1,7 +1,6 @@
 package ak.dev.nibras.app.chat.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Embeddable;
+import org.springframework.data.relational.core.mapping.Column;
 import lombok.*;
 
 import java.io.Serializable;
@@ -11,7 +10,6 @@ import java.util.UUID;
  * Composite primary key for {@link ConversationMember} — one row per
  * (conversation, user).
  */
-@Embeddable
 @Getter
 @Setter
 @NoArgsConstructor
@@ -19,9 +17,9 @@ import java.util.UUID;
 @EqualsAndHashCode
 public class ConversationMemberId implements Serializable {
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 }

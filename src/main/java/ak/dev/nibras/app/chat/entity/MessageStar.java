@@ -1,7 +1,10 @@
 package ak.dev.nibras.app.chat.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -12,35 +15,29 @@ import java.util.UUID;
  * "Saved"). Per-user; the same message can be starred by many users. Relational
  * so "my starred messages" is a cheap indexed Postgres query.
  */
-@Entity
-@Table(
-    name = "message_stars",
-    uniqueConstraints = @UniqueConstraint(name = "uk_star_user_message",
-                                          columnNames = {"user_id", "message_id"}),
-    indexes = @Index(name = "idx_star_user", columnList = "user_id, starred_at DESC")
-)
+@Table("message_stars")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class MessageStar extends BaseAuditEntity {
+public class MessageStar extends AuditedAggregate {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Column(name = "conversation_id", nullable = false)
+    @Column("conversation_id")
     private UUID conversationId;
 
-    @Column(name = "message_id", nullable = false)
+    @Column("message_id")
     private long messageId;
 
-    @Column(name = "starred_at", nullable = false)
+    @Column("starred_at")
     @Builder.Default
     private LocalDateTime starredAt = LocalDateTime.now();
 }

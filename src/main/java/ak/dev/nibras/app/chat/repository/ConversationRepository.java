@@ -1,10 +1,14 @@
 package ak.dev.nibras.app.chat.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import ak.dev.nibras.app.chat.entity.Conversation;
 import ak.dev.nibras.app.chat.enums.ConversationType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -14,7 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface ConversationRepository extends JpaRepository<Conversation, UUID> {
+public interface ConversationRepository extends JdbcRepo<Conversation, UUID> {
 
     /** Race-safe DM lookup — the {@code UNIQUE(direct_key)} constraint is the arbiter. */
     Optional<Conversation> findByDirectKey(String directKey);
@@ -27,12 +31,12 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      */
     @Modifying
     @Query("""
-        UPDATE Conversation c
-           SET c.lastMessageId = :messageId,
-               c.lastMessageAt = :at,
-               c.lastMessagePreview = :preview
-         WHERE c.id = :id
-           AND (c.lastMessageId IS NULL OR c.lastMessageId < :messageId)
+        UPDATE conversations
+           SET last_message_id = :messageId,
+               last_message_at = :at,
+               last_message_preview = :preview
+         WHERE id = :id
+           AND (last_message_id IS NULL OR last_message_id < :messageId)
         """)
     int advanceLastMessage(@Param("id") UUID id,
                            @Param("messageId") long messageId,
@@ -46,11 +50,11 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      * {@code last_message_id = :messageId} guard makes it a no-op once a newer
      * message has taken the pointer.
      */
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Modifying
     @Query("""
-        UPDATE Conversation c
-           SET c.lastMessagePreview = :preview
-         WHERE c.id = :id AND c.lastMessageId = :messageId
+        UPDATE conversations
+           SET last_message_preview = :preview
+         WHERE id = :id AND last_message_id = :messageId
         """)
     int refreshLastMessagePreview(@Param("id") UUID id,
                                   @Param("messageId") long messageId,
@@ -63,14 +67,14 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      * a subsequent read (the response's {@code conversationService.get(...)}) sees
      * the fresh count rather than a stale cached row.
      */
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("UPDATE Conversation c SET c.memberCount = c.memberCount + :delta WHERE c.id = :id")
+    @Modifying
+    @Query("UPDATE conversations SET member_count = member_count + :delta WHERE id = :id")
     void adjustMemberCount(@Param("id") UUID id, @Param("delta") int delta);
 
     /** Bulk soft-delete — used where the caller also issued a bulk count update in
      *  the same tx, so a full-entity {@code save()} would overwrite it with a stale row. */
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("UPDATE Conversation c SET c.deletedAt = :at WHERE c.id = :id")
+    @Modifying
+    @Query("UPDATE conversations SET deleted_at = :at WHERE id = :id")
     void softDelete(@Param("id") UUID id, @Param("at") LocalDateTime at);
 
     // ── Hard-delete purge (ConversationPurgeJob) ─────────────────────────────────
@@ -82,48 +86,65 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      * {@code deletedAt}; the {@code EXISTS} guard keeps a memberless orphan row
      * from qualifying vacuously.
      */
+    default List<UUID> findFullyDeletedDirectIds(Pageable pageable) {
+        return findFullyDeletedDirectIdRows(Paging.limit(pageable), Paging.offset(pageable));
+    }
+
     @Query("""
-        SELECT c.id FROM Conversation c
-        WHERE c.type = ak.dev.nibras.app.chat.enums.ConversationType.DIRECT
-          AND c.deletedAt IS NULL
+        SELECT c.id FROM conversations c
+        WHERE c.type = 'DIRECT'
+          AND c.deleted_at IS NULL
           AND EXISTS (
-              SELECT 1 FROM ConversationMember any_m
-              WHERE any_m.id.conversationId = c.id)
+              SELECT 1 FROM conversation_members any_m
+              WHERE any_m.conversation_id = c.id)
           AND NOT EXISTS (
-              SELECT 1 FROM ConversationMember m
-              WHERE m.id.conversationId = c.id
-                AND (m.deletedAt IS NULL
-                     OR (c.lastMessageId IS NOT NULL AND c.lastMessageId > m.clearedBeforeMessageId)))
+              SELECT 1 FROM conversation_members m
+              WHERE m.conversation_id = c.id
+                AND (m.deleted_at IS NULL
+                     OR (c.last_message_id IS NOT NULL AND c.last_message_id > m.cleared_before_message_id)))
           AND NOT EXISTS (
-              SELECT 1 FROM ScheduledMessage s
-              WHERE s.conversationId = c.id
-                AND s.status = ak.dev.nibras.app.chat.enums.ScheduledMessageStatus.PENDING)
+              SELECT 1 FROM scheduled_messages s
+              WHERE s.conversation_id = c.id
+                AND s.status = 'PENDING')
+        LIMIT :limit OFFSET :offset
         """)
-    List<UUID> findFullyDeletedDirectIds(Pageable pageable);
+    List<UUID> findFullyDeletedDirectIdRows(@Param("limit") int limit, @Param("offset") long offset);
 
     /** Retired DMs whose grace has elapsed — the storage-purge slice, oldest first. */
+    default List<Conversation> findRetiredDirectsBefore(LocalDateTime cutoff, Pageable pageable) {
+        return findRetiredDirectRows(cutoff, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
     @Query("""
-        SELECT c FROM Conversation c
-        WHERE c.type = ak.dev.nibras.app.chat.enums.ConversationType.DIRECT
-          AND c.deletedAt IS NOT NULL AND c.deletedAt < :cutoff
-        ORDER BY c.deletedAt ASC
+        SELECT * FROM conversations
+        WHERE type = 'DIRECT'
+          AND deleted_at IS NOT NULL AND deleted_at < :cutoff
+        ORDER BY deleted_at ASC
+        LIMIT :limit OFFSET :offset
         """)
-    List<Conversation> findRetiredDirectsBefore(@Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+    List<Conversation> findRetiredDirectRows(@Param("cutoff") LocalDateTime cutoff,
+                                             @Param("limit") int limit, @Param("offset") long offset);
 
     /** Owner-deleted GROUPs whose grace has elapsed, oldest first. */
+    default List<Conversation> findRetiredRoomsBefore(LocalDateTime cutoff, Pageable pageable) {
+        return findRetiredRoomRows(cutoff, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
     @Query("""
-        SELECT c FROM Conversation c
-        WHERE c.type <> ak.dev.nibras.app.chat.enums.ConversationType.DIRECT
-          AND c.deletedAt IS NOT NULL AND c.deletedAt < :cutoff
-        ORDER BY c.deletedAt ASC
+        SELECT * FROM conversations
+        WHERE type <> 'DIRECT'
+          AND deleted_at IS NOT NULL AND deleted_at < :cutoff
+        ORDER BY deleted_at ASC
+        LIMIT :limit OFFSET :offset
         """)
-    List<Conversation> findRetiredRoomsBefore(@Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+    List<Conversation> findRetiredRoomRows(@Param("cutoff") LocalDateTime cutoff,
+                                           @Param("limit") int limit, @Param("offset") long offset);
 
     /** Guarded retire (phase-1 stamp): the eligibility was re-checked in this
      *  transaction; the {@code deletedAt IS NULL} guard closes the last window
      *  against a concurrent owner delete taking the same row. */
     @Modifying
-    @Query("UPDATE Conversation c SET c.deletedAt = :at WHERE c.id = :id AND c.deletedAt IS NULL")
+    @Query("UPDATE conversations SET deleted_at = :at WHERE id = :id AND deleted_at IS NULL")
     int retire(@Param("id") UUID id, @Param("at") LocalDateTime at);
 
     /**
@@ -144,13 +165,13 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      * thread whose storage is being irreversibly destroyed.</p>
      */
     @org.springframework.transaction.annotation.Transactional
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Modifying
     @Query("""
-        UPDATE Conversation c SET c.deletedAt = null
-        WHERE c.id = :id
-          AND c.type = ak.dev.nibras.app.chat.enums.ConversationType.DIRECT
-          AND c.deletedAt IS NOT NULL
-          AND c.directKey IS NOT NULL
+        UPDATE conversations SET deleted_at = NULL
+        WHERE id = :id
+          AND type = 'DIRECT'
+          AND deleted_at IS NOT NULL
+          AND direct_key IS NOT NULL
         """)
     int reviveRetiredDirect(@Param("id") UUID id);
 
@@ -160,36 +181,45 @@ public interface ConversationRepository extends JpaRepository<Conversation, UUID
      * {@link #reviveRetiredDirect} — the lock makes the revive wait, observe the
      * deletion, update 0 rows, and fall through to a fresh create.
      */
-    @Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT c FROM Conversation c WHERE c.id = :id")
+    /** Row lock ({@code FOR UPDATE}) — held until the surrounding transaction ends. */
+    @Query("SELECT * FROM conversations WHERE id = :id FOR UPDATE")
     Optional<Conversation> lockById(@Param("id") UUID id);
 
     // ── Admin directory ───────────────────────────────────────────────────
     // Metadata browse: projections built from these NEVER include
     // last_message_preview (the known metadata→content leak edge).
 
-    @Query(value = """
-        SELECT c FROM Conversation c
-        WHERE (:type IS NULL OR c.type = :type)
-          AND (:q IS NULL OR LOWER(c.title) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%')))
-          AND (:includeDeleted = TRUE OR c.deletedAt IS NULL)
-          AND (:ownerId IS NULL OR c.ownerId = :ownerId)
-        ORDER BY c.createdAt DESC
-        """,
-        countQuery = """
-        SELECT COUNT(c) FROM Conversation c
-        WHERE (:type IS NULL OR c.type = :type)
-          AND (:q IS NULL OR LOWER(c.title) LIKE LOWER(CONCAT('%', CAST(:q AS string), '%')))
-          AND (:includeDeleted = TRUE OR c.deletedAt IS NULL)
-          AND (:ownerId IS NULL OR c.ownerId = :ownerId)
-        """)
-    Page<Conversation> adminBrowse(@Param("type") ConversationType type,
-                                   @Param("q") String q,
-                                   @Param("includeDeleted") boolean includeDeleted,
-                                   @Param("ownerId") UUID ownerId,
-                                   Pageable pageable);
+    default Page<Conversation> adminBrowse(ConversationType type, String q, boolean includeDeleted,
+                                           UUID ownerId, Pageable pageable) {
+        return Paging.of(pageable,
+                adminBrowseRows(type, q, includeDeleted, ownerId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> adminBrowseCount(type, q, includeDeleted, ownerId));
+    }
+
+    /** Optional filters: a NULL parameter switches its predicate off (the casts give NULLs a type). */
+    String ADMIN_BROWSE_WHERE = """
+        WHERE (CAST(:type AS text) IS NULL OR c.type = :type)
+          AND (CAST(:q AS text) IS NULL OR LOWER(c.title) LIKE LOWER('%' || CAST(:q AS text) || '%'))
+          AND (:includeDeleted = TRUE OR c.deleted_at IS NULL)
+          AND (CAST(:ownerId AS uuid) IS NULL OR c.owner_id = :ownerId)
+        """;
+
+    @Query("SELECT c.* FROM conversations c " + ADMIN_BROWSE_WHERE
+            + " ORDER BY c.created_at DESC LIMIT :limit OFFSET :offset")
+    List<Conversation> adminBrowseRows(@Param("type") ConversationType type,
+                                       @Param("q") String q,
+                                       @Param("includeDeleted") boolean includeDeleted,
+                                       @Param("ownerId") UUID ownerId,
+                                       @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM conversations c " + ADMIN_BROWSE_WHERE)
+    long adminBrowseCount(@Param("type") ConversationType type,
+                          @Param("q") String q,
+                          @Param("includeDeleted") boolean includeDeleted,
+                          @Param("ownerId") UUID ownerId);
 
     /** Live totals for every type in one scan (admin overview tiles). */
-    @Query("SELECT c.type, COUNT(c) FROM Conversation c WHERE c.deletedAt IS NULL GROUP BY c.type")
+    @Query(value = "SELECT type, COUNT(*) FROM conversations WHERE deleted_at IS NULL GROUP BY type",
+           rowMapperClass = ObjectArrayRowMapper.class)
     java.util.List<Object[]> countLiveGroupedByType();
 }

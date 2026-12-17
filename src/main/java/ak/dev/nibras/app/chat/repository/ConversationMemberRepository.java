@@ -1,11 +1,18 @@
 package ak.dev.nibras.app.chat.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import ak.dev.nibras.app.common.jdbc.Paging;
+import ak.dev.nibras.app.common.jdbc.Sql;
+import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Query;
+import org.springframework.data.jdbc.repository.query.Modifying;
+import java.util.Collection;
+import java.time.LocalDateTime;
 import ak.dev.nibras.app.chat.entity.ConversationMember;
 import ak.dev.nibras.app.chat.entity.ConversationMemberId;
 import ak.dev.nibras.app.chat.enums.MemberStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -15,12 +22,9 @@ import java.util.UUID;
 
 @Repository
 public interface ConversationMemberRepository
-        extends JpaRepository<ConversationMember, ConversationMemberId> {
+        extends JdbcRepo<ConversationMember, ConversationMemberId> {
 
-    @Query("""
-        SELECT m FROM ConversationMember m
-        WHERE m.id.conversationId = :cid AND m.id.userId = :uid
-        """)
+    @Query("SELECT * FROM conversation_members WHERE conversation_id = :cid AND user_id = :uid")
     Optional<ConversationMember> findMember(@Param("cid") UUID conversationId,
                                             @Param("uid") UUID userId);
 
@@ -33,134 +37,142 @@ public interface ConversationMemberRepository
      * are excluded here — they live in the separate Requests inbox until I accept.
      * The requester keeps seeing the thread in their normal inbox.</p>
      */
-    @Query(value = """
-        SELECT m FROM ConversationMember m
-        JOIN FETCH m.conversation c
-        WHERE m.id.userId = :uid
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND m.archived = false
-          AND c.deletedAt IS NULL
-          AND (m.deletedAt IS NULL
-               OR (c.lastMessageId IS NOT NULL AND c.lastMessageId > m.clearedBeforeMessageId))
-          AND NOT EXISTS (
-              SELECT 1 FROM MessageRequest r
-              WHERE r.conversationId = c.id
-                AND r.recipientId = :uid
-                AND r.status = ak.dev.nibras.app.chat.enums.MessageRequestStatus.PENDING)
-        ORDER BY m.pinned DESC, c.lastMessageAt DESC NULLS LAST
-        """,
-        countQuery = """
-        SELECT COUNT(m) FROM ConversationMember m
-        WHERE m.id.userId = :uid
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND m.archived = false
-          AND m.conversation.deletedAt IS NULL
-          AND (m.deletedAt IS NULL
-               OR (m.conversation.lastMessageId IS NOT NULL
-                   AND m.conversation.lastMessageId > m.clearedBeforeMessageId))
-          AND NOT EXISTS (
-              SELECT 1 FROM MessageRequest r
-              WHERE r.conversationId = m.conversation.id
-                AND r.recipientId = :uid
-                AND r.status = ak.dev.nibras.app.chat.enums.MessageRequestStatus.PENDING)
-        """)
-    Page<ConversationMember> findInbox(@Param("uid") UUID userId, Pageable pageable);
+    default Page<ConversationMember> findInbox(UUID userId, Pageable pageable) {
+        return Paging.of(pageable,
+                findInboxRows(userId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countInbox(userId));
+    }
 
-    @Query(value = """
-        SELECT m FROM ConversationMember m
-        JOIN FETCH m.conversation c
-        WHERE m.id.userId = :uid AND m.archived = true
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND c.deletedAt IS NULL
-          AND (m.deletedAt IS NULL
-               OR (c.lastMessageId IS NOT NULL AND c.lastMessageId > m.clearedBeforeMessageId))
-        ORDER BY c.lastMessageAt DESC NULLS LAST
-        """,
-        countQuery = """
-        SELECT COUNT(m) FROM ConversationMember m
-        WHERE m.id.userId = :uid AND m.archived = true
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND m.conversation.deletedAt IS NULL
-          AND (m.deletedAt IS NULL
-               OR (m.conversation.lastMessageId IS NOT NULL
-                   AND m.conversation.lastMessageId > m.clearedBeforeMessageId))
-        """)
-    Page<ConversationMember> findArchived(@Param("uid") UUID userId, Pageable pageable);
+    String INBOX_FROM = """
+        FROM conversation_members m
+        JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.user_id = :uid
+          AND m.status = 'ACTIVE'
+          AND m.archived = false
+          AND c.deleted_at IS NULL
+          AND (m.deleted_at IS NULL
+               OR (c.last_message_id IS NOT NULL AND c.last_message_id > m.cleared_before_message_id))
+          AND NOT EXISTS (
+              SELECT 1 FROM message_requests r
+              WHERE r.conversation_id = c.id
+                AND r.recipient_id = :uid
+                AND r.status = 'PENDING')
+        """;
+
+    @Query("SELECT m.* " + INBOX_FROM
+            + " ORDER BY m.pinned DESC, c.last_message_at DESC NULLS LAST LIMIT :limit OFFSET :offset")
+    List<ConversationMember> findInboxRows(@Param("uid") UUID userId,
+                                           @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) " + INBOX_FROM)
+    long countInbox(@Param("uid") UUID userId);
+
+    default Page<ConversationMember> findArchived(UUID userId, Pageable pageable) {
+        return Paging.of(pageable,
+                findArchivedRows(userId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countArchived(userId));
+    }
+
+    String ARCHIVED_FROM = """
+        FROM conversation_members m
+        JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.user_id = :uid AND m.archived = true
+          AND m.status = 'ACTIVE'
+          AND c.deleted_at IS NULL
+          AND (m.deleted_at IS NULL
+               OR (c.last_message_id IS NOT NULL AND c.last_message_id > m.cleared_before_message_id))
+        """;
+
+    @Query("SELECT m.* " + ARCHIVED_FROM + " ORDER BY c.last_message_at DESC NULLS LAST LIMIT :limit OFFSET :offset")
+    List<ConversationMember> findArchivedRows(@Param("uid") UUID userId,
+                                              @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) " + ARCHIVED_FROM)
+    long countArchived(@Param("uid") UUID userId);
 
     /** All members of a conversation (member-list endpoint). */
-    @Query("SELECT m FROM ConversationMember m WHERE m.id.conversationId = :cid")
-    Page<ConversationMember> findByConversation(@Param("cid") UUID conversationId, Pageable pageable);
+    default Page<ConversationMember> findByConversation(UUID conversationId, Pageable pageable) {
+        return Paging.of(pageable,
+                findByConversationRows(conversationId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countByConversation(conversationId));
+    }
+
+    @Query("SELECT * FROM conversation_members WHERE conversation_id = :cid LIMIT :limit OFFSET :offset")
+    List<ConversationMember> findByConversationRows(@Param("cid") UUID conversationId,
+                                                    @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT COUNT(*) FROM conversation_members WHERE conversation_id = :cid")
+    long countByConversation(@Param("cid") UUID conversationId);
 
     /**
      * The "other" members of a set of conversations — used to resolve DIRECT peers
      * for the inbox in one round-trip (each DIRECT yields exactly one row).
      */
-    @Query("""
-        SELECT m FROM ConversationMember m
-        WHERE m.id.conversationId IN :cids AND m.id.userId <> :me
-        """)
-    List<ConversationMember> findPeers(@Param("cids") java.util.Collection<UUID> conversationIds,
-                                       @Param("me") UUID me);
+    default List<ConversationMember> findPeers(java.util.Collection<UUID> conversationIds, UUID me) {
+        return findPeersArr(Sql.uuids(conversationIds), me);
+    }
 
-    @Query("SELECT m FROM ConversationMember m WHERE m.id.conversationId = :cid")
+    @Query("SELECT * FROM conversation_members WHERE conversation_id = ANY(:cids) AND user_id <> :me")
+    List<ConversationMember> findPeersArr(@Param("cids") UUID[] conversationIds, @Param("me") UUID me);
+
+    @Query("SELECT * FROM conversation_members WHERE conversation_id = :cid")
     List<ConversationMember> findAllByConversation(@Param("cid") UUID conversationId);
 
     /** Membership rows of ONE conversation for a set of users — the batch
      *  existence check for group add (replaces a per-candidate point read). */
-    @Query("""
-        SELECT m FROM ConversationMember m
-        WHERE m.id.conversationId = :cid AND m.id.userId IN :uids
-        """)
-    List<ConversationMember> findMembersIn(@Param("cid") UUID conversationId,
-                                           @Param("uids") java.util.Collection<UUID> userIds);
+    default List<ConversationMember> findMembersIn(UUID conversationId, java.util.Collection<UUID> userIds) {
+        return findMembersInArr(conversationId, Sql.uuids(userIds));
+    }
+
+    @Query("SELECT * FROM conversation_members WHERE conversation_id = :cid AND user_id = ANY(:uids)")
+    List<ConversationMember> findMembersInArr(@Param("cid") UUID conversationId, @Param("uids") UUID[] userIds);
 
     /** My membership rows across a set of conversations (for per-conversation
      *  history-floor resolution in cross-conversation search). */
-    @Query("""
-        SELECT m FROM ConversationMember m
-        WHERE m.id.userId = :uid AND m.id.conversationId IN :cids
-        """)
-    List<ConversationMember> findMyMembershipsIn(@Param("uid") UUID userId,
-                                                 @Param("cids") java.util.Collection<UUID> conversationIds);
+    default List<ConversationMember> findMyMembershipsIn(UUID userId, java.util.Collection<UUID> conversationIds) {
+        return findMyMembershipsInArr(userId, Sql.uuids(conversationIds));
+    }
+
+    @Query("SELECT * FROM conversation_members WHERE user_id = :uid AND conversation_id = ANY(:cids)")
+    List<ConversationMember> findMyMembershipsInArr(@Param("uid") UUID userId, @Param("cids") UUID[] conversationIds);
 
     /** Advance a single member's OWN read marker (used for the sender on send, so a
      *  user is never shown as unread on their own latest message). Only moves forward. */
     @Modifying
     @Query("""
-        UPDATE ConversationMember m SET m.lastReadMessageId = :mid, m.unreadCount = 0, m.markedUnread = false
-         WHERE m.id.conversationId = :cid AND m.id.userId = :uid AND m.lastReadMessageId < :mid
+        UPDATE conversation_members SET last_read_message_id = :mid, unread_count = 0, marked_unread = false
+         WHERE conversation_id = :cid AND user_id = :uid AND last_read_message_id < :mid
         """)
     int advanceOwnMarker(@Param("cid") UUID conversationId, @Param("uid") UUID userId, @Param("mid") long messageId);
 
     /** Advance a member's DELIVERED marker (device received the message). Only moves forward. */
     @Modifying
     @Query("""
-        UPDATE ConversationMember m SET m.lastDeliveredMessageId = :mid
-         WHERE m.id.conversationId = :cid AND m.id.userId = :uid AND m.lastDeliveredMessageId < :mid
+        UPDATE conversation_members SET last_delivered_message_id = :mid
+         WHERE conversation_id = :cid AND user_id = :uid AND last_delivered_message_id < :mid
         """)
     int advanceDeliveredMarker(@Param("cid") UUID conversationId, @Param("uid") UUID userId, @Param("mid") long messageId);
 
     /** Set the explicit "marked as unread" flag on my membership. */
     @Modifying
-    @Query("UPDATE ConversationMember m SET m.markedUnread = :flag WHERE m.id.conversationId = :cid AND m.id.userId = :uid")
+    @Query("UPDATE conversation_members SET marked_unread = :flag WHERE conversation_id = :cid AND user_id = :uid")
     int setMarkedUnread(@Param("cid") UUID conversationId, @Param("uid") UUID userId, @Param("flag") boolean flag);
 
     /** Members who have SEEN (read marker ≥) a message — the group "seen by" set. */
     @Query("""
-        SELECT m.id.userId FROM ConversationMember m
-        WHERE m.id.conversationId = :cid AND m.lastReadMessageId >= :messageId
-          AND m.id.userId <> :exclude
+        SELECT user_id FROM conversation_members
+        WHERE conversation_id = :cid AND last_read_message_id >= :messageId
+          AND user_id <> :exclude
         """)
     List<UUID> findSeenBy(@Param("cid") UUID conversationId,
-                          @Param("messageId") long messageId,
-                          @Param("exclude") UUID exclude);
+                  @Param("messageId") long messageId,
+                  @Param("exclude") UUID exclude);
 
     /** Conversation ids the user can read — the membership scope for cross-conversation search. */
     @Query("""
-        SELECT m.id.conversationId FROM ConversationMember m
-        WHERE m.id.userId = :uid
-          AND (m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-               OR m.status = ak.dev.nibras.app.chat.enums.MemberStatus.RESTRICTED)
+        SELECT conversation_id FROM conversation_members
+        WHERE user_id = :uid
+          AND status IN ('ACTIVE', 'RESTRICTED')
         """)
     List<UUID> findMyConversationIds(@Param("uid") UUID userId);
 
@@ -168,27 +180,24 @@ public interface ConversationMemberRepository
      *  unseen post-floor messages. Zero means every side has walked away, which is
      *  the purge job's eligibility test (re-run inside its transaction). */
     @Query("""
-        SELECT COUNT(m) FROM ConversationMember m
-        WHERE m.id.conversationId = :cid
-          AND (m.deletedAt IS NULL
-               OR (m.conversation.lastMessageId IS NOT NULL
-                   AND m.conversation.lastMessageId > m.clearedBeforeMessageId))
+        SELECT COUNT(*) FROM conversation_members m
+        JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.conversation_id = :cid
+          AND (m.deleted_at IS NULL
+               OR (c.last_message_id IS NOT NULL AND c.last_message_id > m.cleared_before_message_id))
         """)
     long countMembersWhoCanSee(@Param("cid") UUID conversationId);
 
     /** The lowest clear floor among a conversation's members — the highest
      *  message id NOBODY may read is everything at or below this. 0 when a
      *  member never cleared (or there are no members). Purge eligibility only. */
-    @Query("""
-        SELECT COALESCE(MIN(m.clearedBeforeMessageId), 0) FROM ConversationMember m
-        WHERE m.id.conversationId = :cid
-        """)
+    @Query("SELECT COALESCE(MIN(cleared_before_message_id), 0) FROM conversation_members WHERE conversation_id = :cid")
     long minClearedFloor(@Param("cid") UUID conversationId);
 
     /** Drop every membership row of a conversation — the purge job's final
      *  transaction only; nothing else may bulk-remove members. */
     @Modifying
-    @Query("DELETE FROM ConversationMember m WHERE m.id.conversationId = :cid")
+    @Query("DELETE FROM conversation_members WHERE conversation_id = :cid")
     int deleteAllForConversation(@Param("cid") UUID conversationId);
 
     /**
@@ -206,27 +215,23 @@ public interface ConversationMemberRepository
                cleared_before_message_id = GREATEST(m.cleared_before_message_id,
                    COALESCE((SELECT c.last_message_id FROM conversations c WHERE c.id = m.conversation_id), 0))
          WHERE m.user_id = :uid AND m.deleted_at IS NULL
-        """, nativeQuery = true)
+        """)
     int markAllDeletedForPurgedUser(@Param("uid") UUID userId, @Param("now") java.time.LocalDateTime now);
 
     /** Active member ids — the eager unread-fanout + realtime recipient set. */
-    @Query("""
-        SELECT m.id.userId FROM ConversationMember m
-        WHERE m.id.conversationId = :cid
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-        """)
+    @Query("SELECT user_id FROM conversation_members WHERE conversation_id = :cid AND status = 'ACTIVE'")
     List<UUID> findActiveMemberIds(@Param("cid") UUID conversationId);
 
     /** Members who can read (ACTIVE or RESTRICTED) — realtime recipients for edits/deletes. */
     @Query("""
-        SELECT m.id.userId FROM ConversationMember m
-        WHERE m.id.conversationId = :cid
-          AND (m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-               OR m.status = ak.dev.nibras.app.chat.enums.MemberStatus.RESTRICTED)
+        SELECT user_id FROM conversation_members
+        WHERE conversation_id = :cid
+          AND status IN ('ACTIVE', 'RESTRICTED')
         """)
     List<UUID> findReadableMemberIds(@Param("cid") UUID conversationId);
 
-    long countByIdConversationIdAndStatus(UUID conversationId, MemberStatus status);
+    @Query("SELECT COUNT(*) FROM conversation_members WHERE conversation_id = :cid AND status = :status")
+    long countByIdConversationIdAndStatus(@Param("cid") UUID conversationId, @Param("status") MemberStatus status);
 
     /**
      * Eager unread fan-out for small conversations: one bulk write bumps every
@@ -235,43 +240,43 @@ public interface ConversationMemberRepository
      */
     @Modifying
     @Query("""
-        UPDATE ConversationMember m
-           SET m.unreadCount = m.unreadCount + 1
-         WHERE m.id.conversationId = :cid
-           AND m.id.userId <> :sender
-           AND (m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-                OR m.status = ak.dev.nibras.app.chat.enums.MemberStatus.RESTRICTED)
+        UPDATE conversation_members
+           SET unread_count = unread_count + 1
+         WHERE conversation_id = :cid
+           AND user_id <> :sender
+           AND status IN ('ACTIVE', 'RESTRICTED')
         """)
     int bumpUnreadForOthers(@Param("cid") UUID conversationId, @Param("sender") UUID senderId);
 
     /** "Read by" for a message in a group: members whose marker has reached it. */
     @Query("""
-        SELECT m.id.userId FROM ConversationMember m
-        WHERE m.id.conversationId = :cid AND m.lastReadMessageId >= :messageId
-          AND m.id.userId <> :exclude
+        SELECT user_id FROM conversation_members
+        WHERE conversation_id = :cid AND last_read_message_id >= :messageId
+          AND user_id <> :exclude
         """)
     List<UUID> findReadersOf(@Param("cid") UUID conversationId,
-                             @Param("messageId") long messageId,
-                             @Param("exclude") UUID exclude);
+                  @Param("messageId") long messageId,
+                  @Param("exclude") UUID exclude);
 
     /** Sum of unread across all my active conversations — the badge rebuild.
      *  A soft-deleted conversation must not count: deleting a group
      *  leaves every member row ACTIVE with its unreadCount intact, and without
      *  this filter those dead counts sat in everyone's badge forever. */
     @Query("""
-        SELECT COALESCE(SUM(m.unreadCount), 0) FROM ConversationMember m
-        WHERE m.id.userId = :uid
-          AND m.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND m.conversation.deletedAt IS NULL
+        SELECT COALESCE(SUM(m.unread_count), 0) FROM conversation_members m
+        JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.user_id = :uid
+          AND m.status = 'ACTIVE'
+          AND c.deleted_at IS NULL
         """)
     long sumUnread(@Param("uid") UUID userId);
 
     /** Active members currently muting the conversation — excluded from bell
      *  notifications (mute suppresses push but NOT the unread count). */
     @Query("""
-        SELECT m.id.userId FROM ConversationMember m
-        WHERE m.id.conversationId = :cid
-          AND m.mutedUntil IS NOT NULL AND m.mutedUntil > CURRENT_TIMESTAMP
+        SELECT user_id FROM conversation_members
+        WHERE conversation_id = :cid
+          AND muted_until IS NOT NULL AND muted_until > LOCALTIMESTAMP
         """)
     List<UUID> findCurrentlyMutedIds(@Param("cid") UUID conversationId);
 
@@ -280,12 +285,14 @@ public interface ConversationMemberRepository
      * signal for friend suggestions ("people you talk to"). One round-trip.
      */
     @Query("""
-        SELECT DISTINCT other.id.userId FROM ConversationMember me, ConversationMember other
-        WHERE other.id.conversationId = me.id.conversationId
-          AND me.id.userId = :uid AND other.id.userId <> :uid
-          AND me.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND other.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND me.conversation.type = ak.dev.nibras.app.chat.enums.ConversationType.DIRECT
+        SELECT DISTINCT other.user_id
+        FROM conversation_members me
+        JOIN conversations c ON c.id = me.conversation_id
+        JOIN conversation_members other ON other.conversation_id = me.conversation_id
+        WHERE me.user_id = :uid AND other.user_id <> :uid
+          AND me.status = 'ACTIVE'
+          AND other.status = 'ACTIVE'
+          AND c.type = 'DIRECT'
         """)
     List<UUID> findDirectPeerIds(@Param("uid") UUID userId);
 
@@ -294,16 +301,23 @@ public interface ConversationMemberRepository
      * most-shared first — the shared-community signal for friend
      * suggestions. Page it (big groups make this row set wide).
      */
-    @Query("""
-        SELECT other.id.userId, COUNT(other.id.conversationId)
-        FROM ConversationMember me, ConversationMember other
-        WHERE other.id.conversationId = me.id.conversationId
-          AND me.id.userId = :uid AND other.id.userId <> :uid
-          AND me.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND other.status = ak.dev.nibras.app.chat.enums.MemberStatus.ACTIVE
-          AND me.conversation.type = ak.dev.nibras.app.chat.enums.ConversationType.GROUP
-        GROUP BY other.id.userId
-        ORDER BY COUNT(other.id.conversationId) DESC
-        """)
-    List<Object[]> findGroupCoMemberCounts(@Param("uid") UUID userId, Pageable pageable);
+    default List<Object[]> findGroupCoMemberCounts(UUID userId, Pageable pageable) {
+        return findGroupCoMemberCountRows(userId, Paging.limit(pageable), Paging.offset(pageable));
+    }
+
+    @Query(value = """
+        SELECT other.user_id, COUNT(other.conversation_id)
+        FROM conversation_members me
+        JOIN conversations c ON c.id = me.conversation_id
+        JOIN conversation_members other ON other.conversation_id = me.conversation_id
+        WHERE me.user_id = :uid AND other.user_id <> :uid
+          AND me.status = 'ACTIVE'
+          AND other.status = 'ACTIVE'
+          AND c.type = 'GROUP'
+        GROUP BY other.user_id
+        ORDER BY COUNT(other.conversation_id) DESC
+        LIMIT :limit OFFSET :offset
+        """, rowMapperClass = ObjectArrayRowMapper.class)
+    List<Object[]> findGroupCoMemberCountRows(@Param("uid") UUID userId,
+                                              @Param("limit") int limit, @Param("offset") long offset);
 }

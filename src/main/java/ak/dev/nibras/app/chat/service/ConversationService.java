@@ -157,6 +157,7 @@ public class ConversationService {
                         .field("title", c.getTitle())
                         .field("description", c.getDescription()));
         c.setModerationStatus(ChatModeration.marker(moderation));
+        conversationRepo.save(c);
 
         List<ConversationMember> rows = new ArrayList<>(toAdd.size() + 1);
         rows.add(ConversationMember.of(c, creatorId, MemberRole.OWNER));
@@ -239,9 +240,12 @@ public class ConversationService {
 
     private Page<ConversationResponse> mapInbox(Page<ConversationMember> page, UUID userId) {
         List<ConversationMember> members = page.getContent();
+        // The conversations of this page, in one round-trip.
+        Map<UUID, Conversation> conversations = conversationRepo
+                .findAllById(members.stream().map(m -> m.getId().getConversationId()).toList())
+                .stream().collect(Collectors.toMap(Conversation::getId, c -> c));
         // Resolve DIRECT peers in one round-trip.
-        List<UUID> directConvIds = members.stream()
-                .map(ConversationMember::getConversation)
+        List<UUID> directConvIds = conversations.values().stream()
                 .filter(Conversation::isDirect).map(Conversation::getId).toList();
         Map<UUID, UUID> peerByConv = new HashMap<>();
         if (!directConvIds.isEmpty()) {
@@ -254,7 +258,7 @@ public class ConversationService {
                 : userRepository.findActiveByIdIn(peerUserIds).stream().collect(Collectors.toMap(User::getId, u -> u));
 
         return page.map(m -> {
-            Conversation c = m.getConversation();
+            Conversation c = conversations.get(m.getId().getConversationId());
             ParticipantSummary peer = null;
             if (c.isDirect()) {
                 UUID peerId = peerByConv.get(c.getId());

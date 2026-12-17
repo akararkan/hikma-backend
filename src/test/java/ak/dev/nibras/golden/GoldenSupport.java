@@ -193,6 +193,11 @@ final class GoldenSupport {
                 if (isEntityType(f.getType())) {
                     // to-one association → "<name>Id", exactly the column the JDBC aggregate exposes
                     m.put(f.getName() + "Id", v == null ? null : canon(idOf(v), depth + 1));
+                } else if (f.getName().equals("id") && v != null && scalar(v) == null
+                        && !(v instanceof Map) && !(v instanceof Iterable) && !v.getClass().isArray()) {
+                    // composite key: its parts are compared as plain columns of the row, however the
+                    // class models them (@EmbeddedId, @IdClass with several @Id fields, or an embedded @Id)
+                    m.putAll(canonBean(v, depth + 1));
                 } else {
                     m.put(f.getName(), canon(v, depth + 1));
                 }
