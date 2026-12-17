@@ -1,0 +1,89 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-drop-redundant-indexes
+      author: nibras
+      comment: >
+        Drops indexes that another index on the same table already covers.
+        Every INSERT, DELETE and indexed-column UPDATE has to maintain each
+        index of its table, so a redundant one is pure write cost: it answers
+        no query the covering index does not answer just as well. Two kinds
+        are removed. (1) Exact duplicates: a plain index on a column that also
+        has a UNIQUE index (users.email, refresh_tokens.token, ...). (2) Prefix
+        duplicates: a single-column index on the leading column of a primary
+        key or unique index (reactions, saves, views, follows, members, ...).
+        The covering index is named next to each statement.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              -- exact duplicates of a unique index
+              DROP INDEX IF EXISTS idx_qr_token_opaque;           -- covered by uq_qr_token_opaque
+              DROP INDEX IF EXISTS idx_refresh_token_value;       -- covered by refresh_tokens_token_key
+              DROP INDEX IF EXISTS idx_research_irc_id;           -- covered by researches_irc_id_key
+              DROP INDEX IF EXISTS idx_research_share_token;      -- covered by researches_share_token_key
+              DROP INDEX IF EXISTS idx_research_slug;             -- covered by researches_slug_key
+              DROP INDEX IF EXISTS idx_profile_user;              -- covered by user_profiles_user_id_key
+              DROP INDEX IF EXISTS idx_user_username;             -- covered by users_username_key
+              DROP INDEX IF EXISTS idx_user_email;                -- covered by users_email_key
+              -- leading column of a wider index
+              DROP INDEX IF EXISTS idx_feedback_answer;           -- covered by uk_feedback_answer_author
+              DROP INDEX IF EXISTS idx_bav_answer;                -- covered by best_answer_votes_pkey
+              DROP INDEX IF EXISTS idx_areaction_answer;          -- covered by answer_reactions_pkey
+              DROP INDEX IF EXISTS idx_call_participant_call;     -- covered by uk_call_participant
+              DROP INDEX IF EXISTS idx_draft_user;                -- covered by uk_draft_member
+              DROP INDEX IF EXISTS idx_member_conversation;       -- covered by conversation_members_pkey
+              DROP INDEX IF EXISTS idx_pin_conversation;          -- covered by uk_pin_conversation_message
+              DROP INDEX IF EXISTS idx_hidden_keyword_user;       -- covered by uq_hidden_keyword_user
+              DROP INDEX IF EXISTS idx_notif_user;                -- covered by idx_notif_group, idx_notif_is_read
+              DROP INDEX IF EXISTS idx_qsave_question;            -- covered by question_saves_pkey
+              DROP INDEX IF EXISTS idx_qsave_user;                -- covered by idx_qsave_user_collection
+              DROP INDEX IF EXISTS idx_question_view_question;    -- covered by question_views_pkey
+              DROP INDEX IF EXISTS idx_rcontrib_research;         -- covered by uk_rcontrib_research_user
+              DROP INDEX IF EXISTS idx_rreaction_research;        -- covered by research_reactions_pkey
+              DROP INDEX IF EXISTS idx_rsave_research;            -- covered by research_saves_pkey
+              DROP INDEX IF EXISTS idx_rtag_research;             -- covered by uq_research_tag
+              DROP INDEX IF EXISTS idx_research_view_research;    -- covered by research_views_pkey
+              DROP INDEX IF EXISTS idx_block_blocker;             -- covered by uk_user_blocks
+              DROP INDEX IF EXISTS idx_follow_follower;           -- covered by uk_user_follows, idx_follow_follower_at
+              DROP INDEX IF EXISTS idx_follow_following;          -- covered by idx_follow_following_at
+              DROP INDEX IF EXISTS idx_notif_pref_user;           -- covered by uq_notif_pref
+              DROP INDEX IF EXISTS idx_restrict_restrictor;       -- covered by uk_user_restrictions
+              DROP INDEX IF EXISTS idx_media_attachment_asset;    -- covered by media_attachments_pkey
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_qr_token_opaque ON qr_tokens (opaque_token);
+              CREATE INDEX IF NOT EXISTS idx_refresh_token_value ON refresh_tokens (token);
+              CREATE INDEX IF NOT EXISTS idx_research_irc_id ON researches (irc_id);
+              CREATE INDEX IF NOT EXISTS idx_research_share_token ON researches (share_token);
+              CREATE INDEX IF NOT EXISTS idx_research_slug ON researches (slug);
+              CREATE INDEX IF NOT EXISTS idx_profile_user ON user_profiles (user_id);
+              CREATE INDEX IF NOT EXISTS idx_user_username ON users (username);
+              CREATE INDEX IF NOT EXISTS idx_user_email ON users (email);
+              CREATE INDEX IF NOT EXISTS idx_feedback_answer ON answer_feedbacks (answer_id);
+              CREATE INDEX IF NOT EXISTS idx_bav_answer ON best_answer_votes (answer_id);
+              CREATE INDEX IF NOT EXISTS idx_areaction_answer ON answer_reactions (answer_id);
+              CREATE INDEX IF NOT EXISTS idx_call_participant_call ON call_participants (call_id);
+              CREATE INDEX IF NOT EXISTS idx_draft_user ON conversation_drafts (user_id);
+              CREATE INDEX IF NOT EXISTS idx_member_conversation ON conversation_members (conversation_id);
+              CREATE INDEX IF NOT EXISTS idx_pin_conversation ON conversation_pins (conversation_id);
+              CREATE INDEX IF NOT EXISTS idx_hidden_keyword_user ON hidden_keywords (user_id);
+              CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications (user_id);
+              CREATE INDEX IF NOT EXISTS idx_qsave_question ON question_saves (question_id);
+              CREATE INDEX IF NOT EXISTS idx_qsave_user ON question_saves (user_id);
+              CREATE INDEX IF NOT EXISTS idx_question_view_question ON question_views (question_id);
+              CREATE INDEX IF NOT EXISTS idx_rcontrib_research ON research_contributors (research_id);
+              CREATE INDEX IF NOT EXISTS idx_rreaction_research ON research_reactions (research_id);
+              CREATE INDEX IF NOT EXISTS idx_rsave_research ON research_saves (research_id);
+              CREATE INDEX IF NOT EXISTS idx_rtag_research ON research_tags (research_id);
+              CREATE INDEX IF NOT EXISTS idx_research_view_research ON research_views (research_id);
+              CREATE INDEX IF NOT EXISTS idx_block_blocker ON user_blocks (blocker_id);
+              CREATE INDEX IF NOT EXISTS idx_follow_follower ON user_follows (follower_id);
+              CREATE INDEX IF NOT EXISTS idx_follow_following ON user_follows (following_id);
+              CREATE INDEX IF NOT EXISTS idx_notif_pref_user ON user_notification_prefs (user_id);
+              CREATE INDEX IF NOT EXISTS idx_restrict_restrictor ON user_restrictions (restrictor_id);
+              CREATE INDEX IF NOT EXISTS idx_media_attachment_asset ON media_attachments (asset_id);

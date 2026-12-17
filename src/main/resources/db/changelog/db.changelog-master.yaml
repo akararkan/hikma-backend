@@ -10,3 +10,5 @@ databaseChangeLog:
       file: db/changelog/changes/003-search-indexes.yaml
   - include:
       file: db/changelog/changes/004-foreign-key-indexes.yaml
+  - include:
+      file: db/changelog/changes/005-drop-redundant-indexes.yaml
