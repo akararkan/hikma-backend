@@ -1,20 +1,14 @@
 package ak.dev.nibras.app.moderation.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.Transient;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.moderation.enums.ModeratedEntityType;
 import ak.dev.nibras.app.moderation.enums.ModerationStatus;
-import jakarta.persistence.CascadeType;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.FetchType;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.OneToMany;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -40,14 +34,7 @@ import java.util.UUID;
  * chat messages are 64-bit snowflakes, and the same table has to hold both. It
  * mirrors {@code ModerationDecision.targetRef}, which made the same call.</p>
  */
-@Entity
-@Table(name = "moderation_cases",
-        indexes = {
-                @Index(name = "idx_mod_case_status_deadline", columnList = "status, hold_deadline"),
-                @Index(name = "idx_mod_case_target", columnList = "entity_type, entity_ref"),
-                @Index(name = "idx_mod_case_author", columnList = "author_id, submitted_at"),
-                @Index(name = "idx_mod_case_queue", columnList = "status, max_score")
-        })
+@Table("moderation_cases")
 @Getter
 @Setter
 @Builder
@@ -56,79 +43,78 @@ import java.util.UUID;
 public class ModerationCase {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "entity_type", nullable = false, length = 30)
+    @Column("entity_type")
     private ModeratedEntityType entityType;
 
     /** Natural id of the content unit — UUID string, snowflake, or a synthetic ref for ephemeral text. */
-    @Column(name = "entity_ref", nullable = false, length = 64)
+    @Column("entity_ref")
     private String entityRef;
 
     /** Threaded content: answer → question, reply → comment, comment → post (§5.4). */
-    @Column(name = "parent_ref", length = 64)
+    @Column("parent_ref")
     private String parentRef;
 
-    @Column(name = "author_id")
+    @Column("author_id")
     private UUID authorId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column("status")
     @Builder.Default
     private ModerationStatus status = ModerationStatus.PENDING;
 
-    @Column(name = "submitted_at", nullable = false, updatable = false)
+    @Column("submitted_at")
+    @InsertOnlyProperty
     private LocalDateTime submittedAt;
 
     /** Past this instant with no verdict, the SLA sweeper applies the fallback policy (§5.6). */
-    @Column(name = "hold_deadline", nullable = false)
+    @Column("hold_deadline")
     private LocalDateTime holdDeadline;
 
-    @Column(name = "decided_at")
+    @Column("decided_at")
     private LocalDateTime decidedAt;
 
     /** {@code "system"} for an automated verdict, otherwise the admin's user id. */
-    @Column(name = "decided_by", length = 64)
+    @Column("decided_by")
     private String decidedBy;
 
-    @Column(name = "model_version", length = 80)
+    @Column("model_version")
     private String modelVersion;
 
     /** Which label drove the verdict, so the queue can sort by what actually tripped. */
-    @Column(name = "max_label", length = 30)
+    @Column("max_label")
     private String maxLabel;
 
-    @Column(name = "max_score")
+    @Column("max_score")
     @Builder.Default
     private Double maxScore = 0.0;
 
     /** Normalized blocklist term that matched, if any (§8.2). */
-    @Column(name = "blocklist_hit", length = 100)
+    @Column("blocklist_hit")
     private String blocklistHit;
 
     /** Machine-readable why: {@code BLOCKLIST}, {@code MODEL}, {@code SLA_BREACH}, {@code ADMIN}. */
-    @Column(name = "reason_code", length = 40)
+    @Column("reason_code")
     private String reasonCode;
 
     /** Free-text reason on an admin override. */
-    @Column(name = "reason", length = 500)
+    @Column("reason")
     private String reason;
 
     /** True when the hold window expired before an automated verdict (§5.6). */
-    @Column(name = "sla_breached", nullable = false)
+    @Column("sla_breached")
     @Builder.Default
     private boolean slaBreached = false;
 
     /** Scoring attempts so far — lets the worker stop retrying a permanently failing case. */
-    @Column(name = "attempts", nullable = false)
+    @Column("attempts")
     @Builder.Default
     private int attempts = 0;
 
     /** An edit re-enters moderation; the previous case for the same ref is superseded (§5.5). */
-    @Column(name = "revision", nullable = false)
+    @Column("revision")
     @Builder.Default
     private int revision = 1;
 
@@ -137,10 +123,10 @@ public class ModerationCase {
      * A verdict recorded here but never applied would be an invisible failure, so
      * the sweeper re-drives cases that are decided but unapplied.
      */
-    @Column(name = "applied_at")
+    @Column("applied_at")
     private LocalDateTime appliedAt;
 
-    @Column(name = "apply_error", length = 300)
+    @Column("apply_error")
     private String applyError;
 
     /**
@@ -151,23 +137,45 @@ public class ModerationCase {
      * rescore, a sweeper pass) would send the author another "your content is
      * being reviewed" notification for the same case.</p>
      */
-    @Column(name = "notified_at")
+    @Column("notified_at")
     private LocalDateTime notifiedAt;
 
-    @OneToMany(mappedBy = "moderationCase", cascade = CascadeType.ALL, orphanRemoval = true,
-            fetch = FetchType.LAZY)
+    /**
+     * The submitted text fields. They live in their own table and are loaded on
+     * demand ({@code ModerationCaseStore.findWithFields}); {@code null} means
+     * "not loaded", and reading them in that state is a programming error —
+     * silently seeing an empty list would let a verdict roll-up wipe the scores.
+     */
+    @Transient
     @Builder.Default
     private List<ModerationCaseField> fields = new ArrayList<>();
 
-    @PrePersist
+    public List<ModerationCaseField> getFields() {
+        if (fields == null) {
+            throw new IllegalStateException(
+                    "ModerationCase " + id + ": fields are not loaded — use ModerationCaseStore.findWithFields");
+        }
+        return fields;
+    }
+
+    public boolean fieldsLoaded() {
+        return fields != null;
+    }
+
+    /** Called for every case read from the database: its fields are not part of the row. */
+    public void markFieldsUnloaded() {
+        this.fields = null;
+    }
+
+    @BeforeInsert
     void onCreate() {
         if (submittedAt == null) submittedAt = LocalDateTime.now();
         if (holdDeadline == null) holdDeadline = submittedAt.plusSeconds(30);
     }
 
     public void addField(ModerationCaseField field) {
-        field.setModerationCase(this);
-        fields.add(field);
+        field.setModerationCaseId(id);
+        getFields().add(field);
     }
 
     /** True when a verdict exists but the content has not been flipped yet. */

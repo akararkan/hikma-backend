@@ -70,6 +70,7 @@ public class ImageModerationGate {
     private final ImageModerationClient client;
     private final ModerationSettingsService settings;
     private final ModerationCaseRepository caseRepository;
+    private final ak.dev.nibras.app.moderation.repository.ModerationCaseStore caseStore;
     private final ModerationProperties properties;
 
     /**
@@ -224,7 +225,7 @@ public class ImageModerationGate {
                                     "{\"nsfw\":%.4f,\"normal\":%.4f}", nsfw, 1 - nsfw)
                             : null)
                     .build());
-            caseRepository.save(reviewCase);
+            caseStore.save(reviewCase);
             log.info("[MODERATION-IMG] review case {} filed for asset {} (nsfw={}, surface={})",
                     reviewCase.getId(), assetId, screen.nsfwScore(), surface);
         } catch (Exception ex) {

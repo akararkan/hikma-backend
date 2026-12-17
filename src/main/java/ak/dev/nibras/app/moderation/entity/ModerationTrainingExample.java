@@ -1,17 +1,13 @@
 package ak.dev.nibras.app.moderation.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.moderation.enums.ModerationLabel;
 import ak.dev.nibras.app.moderation.enums.TrainingExampleSource;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -33,12 +29,7 @@ import java.util.UUID;
  * on) and deletable from the dataset browser (§12.3), but nothing in the
  * automated path ever rewrites them.</p>
  */
-@Entity
-@Table(name = "moderation_training_examples",
-        indexes = {
-                @Index(name = "idx_mod_train_source", columnList = "source, added_at"),
-                @Index(name = "idx_mod_train_added", columnList = "added_at")
-        })
+@Table("moderation_training_examples")
 @Getter
 @Setter
 @Builder
@@ -47,66 +38,66 @@ import java.util.UUID;
 public class ModerationTrainingExample {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "text", columnDefinition = "text", nullable = false)
+    @Column("text")
     private String text;
 
     /**
      * Normalized form of {@link #text}, unique-indexed to keep the dataset from
      * filling up with the same sentence promoted twice from two review rows.
      */
-    @Column(name = "text_hash", nullable = false, length = 64, unique = true)
+    @Column("text_hash")
     private String textHash;
 
-    @Column(name = "toxic", nullable = false)
+    @Column("toxic")
     @Builder.Default
     private short toxic = 0;
 
-    @Column(name = "severe_toxic", nullable = false)
+    @Column("severe_toxic")
     @Builder.Default
     private short severeToxic = 0;
 
-    @Column(name = "obscene", nullable = false)
+    @Column("obscene")
     @Builder.Default
     private short obscene = 0;
 
-    @Column(name = "threat", nullable = false)
+    @Column("threat")
     @Builder.Default
     private short threat = 0;
 
-    @Column(name = "insult", nullable = false)
+    @Column("insult")
     @Builder.Default
     private short insult = 0;
 
-    @Column(name = "identity_hate", nullable = false)
+    @Column("identity_hate")
     @Builder.Default
     private short identityHate = 0;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "source", nullable = false, length = 30)
+    @Column("source")
     private TrainingExampleSource source;
 
     /** The moderation case this was promoted from, when it came out of the queue. */
-    @Column(name = "case_id")
+    @Column("case_id")
     private UUID caseId;
 
-    @Column(name = "note", length = 300)
+    @Column("note")
     private String note;
 
-    @Column(name = "added_by")
+    @Column("added_by")
     private UUID addedBy;
 
-    @Column(name = "added_at", nullable = false, updatable = false)
+    @Column("added_at")
+    @InsertOnlyProperty
     private LocalDateTime addedAt;
 
     /** Set once this row has been included in a completed training run. */
-    @Column(name = "trained_in_version", length = 40)
+    @Column("trained_in_version")
     private String trainedInVersion;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (addedAt == null) addedAt = LocalDateTime.now();
     }

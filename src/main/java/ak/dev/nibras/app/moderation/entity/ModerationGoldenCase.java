@@ -1,13 +1,12 @@
 package ak.dev.nibras.app.moderation.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.moderation.enums.ModerationLabel;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -28,8 +27,7 @@ import java.util.UUID;
  * memorisation instead of generalisation, and the suite would stop catching the
  * thing it exists to catch.</p>
  */
-@Entity
-@Table(name = "moderation_golden_cases")
+@Table("moderation_golden_cases")
 @Getter
 @Setter
 @Builder
@@ -38,51 +36,52 @@ import java.util.UUID;
 public class ModerationGoldenCase {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "text", columnDefinition = "text", nullable = false)
+    @Column("text")
     private String text;
 
-    @Column(name = "text_hash", nullable = false, length = 64, unique = true)
+    @Column("text_hash")
     private String textHash;
 
-    @Column(name = "toxic", nullable = false)
+    @Column("toxic")
     @Builder.Default
     private short toxic = 0;
 
-    @Column(name = "severe_toxic", nullable = false)
+    @Column("severe_toxic")
     @Builder.Default
     private short severeToxic = 0;
 
-    @Column(name = "obscene", nullable = false)
+    @Column("obscene")
     @Builder.Default
     private short obscene = 0;
 
-    @Column(name = "threat", nullable = false)
+    @Column("threat")
     @Builder.Default
     private short threat = 0;
 
-    @Column(name = "insult", nullable = false)
+    @Column("insult")
     @Builder.Default
     private short insult = 0;
 
-    @Column(name = "identity_hate", nullable = false)
+    @Column("identity_hate")
     @Builder.Default
     private short identityHate = 0;
 
     /** Why this case is in the suite — "leetspeak evasion", "reclaimed slur", … */
-    @Column(name = "note", length = 300)
+    @Column("note")
     private String note;
 
-    @Column(name = "added_by")
+    @Column("added_by")
     private UUID addedBy;
 
-    @Column(name = "added_at", nullable = false, updatable = false)
+    @Column("added_at")
+    @InsertOnlyProperty
     private LocalDateTime addedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (addedAt == null) addedAt = LocalDateTime.now();
     }

@@ -285,7 +285,7 @@ public class AdminModerationSettingsController {
                 continue;
             }
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("caseId", field.getModerationCase().getId());
+            row.put("caseId", field.getModerationCaseId());
             row.put("field", field.getFieldName());
             row.put("before", before.verdict().name());
             row.put("after", after.verdict().name());

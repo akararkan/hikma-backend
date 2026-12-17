@@ -62,6 +62,7 @@ import java.util.UUID;
 public class AdminAutoModerationController {
 
     private final ModerationCaseRepository caseRepository;
+    private final ak.dev.nibras.app.moderation.repository.ModerationCaseStore caseStore;
     private final ModerationCaseFieldRepository fieldRepository;
     private final ContentModerationService moderationService;
     private final ModerationTrainingService trainingService;
@@ -167,7 +168,7 @@ public class AdminAutoModerationController {
     /** Full review screen: every field, its raw scores, and the bands in force. */
     @GetMapping("/{caseId}")
     public ResponseEntity<CaseDetail> detail(@PathVariable UUID caseId) {
-        ModerationCase moderationCase = caseRepository.findWithFields(caseId)
+        ModerationCase moderationCase = caseStore.findWithFields(caseId)
                 .orElseThrow(() -> new BadRequestException(
                         ModerationMessages.MODERATION_CASE_NOT_FOUND_MSG.formatted(caseId),
                         ModerationMessages.MODERATION_CASE_NOT_FOUND));
@@ -286,9 +287,7 @@ public class AdminAutoModerationController {
             // good example.
             return;
         }
-        List<ModerationCaseField> fields = moderationCase.getFields().isEmpty()
-                ? fieldRepository.findByCaseId(moderationCase.getId())
-                : moderationCase.getFields();
+        List<ModerationCaseField> fields = fieldRepository.findByCaseId(moderationCase.getId());
 
         Map<String, Object> labels = approved
                 ? Map.of()
@@ -404,7 +403,7 @@ public class AdminAutoModerationController {
 
         Map<UUID, String> previews = new LinkedHashMap<>();
         for (ModerationCaseField field : fieldRepository.findByCaseIds(ids)) {
-            UUID caseId = field.getModerationCase().getId();
+            UUID caseId = field.getModerationCaseId();
             previews.computeIfAbsent(caseId, key ->
                     Boolean.TRUE.equals(privateByCase.get(typeByCase.get(key)))
                             ? REDACTED
@@ -415,8 +414,9 @@ public class AdminAutoModerationController {
 
     private static String preview(ModerationCase moderationCase) {
         if (PRIVATE_TEXT.contains(moderationCase.getEntityType())) return REDACTED;
+        if (!moderationCase.fieldsLoaded()) return null;
         List<ModerationCaseField> fields = moderationCase.getFields();
-        return fields == null || fields.isEmpty() ? null : truncate(fields.get(0).getText());
+        return fields.isEmpty() ? null : truncate(fields.get(0).getText());
     }
 
     /**

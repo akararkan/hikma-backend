@@ -1,11 +1,10 @@
 package ak.dev.nibras.app.moderation.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.PreUpdate;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -31,8 +30,7 @@ import java.util.UUID;
  * <p>A row exists only when an admin has overridden the bootstrap default from
  * {@code ModerationProperties}. Absent key = inherit.</p>
  */
-@Entity
-@Table(name = "moderation_settings")
+@Table("moderation_settings")
 @Getter
 @Setter
 @Builder
@@ -46,20 +44,20 @@ public class ModerationSetting {
      * {@code fallback.story}, {@code enabled.chat_message}.
      */
     @Id
-    @Column(name = "setting_key", nullable = false, length = 120)
+    @Column("setting_key")
     private String settingKey;
 
-    @Column(name = "setting_value", nullable = false, length = 200)
+    @Column("setting_value")
     private String settingValue;
 
-    @Column(name = "updated_at", nullable = false)
+    @Column("updated_at")
     private LocalDateTime updatedAt;
 
-    @Column(name = "updated_by")
+    @Column("updated_by")
     private UUID updatedBy;
 
-    @PrePersist
-    @PreUpdate
+    @BeforeInsert
+    @BeforeUpdate
     void stamp() {
         updatedAt = LocalDateTime.now();
     }

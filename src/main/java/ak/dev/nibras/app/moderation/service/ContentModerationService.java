@@ -81,6 +81,7 @@ public class ContentModerationService {
     private static final int GRACE_SECONDS = 2;
 
     private final ModerationCaseRepository caseRepository;
+    private final ak.dev.nibras.app.moderation.repository.ModerationCaseStore caseStore;
     private final ModerationInferenceClient inferenceClient;
     private final ModerationDecisionEngine decisionEngine;
     private final ModerationSettingsService settings;
@@ -162,7 +163,7 @@ public class ContentModerationService {
             log.debug("[MODERATION] inline scoring unavailable for {} {}: {}",
                     type, submission.entityRef(), unavailable.getMessage());
             persistFields(moderationCase, submission, blocklist);
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
 
             eventPublisher.publishModerationRequested(moderationCase.getId(), type,
                     submission.entityRef());
@@ -228,7 +229,7 @@ public class ContentModerationService {
      */
     @Transactional
     public ModerationStatus rescore(UUID caseId) {
-        ModerationCase moderationCase = caseRepository.findWithFields(caseId).orElse(null);
+        ModerationCase moderationCase = caseStore.findWithFields(caseId).orElse(null);
         if (moderationCase == null) {
             log.debug("[MODERATION] rescore skipped — case {} is gone", caseId);
             return null;
@@ -291,12 +292,12 @@ public class ContentModerationService {
 
             moderationCase.setModelVersion(inferenceClient.currentModelVersion());
             settleCase(moderationCase, verdict.toStatus(), ModerationOutcome.REASON_MODEL, "system");
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
             applyIfNeeded(moderationCase);
             return moderationCase.getStatus();
 
         } catch (InferenceUnavailableException unavailable) {
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
             log.debug("[MODERATION] rescore attempt {} failed for case {}: {}",
                     moderationCase.getAttempts(), caseId, unavailable.getMessage());
             return ModerationStatus.PENDING;
@@ -317,7 +318,7 @@ public class ContentModerationService {
 
         moderationCase.setSlaBreached(true);
         settleCase(moderationCase, resolved, ModerationOutcome.REASON_SLA_BREACH, "system");
-        caseRepository.save(moderationCase);
+        caseStore.save(moderationCase);
         applyIfNeeded(moderationCase);
 
         log.warn("[MODERATION] SLA breach — {} {} held past deadline, policy {} → {}",
@@ -344,7 +345,7 @@ public class ContentModerationService {
     /** An admin decided the case from the review queue (§12.1). */
     @Transactional
     public ModerationCase decideManually(UUID caseId, boolean approve, String reason, UUID adminId) {
-        ModerationCase moderationCase = caseRepository.findWithFields(caseId)
+        ModerationCase moderationCase = caseStore.findWithFields(caseId)
                 .orElseThrow(() -> new BadRequestException(
                         ModerationMessages.MODERATION_CASE_NOT_FOUND_MSG.formatted(caseId),
                         ModerationMessages.MODERATION_CASE_NOT_FOUND));
@@ -366,7 +367,7 @@ public class ContentModerationService {
         // reversal button at all.
         moderationCase.setAppliedAt(null);
         moderationCase.setNotifiedAt(null);
-        caseRepository.save(moderationCase);
+        caseStore.save(moderationCase);
         applyIfNeeded(moderationCase);
         return moderationCase;
     }
@@ -407,13 +408,13 @@ public class ContentModerationService {
                 notifier.notifyAuthor(moderationCase);
                 moderationCase.setNotifiedAt(LocalDateTime.now());
             }
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
 
         } catch (Exception ex) {
             // Leave appliedAt null so the sweeper retries; a verdict that never
             // reaches the content row is the worst failure mode this system has.
             moderationCase.setApplyError(truncate(ex.getMessage(), 300));
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
             log.error("[MODERATION] apply failed for {} {} (case {}): {}",
                     moderationCase.getEntityType(), moderationCase.getEntityRef(),
                     moderationCase.getId(), ex.getMessage());
@@ -458,7 +459,7 @@ public class ContentModerationService {
             // told about the NEW revision, not this abandoned one.
             stale.setAppliedAt(LocalDateTime.now());
             stale.setNotifiedAt(LocalDateTime.now());
-            caseRepository.save(stale);
+            caseStore.save(stale);
         }
     }
 
@@ -622,12 +623,12 @@ public class ContentModerationService {
         if (status.terminal()) {
             moderationCase.setAppliedAt(LocalDateTime.now());
         }
-        caseRepository.save(moderationCase);
+        caseStore.save(moderationCase);
 
         if (status != ModerationStatus.APPROVED) {
             notifier.notifyAuthor(moderationCase);
             moderationCase.setNotifiedAt(LocalDateTime.now());
-            caseRepository.save(moderationCase);
+            caseStore.save(moderationCase);
         }
     }
 
@@ -635,7 +636,7 @@ public class ContentModerationService {
                                     String reasonCode, String decidedBy) {
         settleCase(moderationCase, status, reasonCode, decidedBy);
         moderationCase.setAppliedAt(status.terminal() ? LocalDateTime.now() : null);
-        caseRepository.save(moderationCase);
+        caseStore.save(moderationCase);
     }
 
     /** Stamps the verdict fields shared by every decision path. */
@@ -647,7 +648,9 @@ public class ContentModerationService {
         moderationCase.setDecidedAt(LocalDateTime.now());
 
         // Roll the worst field up to the case so the queue can sort by risk
-        // without joining the fields table.
+        // without joining the fields table. A case that came from a queue query
+        // carries no fields yet — fetch them, the roll-up must see the real scores.
+        caseStore.loadFields(moderationCase);
         String topLabel = null;
         double topScore = 0;
         String blocklistHit = null;
@@ -745,6 +748,7 @@ public class ContentModerationService {
             field.setBlocklistHit(truncate(decision.blocklistHit(), 100));
         }
         field.setScoresJson(toJson(decision.scores()));
+        field.setDirty(true);
     }
 
     private void recordSoftFlags(ModerationSubmission submission, Map<String, FieldDecision> blocklist) {

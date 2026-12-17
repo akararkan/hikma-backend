@@ -75,8 +75,8 @@ public class ModerationMetricsService {
             byType.put(type.key(), new LinkedHashMap<>());
         }
         for (Object[] row : caseRepository.countByTypeAndStatusSince(since)) {
-            ModeratedEntityType type = (ModeratedEntityType) row[0];
-            ModerationStatus status = (ModerationStatus) row[1];
+            ModeratedEntityType type = ModeratedEntityType.valueOf(String.valueOf(row[0]));
+            ModerationStatus status = ModerationStatus.valueOf(String.valueOf(row[1]));
             byType.get(type.key()).put(status.name(), ((Number) row[2]).longValue());
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -98,7 +98,7 @@ public class ModerationMetricsService {
 
         for (Object[] row : caseRepository.countByActorAndStatusSince(since)) {
             String actor = row[0] == null ? "system" : String.valueOf(row[0]);
-            ModerationStatus status = (ModerationStatus) row[1];
+            ModerationStatus status = ModerationStatus.valueOf(String.valueOf(row[1]));
             long count = ((Number) row[2]).longValue();
             if ("system".equals(actor)) {
                 switch (status) {
@@ -142,7 +142,7 @@ public class ModerationMetricsService {
                     long total = ((Number) row[1]).longValue();
                     long breached = row[2] == null ? 0 : ((Number) row[2]).longValue();
                     Map<String, Object> entry = new LinkedHashMap<>();
-                    entry.put("entityType", ((ModeratedEntityType) row[0]).key());
+                    entry.put("entityType", ModeratedEntityType.valueOf(String.valueOf(row[0])).key());
                     entry.put("total", total);
                     entry.put("breached", breached);
                     entry.put("withinSlaPercent",

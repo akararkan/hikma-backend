@@ -46,6 +46,7 @@ public class ModerationSlaSweeper {
     private static final int APPLY_BATCH = 50;
 
     private final ModerationCaseRepository caseRepository;
+    private final ak.dev.nibras.app.moderation.repository.ModerationCaseStore caseStore;
     private final ContentModerationService moderationService;
     private final JobPauseRegistry jobPause;
 
@@ -127,7 +128,7 @@ public class ModerationSlaSweeper {
                 // have come up in the last second, and a real verdict always beats
                 // a policy default.
                 moderationService.rescore(moderationCase.getId());
-                ModerationCase reloaded = caseRepository.findWithFields(moderationCase.getId())
+                ModerationCase reloaded = caseStore.findWithFields(moderationCase.getId())
                         .orElse(null);
                 if (reloaded != null
                         && reloaded.getStatus() == ak.dev.nibras.app.moderation.enums.ModerationStatus.PENDING) {

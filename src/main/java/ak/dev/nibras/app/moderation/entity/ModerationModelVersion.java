@@ -1,16 +1,12 @@
 package ak.dev.nibras.app.moderation.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.moderation.enums.ModelVersionStatus;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -29,12 +25,7 @@ import java.util.UUID;
  * on re-running training — every artifact stays on disk and any {@code RETIRED}
  * row can be re-promoted (§12.4).</p>
  */
-@Entity
-@Table(name = "moderation_model_versions",
-        indexes = {
-                @Index(name = "idx_mod_version_status", columnList = "status"),
-                @Index(name = "idx_mod_version_trained", columnList = "trained_at")
-        })
+@Table("moderation_model_versions")
 @Getter
 @Setter
 @Builder
@@ -43,78 +34,78 @@ import java.util.UUID;
 public class ModerationModelVersion {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     /** {@code v1}, {@code v2}, … — the artifact directory name in the shared volume. */
-    @Column(name = "version", nullable = false, length = 40, unique = true)
+    @Column("version")
     private String version;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 20)
+    @Column("status")
     @Builder.Default
     private ModelVersionStatus status = ModelVersionStatus.TRAINING;
 
     /** Training-service job id, used to poll while the run is in flight. */
-    @Column(name = "job_id", length = 64)
+    @Column("job_id")
     private String jobId;
 
     /** Version or Hugging Face checkpoint this run started from. */
-    @Column(name = "base_checkpoint", length = 200)
+    @Column("base_checkpoint")
     private String baseCheckpoint;
 
-    @Column(name = "training_examples_count", nullable = false)
+    @Column("training_examples_count")
     @Builder.Default
     private int trainingExamplesCount = 0;
 
-    @Column(name = "validation_count", nullable = false)
+    @Column("validation_count")
     @Builder.Default
     private int validationCount = 0;
 
     /** Per-label precision/recall/F1 on the held-out split, as returned by the trainer. */
-    @Column(name = "eval_metrics", columnDefinition = "text")
+    @Column("eval_metrics")
     private String evalMetricsJson;
 
     /** Golden-set regression summary (§17) — pass/fail counts plus failing cases. */
-    @Column(name = "golden_report", columnDefinition = "text")
+    @Column("golden_report")
     private String goldenReportJson;
 
-    @Column(name = "macro_f1")
+    @Column("macro_f1")
     private Double macroF1;
 
     /** Result of the §12.4 promotion gate, evaluated against the active version. */
-    @Column(name = "gate_passed")
+    @Column("gate_passed")
     private Boolean gatePassed;
 
-    @Column(name = "gate_detail", length = 500)
+    @Column("gate_detail")
     private String gateDetail;
 
-    @Column(name = "artifact_path", length = 400)
+    @Column("artifact_path")
     private String artifactPath;
 
-    @Column(name = "notes", length = 500)
+    @Column("notes")
     private String notes;
 
-    @Column(name = "error", length = 500)
+    @Column("error")
     private String error;
 
-    @Column(name = "requested_by")
+    @Column("requested_by")
     private UUID requestedBy;
 
-    @Column(name = "trained_at", nullable = false, updatable = false)
+    @Column("trained_at")
+    @InsertOnlyProperty
     private LocalDateTime trainedAt;
 
-    @Column(name = "completed_at")
+    @Column("completed_at")
     private LocalDateTime completedAt;
 
-    @Column(name = "promoted_at")
+    @Column("promoted_at")
     private LocalDateTime promotedAt;
 
-    @Column(name = "promoted_by")
+    @Column("promoted_by")
     private UUID promotedBy;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (trainedAt == null) trainedAt = LocalDateTime.now();
     }
