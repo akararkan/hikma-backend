@@ -140,7 +140,13 @@ spring:
       mandatory: true
 
   # ── Jackson ────────────────────────────────────────────────────────────────────
-  jackson:
+  # Boot 4 defaults to Jackson 3; the codebase still uses Jackson 2 (com.fasterxml)
+  # ObjectMapper beans and the 'Z'-suffixed UTC wire format, so MVC is pinned to
+  # Jackson 2 and configured through spring.jackson2.*.
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+  jackson2:
     default-property-inclusion: non_null
     time-zone: UTC
     date-format: yyyy-MM-dd'T'HH:mm:ss.SSS'Z'

@@ -11,7 +11,7 @@ import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.retry.interceptor.RetryOperationsInterceptor;
+import org.springframework.amqp.rabbit.config.StatelessRetryOperationsInterceptor;
 import org.springframework.util.backoff.ExponentialBackOff;
 
 import java.util.HashMap;
@@ -360,8 +360,8 @@ public class RabbitMQConfig {
             ConnectionFactory connectionFactory,
             Jackson2JsonMessageConverter messageConverter) {
 
-        RetryOperationsInterceptor retryInterceptor = RetryInterceptorBuilder.stateless()
-                .maxAttempts(3)
+        StatelessRetryOperationsInterceptor retryInterceptor = RetryInterceptorBuilder.stateless()
+                .maxRetries(2)
                 .backOffOptions(1_000, 2.0, 10_000)
                 .recoverer(new RejectAndDontRequeueRecoverer())
                 .build();
@@ -400,8 +400,8 @@ public class RabbitMQConfig {
             Jackson2JsonMessageConverter messageConverter,
             ak.dev.nibras.app.media.config.MediaProperties mediaProperties) {
 
-        RetryOperationsInterceptor retryInterceptor = RetryInterceptorBuilder.stateless()
-                .maxAttempts(3)
+        StatelessRetryOperationsInterceptor retryInterceptor = RetryInterceptorBuilder.stateless()
+                .maxRetries(2)
                 .backOffOptions(1_000, 2.0, 10_000)
                 .recoverer(new RejectAndDontRequeueRecoverer())
                 .build();

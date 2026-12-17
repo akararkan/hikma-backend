@@ -7,12 +7,12 @@
 	<modelVersion>4.0.0</modelVersion>
 
 	<!-- ═══════════════════════════════════════════════════════════
-         PARENT — Spring Boot 3.5.12 manages ALL transitive versions
+         PARENT — Spring Boot 4.0.3 manages ALL transitive versions
          ═══════════════════════════════════════════════════════════ -->
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>3.5.12</version>
+		<version>4.0.3</version>
 		<relativePath/>
 	</parent>
 
@@ -70,6 +70,18 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-web</artifactId>
+		</dependency>
+
+		<!-- Spring Boot 4 moved to Jackson 3 (tools.jackson). The codebase still uses
+		     Jackson 2 APIs (com.fasterxml.*) in configs, so keep the Jackson 2
+		     bridge + JSR-310 module on the classpath until the full migration. -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-jackson2</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>com.fasterxml.jackson.datatype</groupId>
+			<artifactId>jackson-datatype-jsr310</artifactId>
 		</dependency>
 
 		<!-- ══════════════════════════════════
