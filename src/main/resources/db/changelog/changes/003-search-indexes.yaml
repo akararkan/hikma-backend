@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003-search-indexes
+      author: nibras
+      comment: Full-text (GIN tsvector) and trigram (GIN gin_trgm_ops) indexes — formerly created at startup by SearchInfrastructureInitializer
+      changes:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_research_fts ON researches USING GIN (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(abstract_text, '') || ' ' || coalesce(description, '') || ' ' || coalesce(keywords, '')));
+              CREATE INDEX IF NOT EXISTS idx_research_title_trgm ON researches USING GIN (title gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_research_keywords_trgm ON researches USING GIN (keywords gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_question_fts ON questions USING GIN (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body, '')));
+              CREATE INDEX IF NOT EXISTS idx_question_title_trgm ON questions USING GIN (title gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_qanswer_fts ON question_answers USING GIN (to_tsvector('simple', coalesce(body, '')));
+              CREATE INDEX IF NOT EXISTS idx_user_fts ON users USING GIN (to_tsvector('simple', coalesce(username, '') || ' ' || coalesce(fname, '') || ' ' || coalesce(lname, '')));
+              CREATE INDEX IF NOT EXISTS idx_user_username_trgm ON users USING GIN (username gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_user_fname_trgm ON users USING GIN (fname gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_user_lname_trgm ON users USING GIN (lname gin_trgm_ops);

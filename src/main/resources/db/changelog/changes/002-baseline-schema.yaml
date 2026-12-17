@@ -1,0 +1,19 @@
+databaseChangeLog:
+  - changeSet:
+      id: 002-baseline-schema
+      author: nibras
+      comment: >
+        Full baseline schema (generated from the entity model). Databases that
+        already contain the schema (created earlier by Hibernate ddl-auto) are
+        marked as applied instead of re-run.
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            - tableExists:
+                tableName: users
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/001-baseline-schema.sql
+            splitStatements: true
+            endDelimiter: ;
+            stripComments: true

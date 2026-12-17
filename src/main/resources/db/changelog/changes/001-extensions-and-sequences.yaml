@@ -1,0 +1,33 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-extension-pg-trgm
+      author: nibras
+      comment: Trigram fuzzy search (typo-tolerant user / research / question lookup)
+      changes:
+        - sql:
+            sql: CREATE EXTENSION IF NOT EXISTS pg_trgm
+
+  - changeSet:
+      id: 001-extension-unaccent
+      author: nibras
+      failOnError: false
+      comment: Optional — accent-insensitive search; skipped when the DB role cannot create it
+      changes:
+        - sql:
+            sql: CREATE EXTENSION IF NOT EXISTS unaccent
+
+  - changeSet:
+      id: 001-sequence-research-irc-seq
+      author: nibras
+      comment: Source of IRC-YYYY-NNNNNN identifiers and DOIs. Never reset.
+      changes:
+        - createSequence:
+            sequenceName: research_irc_seq
+            startValue: 1
+            incrementBy: 1
+            cacheSize: 1
+      preConditions:
+        - onFail: MARK_RAN
+        - not:
+            - sequenceExists:
+                sequenceName: research_irc_seq

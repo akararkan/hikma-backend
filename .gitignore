@@ -53,7 +53,7 @@ KEYS.txt
 *.md
 
 # local DB dumps — not part of the build
-db/
+/db/
 files_list_src_clean.txt
 
 # archives / agent dirs

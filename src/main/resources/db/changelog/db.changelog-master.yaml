@@ -1,0 +1,10 @@
+# Master Liquibase changelog — versioned, ordered schema changes.
+# Add new changes as a new numbered file under db/changelog/changes/ and
+# include it below. Never edit a changeset that has already been applied.
+databaseChangeLog:
+  - include:
+      file: db/changelog/changes/001-extensions-and-sequences.yaml
+  - include:
+      file: db/changelog/changes/002-baseline-schema.yaml
+  - include:
+      file: db/changelog/changes/003-search-indexes.yaml
