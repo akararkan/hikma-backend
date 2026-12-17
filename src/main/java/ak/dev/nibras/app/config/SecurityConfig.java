@@ -17,6 +17,8 @@ import org.springframework.security.config.annotation.authentication.configurati
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -50,6 +52,36 @@ public class SecurityConfig {
     @EnableMethodSecurity
     public static class MethodSecurityConfig {
     }
+
+    /**
+     * Role hierarchy (Spring Security 7): a role implicitly carries every role
+     * beneath it, so {@code hasRole('USER')} is satisfied by staff and
+     * {@code hasRole('RESEARCHER')} by scholars, and ADMIN reaches every
+     * staff / content tier. Picked up automatically by both the
+     * {@code @PreAuthorize} expression handler and {@code authorizeHttpRequests}.
+     *
+     * <pre>
+     * ADMIN     &gt; MODERATOR | SUPPORT | ANALYST | SCHOLAR
+     * SCHOLAR   &gt; RESEARCHER
+     * MODERATOR, SUPPORT, ANALYST, RESEARCHER &gt; USER
+     * </pre>
+     */
+    @Bean
+    static RoleHierarchy roleHierarchy() {
+        return RoleHierarchyImpl.fromHierarchy(ROLE_HIERARCHY);
+    }
+
+    static final String ROLE_HIERARCHY = """
+            ROLE_ADMIN > ROLE_MODERATOR
+            ROLE_ADMIN > ROLE_SUPPORT
+            ROLE_ADMIN > ROLE_ANALYST
+            ROLE_ADMIN > ROLE_SCHOLAR
+            ROLE_SCHOLAR > ROLE_RESEARCHER
+            ROLE_MODERATOR > ROLE_USER
+            ROLE_SUPPORT > ROLE_USER
+            ROLE_ANALYST > ROLE_USER
+            ROLE_RESEARCHER > ROLE_USER
+            """;
 
     private final JwtAuthenticationFilter jwtAuthFilter;
     private final JwtAuthenticationEntryPoint jwtEntryPoint;
