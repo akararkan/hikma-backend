@@ -19,10 +19,16 @@ spring:
       idle-timeout: 600000
       max-lifetime: 1800000
 
+  # ── Liquibase (versioned YAML schema migrations) ───────────────────────────────
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
   # ── JPA Configuration (PostgreSQL) ──────────────────────────────────────────────
   jpa:
     hibernate:
-      ddl-auto: update
+      # Schema is owned by Liquibase (db/changelog); Hibernate only validates it.
+      ddl-auto: validate
     open-in-view: false
     show-sql: true
     properties:

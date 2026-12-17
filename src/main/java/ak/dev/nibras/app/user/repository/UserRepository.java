@@ -74,7 +74,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     /**
      * Indexed full-text search across username + fname + lname + bio. Uses
-     * the GIN function index installed by {@code SearchInfrastructureInitializer}.
+     * the GIN function index installed by the Liquibase changelog {@code db/changelog/changes/003-search-indexes.yaml}.
      */
     @Query(value = """
         SELECT u.id, ts_rank_cd(to_tsvector('simple',
@@ -116,7 +116,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      * typing. Prefix matches on username win first (Twitter / Slack style),
      * then prefix matches on first/last name, and finally trigram-similar
      * fallbacks pick up typos. Trigram + LIKE both ride the existing GIN
-     * indexes from {@code SearchInfrastructureInitializer}.
+     * indexes from the Liquibase changelog {@code db/changelog/changes/003-search-indexes.yaml}.
      */
     @Query(value = """
         SELECT u.id,
