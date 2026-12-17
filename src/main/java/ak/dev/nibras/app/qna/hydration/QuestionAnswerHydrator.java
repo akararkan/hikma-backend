@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.qna.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.qna.entity.AnswerAttachment;
@@ -24,8 +25,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Completes loaded answers: author, the question answered, attachments, sources
- * and direct replies — one query per relation for the whole result set.
+ * Relations of loaded answers — author, the question answered, attachments,
+ * sources and direct replies. Read on first use, for the whole result set in
+ * one query.
  */
 @Component
 public class QuestionAnswerHydrator implements AggregateHydrator<QuestionAnswer> {
@@ -53,34 +55,43 @@ public class QuestionAnswerHydrator implements AggregateHydrator<QuestionAnswer>
 
     @Override
     public void hydrate(Collection<QuestionAnswer> loaded) {
-        UUID[] ids = Sql.uuids(loaded.stream().map(QuestionAnswer::getId).toList());
+        LazyRelations<QuestionAnswer> lazy = new LazyRelations<>(loaded, this::load);
+        loaded.forEach(a -> a.lazy(lazy));
+    }
 
-        List<QuestionAnswer> replies = answers.findRepliesOf(ids);
-        Map<UUID, List<QuestionAnswer>> repliesByParent = replies.stream()
-                .collect(Collectors.groupingBy(QuestionAnswer::getParentAnswerId));
-
-        List<QuestionAnswer> all = new ArrayList<>(loaded);
-        all.addAll(replies);
-        Map<UUID, User> authors = users.findAllById(all.stream()
-                        .map(QuestionAnswer::getAuthorId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-        Map<UUID, Question> questionById = questions.findAllById(loaded.stream()
-                        .map(QuestionAnswer::getQuestionId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(Question::getId, q -> q, (a, b) -> a));
-        Map<UUID, List<AnswerAttachment>> attachmentsByAnswer = attachments.findByAnswerIds(ids).stream()
-                .collect(Collectors.groupingBy(AnswerAttachment::getAnswerId));
-        Map<UUID, List<AnswerSource>> sourcesByAnswer = sources.findByAnswerIds(ids).stream()
-                .collect(Collectors.groupingBy(AnswerSource::getAnswerId));
-
-        for (QuestionAnswer answer : all) {
-            answer.setAuthor(authors.get(answer.getAuthorId()));
-        }
-        for (QuestionAnswer answer : loaded) {
-            UUID id = answer.getId();
-            answer.setQuestion(questionById.get(answer.getQuestionId()));
-            answer.setAttachments(new ArrayList<>(attachmentsByAnswer.getOrDefault(id, List.of())));
-            answer.setSources(new ArrayList<>(sourcesByAnswer.getOrDefault(id, List.of())));
-            answer.setReplies(new ArrayList<>(repliesByParent.getOrDefault(id, List.of())));
+    private void load(int relation, List<QuestionAnswer> batch) {
+        UUID[] ids = Sql.uuids(batch.stream().map(QuestionAnswer::getId).toList());
+        switch (relation) {
+            case QuestionAnswer.REL_AUTHOR -> {
+                Map<UUID, User> authors = users.findAllById(batch.stream()
+                                .map(QuestionAnswer::getAuthorId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+                batch.forEach(a -> a.fillAuthor(authors.get(a.getAuthorId())));
+            }
+            case QuestionAnswer.REL_QUESTION -> {
+                Map<UUID, Question> byId = questions.findAllById(batch.stream()
+                                .map(QuestionAnswer::getQuestionId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(Question::getId, q -> q, (a, b) -> a));
+                batch.forEach(a -> a.fillQuestion(byId.get(a.getQuestionId())));
+            }
+            case QuestionAnswer.REL_ATTACHMENTS -> {
+                Map<UUID, List<AnswerAttachment>> byAnswer = attachments.findByAnswerIds(ids).stream()
+                        .collect(Collectors.groupingBy(AnswerAttachment::getAnswerId));
+                batch.forEach(a -> a.fillAttachments(new ArrayList<>(byAnswer.getOrDefault(a.getId(), List.of()))));
+            }
+            case QuestionAnswer.REL_SOURCES -> {
+                Map<UUID, List<AnswerSource>> byAnswer = sources.findByAnswerIds(ids).stream()
+                        .collect(Collectors.groupingBy(AnswerSource::getAnswerId));
+                batch.forEach(a -> a.fillSources(new ArrayList<>(byAnswer.getOrDefault(a.getId(), List.of()))));
+            }
+            case QuestionAnswer.REL_REPLIES -> {
+                List<QuestionAnswer> replies = answers.findRepliesOf(ids);
+                if (!replies.isEmpty()) hydrate(replies);      // the replies are a result set of their own
+                Map<UUID, List<QuestionAnswer>> byParent = replies.stream()
+                        .collect(Collectors.groupingBy(QuestionAnswer::getParentAnswerId));
+                batch.forEach(a -> a.fillReplies(new ArrayList<>(byParent.getOrDefault(a.getId(), List.of()))));
+            }
+            default -> throw new IllegalArgumentException("Unknown QuestionAnswer relation " + relation);
         }
     }
 }

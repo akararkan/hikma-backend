@@ -196,9 +196,8 @@ public interface QuestionAnswerRepository extends JdbcRepo<QuestionAnswer, UUID>
 
     /**
      * Post-update read of the denormalised {@code replyCount}. Scalar select
-     * rather than {@code entityManager.refresh}, for the same reason as
-     * {@code QuestionRepository.findAnswerCount}: the publication path can run
-     * from the moderation applier, where the parent is a lazy association.
+     * rather than re-reading the whole answer, for the same reason as
+     * {@code QuestionRepository.findAnswerCount}.
      */
     @Query("SELECT reply_count FROM question_answers WHERE id = :id")
     Long findReplyCount(@Param("id") UUID id);

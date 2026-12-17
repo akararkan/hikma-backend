@@ -33,7 +33,7 @@ import java.util.*;
  *
  * <p>Writes go through {@link NotificationDispatcher} → Cassandra
  * {@code notifications_by_user}. Reads here come from the same table via
- * {@link CassandraNotificationService}. The legacy JPA {@code Notification}
+ * {@link CassandraNotificationService}. The legacy relational {@code Notification}
  * entity is kept around so the {@link NotificationDispatcher#dispatch} draft
  * object can still be assembled by callers — it is never persisted.</p>
  *

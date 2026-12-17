@@ -205,7 +205,10 @@ public class AuthServiceImpl implements AuthService {
      * <em>all</em> required factors have cleared.
      */
     private AuthResponse completeLogin(User user, HttpServletResponse response, String method) {
-        userRepository.updateLastLogin(user.getId());
+        // One write: the stamp travels with the audit columns. (A separate
+        // "UPDATE … SET last_login_at" followed by save(user) would be undone by
+        // the save, which writes the whole row from this object.)
+        user.setLastLoginAt(LocalDateTime.now());
         user.audit(AuditAction.LOGIN, "User logged in");
         userRepository.save(user);
 

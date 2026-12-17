@@ -29,9 +29,8 @@ public interface ConversationMemberRepository
                                             @Param("uid") UUID userId);
 
     /**
-     * The inbox: my conversations, pinned first then newest activity. The
-     * single-valued {@code JOIN FETCH m.conversation} hydrates the preview in one
-     * round-trip (no N+1, no in-memory pagination since it is not a collection).
+     * The inbox: my member rows, pinned first then newest activity. The service
+     * loads the page's conversations in one batch for the previews.
      *
      * <p>Conversations where I am the recipient of a still-PENDING message request
      * are excluded here — they live in the separate Requests inbox until I accept.

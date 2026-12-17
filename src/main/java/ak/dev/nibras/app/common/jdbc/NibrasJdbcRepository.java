@@ -88,6 +88,34 @@ public class NibrasJdbcRepository<T, ID> extends SimpleJdbcRepository<T, ID> imp
         return operations.update(aggregate);
     }
 
+    @Override
+    @Transactional
+    public <S extends T> List<S> insertAll(Iterable<S> aggregates) {
+        List<S> rows = new ArrayList<>();
+        for (S aggregate : aggregates) {
+            EntityLifecycle.beforeInsert(aggregate);
+            rows.add(aggregate);
+        }
+        if (rows.isEmpty()) return rows;
+        List<S> stored = new ArrayList<>(rows.size());
+        operations.insertAll(rows).forEach(stored::add);
+        return stored;
+    }
+
+    @Override
+    @Transactional
+    public <S extends T> List<S> updateAll(Iterable<S> aggregates) {
+        List<S> rows = new ArrayList<>();
+        for (S aggregate : aggregates) {
+            EntityLifecycle.beforeUpdate(aggregate);
+            rows.add(aggregate);
+        }
+        if (rows.isEmpty()) return rows;
+        List<S> stored = new ArrayList<>(rows.size());
+        operations.updateAll(rows).forEach(stored::add);
+        return stored;
+    }
+
     private boolean isNew(Object aggregate) {
         if (aggregate instanceof Persistable<?> persistable) return persistable.isNew();
         Object id = entity.getIdentifierAccessor(aggregate).getIdentifier();

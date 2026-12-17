@@ -1114,7 +1114,7 @@ public class NotificationEventConsumer {
 
             // Per-row through the dispatcher: the Cassandra pipeline owns the
             // inbox row, unread counter, SSE push and email gating (the old
-            // notifRepo.saveAll wrote a JPA table the inbox no longer reads).
+            // notifRepo.saveAll wrote a relational table the inbox no longer reads).
             for (Notification n : notifications) {
                 dispatcher.dispatch(n);
                 totalNotifications++;
@@ -1169,7 +1169,7 @@ public class NotificationEventConsumer {
             return event.getParentCommentAuthorId();
         }
 
-        // Parent-comment author resolution used to do a JPA lookup on
+        // Parent-comment author resolution used to do a relational lookup on
         // post_comments. Comments now live in Cassandra and the event
         // payload should already carry parentCommentAuthorId. If it doesn't,
         // we silently skip the reply notification rather than do a slow

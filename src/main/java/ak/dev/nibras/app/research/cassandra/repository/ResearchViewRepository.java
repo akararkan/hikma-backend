@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Optional;
 import java.util.UUID;
 
-// Disambiguated bean name — clashes with the JPA ResearchViewRepository.
+// Disambiguated bean name — clashes with the relational ResearchViewRepository.
 @Repository("cassandraResearchViewRepository")
 public interface ResearchViewRepository
         extends CassandraRepository<ResearchViewEntity, MapId> {

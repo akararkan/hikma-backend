@@ -61,11 +61,8 @@ public interface ConversationRepository extends JdbcRepo<Conversation, UUID> {
                                   @Param("preview") String preview);
 
     /**
-     * Atomic member-count delta. {@code flushAutomatically} pushes any pending
-     * managed-entity changes (e.g. a member status update in the same tx) to the
-     * DB first, and {@code clearAutomatically} detaches the persistence context so
-     * a subsequent read (the response's {@code conversationService.get(...)}) sees
-     * the fresh count rather than a stale cached row.
+     * Atomic member-count delta. It runs immediately, so a subsequent read (the
+     * response's {@code conversationService.get(...)}) sees the fresh count.
      */
     @Modifying
     @Query("UPDATE conversations SET member_count = member_count + :delta WHERE id = :id")

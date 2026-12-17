@@ -4,8 +4,6 @@ import ak.dev.nibras.app.user.dto.response.*;
 import ak.dev.nibras.app.user.entity.*;
 import ak.dev.nibras.app.user.enums.BadgeType;
 import ak.dev.nibras.app.user.enums.Role;
-import ak.dev.nibras.app.user.repository.UserProfileRepository;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -14,40 +12,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Component
 public class UserMapper {
 
-    private final UserProfileRepository profiles;
-
-    public UserMapper(@Lazy UserProfileRepository profiles) {
-        this.profiles = profiles;
-    }
-
     /**
-     * Batch form of {@link #toResponse(User)} for lists (followers, blocked users, …):
-     * the full profiles of all users are read together — a fixed handful of
-     * queries for the page instead of several per user.
+     * {@link #toResponse(User)} for a list (followers, blocked users, …), keyed by
+     * user id. Pass users that were read together: their profiles, and the
+     * profiles' lists, are then read once for all of them.
      */
     public Map<UUID, UserResponse> toResponses(Collection<User> users) {
-        if (users.isEmpty()) return Map.of();
-        Map<UUID, UserProfile> fullByUserId = profiles
-                .findAllByUserIdIn(users.stream().map(User::getId).toList())
-                .stream().collect(Collectors.toMap(UserProfile::getUserId, p -> p, (a, b) -> a));
         Map<UUID, UserResponse> out = new LinkedHashMap<>();
-        for (User u : users) {
-            UserProfile full = fullByUserId.get(u.getId());
-            if (full != null) u.setProfile(full);
-            out.put(u.getId(), toResponse(u));
-        }
+        for (User u : users) out.put(u.getId(), toResponse(u));
         return out;
-    }
-
-    /** The profile with its links / contacts / attachments / specializations, reading them if needed. */
-    private UserProfile full(UserProfile p) {
-        if (p == null || p.relationsLoaded()) return p;
-        return profiles.findById(p.getId()).orElse(p);
     }
 
     /**
@@ -62,7 +39,7 @@ public class UserMapper {
      * @param includePrivateFields true for the owner's own profile (includes profileViews etc.)
      */
     public UserResponse toResponse(User u, boolean includePrivateFields) {
-        UserProfile p = full(u.getProfile());
+        UserProfile p = u.getProfile();
         return new UserResponse(
             u.getId(),
             u.getFname(),
@@ -78,7 +55,7 @@ public class UserMapper {
     }
 
     public ProfileResponse toProfileResponse(UserProfile profile, boolean includePrivateFields) {
-        UserProfile p = full(profile);
+        UserProfile p = profile;
         return new ProfileResponse(
             p.getDisplayName(),
             p.getAvatarUrl(),

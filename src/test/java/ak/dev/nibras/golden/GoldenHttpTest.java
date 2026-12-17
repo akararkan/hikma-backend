@@ -63,6 +63,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @EnabledIfEnvironmentVariable(named = "NIBRAS_GOLDEN_HTTP_OUT", matches = ".+")
 @SpringBootTest
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(SqlCounter.class)
 class GoldenHttpTest {
 
     private static final Set<String> VOLATILE = Set.of("timestamp", "traceId", "serverTime", "generatedAt", "now",
@@ -73,6 +74,9 @@ class GoldenHttpTest {
     static void isolate(DynamicPropertyRegistry r) {
         r.add("spring.datasource.url", () -> System.getenv("NIBRAS_GOLDEN_DB_URL"));
         r.add("spring.data.redis.database", () -> "7");
+        // this context must not consume from the shared RabbitMQ queues
+        r.add("spring.rabbitmq.listener.simple.auto-startup", () -> "false");
+        r.add("spring.rabbitmq.listener.direct.auto-startup", () -> "false");
     }
 
     @MockitoBean(name = "taskScheduler")
@@ -149,7 +153,40 @@ class GoldenHttpTest {
         if (target.getParentFile() != null) target.getParentFile().mkdirs();
         GoldenSupport.JSON.writeValue(target, root);
         System.out.println("[GOLDEN-HTTP] requests=" + requests.size() + " statuses=" + statusHistogram + " -> " + target);
+
+        // Optional timing: the same requests again, N passes, wall time per pass.
+        String passes = System.getenv("NIBRAS_GOLDEN_HTTP_TIMING_PASSES");
+        int n = passes == null || passes.isBlank() ? 0 : Integer.parseInt(passes.trim());
+        // With NIBRAS_GOLDEN_HTTP_SQL_OUT set, the last pass also writes the SQL each request sent.
+        String sqlOut = System.getenv("NIBRAS_GOLDEN_HTTP_SQL_OUT");
+        Map<String, List<String>> sqlByRequest = new LinkedHashMap<>();
+        for (int pass = 1; pass <= n; pass++) {
+            boolean traced = pass == n && sqlOut != null && !sqlOut.isBlank();
+            long statementsBefore = SqlCounter.STATEMENTS.get();
+            Map<Integer, Integer> warmStatuses = new TreeMap<>();
+            long started = System.nanoTime();
+            for (Map<String, String> req : requests) {
+                boolean admin = "admin".equals(req.get("as"));
+                if (traced) SqlCounter.startTrace();
+                UserDetails principal = userDetailsService.loadUserByUsername(admin ? adminEmail : userEmail);
+                try {
+                    int status = mvc.perform(get(java.net.URI.create(req.get("url"))).with(user(principal))
+                            .accept(MediaType.APPLICATION_JSON)).andReturn().getResponse().getStatus();
+                    warmStatuses.merge(status, 1, Integer::sum);
+                } catch (Throwable failed) {
+                    warmStatuses.merge(-1, 1, Integer::sum);
+                }
+                if (traced) sqlByRequest.put(req.get("as") + " " + req.get("url"), SqlCounter.stopTrace());
+            }
+            if (traced) GoldenSupport.JSON.writeValue(new File(sqlOut), sqlByRequest);
+            long ms = (System.nanoTime() - started) / 1_000_000;
+            long statements = SqlCounter.STATEMENTS.get() - statementsBefore;
+            System.out.println("[GOLDEN-HTTP-TIMING] pass=" + pass + " requests=" + requests.size()
+                    + " ms=" + ms + " sqlStatements=" + statements + " statuses=" + warmStatuses
+                    + (warmStatuses.equals(statusHistogram) ? "" : "  <-- differs from the first (cold-cache) pass"));
+        }
     }
+
 
     // ── response canonicalisation ──────────────────────────────────────────
 

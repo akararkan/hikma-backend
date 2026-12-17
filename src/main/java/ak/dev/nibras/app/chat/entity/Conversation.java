@@ -97,8 +97,8 @@ public class Conversation extends BaseAuditEntity {
      * moderation or has cleared" and reads as approved.
      *
      * <p>Deliberately a NEW column rather than a widening of {@code type} or any
-     * existing enum: adding one avoids the stale {@code *_check} constraint that
-     * {@code ddl-auto: update} will not drop on an existing database.</p>
+     * existing enum: adding one avoids the stale {@code *_check} constraint an
+     * older database may still carry on the existing columns.</p>
      */
     @Column("moderation_status")
     private String moderationStatus;

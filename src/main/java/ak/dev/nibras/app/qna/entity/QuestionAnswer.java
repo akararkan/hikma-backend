@@ -22,7 +22,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class QuestionAnswer extends BaseAuditEntity {
+public class QuestionAnswer extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<QuestionAnswer> {
 
     @Id
     @AutoId
@@ -33,7 +33,7 @@ public class QuestionAnswer extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID questionId;
 
-    /** The question this answers. Not a column — loaded with the row by {@code QuestionAnswerHydrator}. */
+    /** The question this answers. Not a column — read on first use (see {@code QuestionAnswerHydrator}). */
     @Transient
     private Question question;
 
@@ -45,7 +45,7 @@ public class QuestionAnswer extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID authorId;
 
-    /** The author. Not a column — loaded with the row by {@code QuestionAnswerHydrator}. */
+    /** The author. Not a column — read on first use (see {@code QuestionAnswerHydrator}). */
     @Transient
     private User author;
 
@@ -209,4 +209,73 @@ public class QuestionAnswer extends BaseAuditEntity {
         }
     }
 
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_QUESTION = 1, REL_AUTHOR = 2, REL_REPLIES = 4, REL_ATTACHMENTS = 8, REL_SOURCES = 16;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<QuestionAnswer> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<QuestionAnswer> relations) {
+        this.lazy = relations;
+        this.question = null;
+        this.author = null;
+        this.replies = null;
+        this.attachments = null;
+        this.sources = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<QuestionAnswer> lazy() {
+        return lazy;
+    }
+
+    public Question getQuestion() {
+        if (question == null && questionId != null && lazy != null) lazy.load(REL_QUESTION);
+        return question;
+    }
+
+    public void fillQuestion(Question value) {
+        if (question == null) question = value;
+    }
+
+    public User getAuthor() {
+        if (author == null && authorId != null && lazy != null) lazy.load(REL_AUTHOR);
+        return author;
+    }
+
+    public void fillAuthor(User value) {
+        if (author == null) author = value;
+    }
+
+    public List<QuestionAnswer> getReplies() {
+        if (replies == null && lazy != null) lazy.load(REL_REPLIES);
+        return replies;
+    }
+
+    public void fillReplies(List<QuestionAnswer> value) {
+        if (replies == null) replies = value;
+    }
+
+    public List<AnswerAttachment> getAttachments() {
+        if (attachments == null && lazy != null) lazy.load(REL_ATTACHMENTS);
+        return attachments;
+    }
+
+    public void fillAttachments(List<AnswerAttachment> value) {
+        if (attachments == null) attachments = value;
+    }
+
+    public List<AnswerSource> getSources() {
+        if (sources == null && lazy != null) lazy.load(REL_SOURCES);
+        return sources;
+    }
+
+    public void fillSources(List<AnswerSource> value) {
+        if (sources == null) sources = value;
+    }
 }

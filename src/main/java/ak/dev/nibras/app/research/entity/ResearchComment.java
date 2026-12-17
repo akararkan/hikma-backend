@@ -20,7 +20,7 @@ import java.util.*;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchComment extends BaseAuditEntity {
+public class ResearchComment extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<ResearchComment> {
 
     @Id
     @AutoId
@@ -35,7 +35,7 @@ public class ResearchComment extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID userId;
 
-    /** The author. Not a column — loaded with the row by {@code ResearchCommentHydrator}. */
+    /** The author. Not a column — read on first use (see {@code ResearchCommentHydrator}). */
     @Transient
     private User user;
 
@@ -55,7 +55,7 @@ public class ResearchComment extends BaseAuditEntity {
     @Column("parent_id")
     private UUID parentId;
 
-    /** Direct replies, oldest first. Not a column — filled by the comment listing paths that show them. */
+    /** Direct replies, oldest first. Not a column — read on first use. */
     @Transient
     @Builder.Default
     private List<ResearchComment> replies = new ArrayList<>();
@@ -150,5 +150,45 @@ public class ResearchComment extends BaseAuditEntity {
     public boolean isHeldForModeration() {
         return moderationStatus != null
                 && moderationStatus != ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED;
+    }
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_USER = 1, REL_REPLIES = 2;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchComment> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchComment> relations) {
+        this.lazy = relations;
+        this.user = null;
+        this.replies = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchComment> lazy() {
+        return lazy;
+    }
+
+    public User getUser() {
+        if (user == null && userId != null && lazy != null) lazy.load(REL_USER);
+        return user;
+    }
+
+    public void fillUser(User value) {
+        if (user == null) user = value;
+    }
+
+    public List<ResearchComment> getReplies() {
+        if (replies == null && lazy != null) lazy.load(REL_REPLIES);
+        return replies;
+    }
+
+    public void fillReplies(List<ResearchComment> value) {
+        if (replies == null) replies = value;
     }
 }

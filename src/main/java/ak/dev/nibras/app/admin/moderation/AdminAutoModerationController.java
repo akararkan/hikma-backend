@@ -147,8 +147,8 @@ public class AdminAutoModerationController {
 
         Map<UUID, String> previews = previewsFor(cases.getContent());
         // One count query per DISTINCT author, not per row. A 50-row page from a
-        // handful of repeat offenders was 50 queries; with open-in-view off they
-        // are 50 separate connection checkouts.
+        // handful of repeat offenders was 50 queries, each on its own
+        // connection checkout.
         Map<UUID, Long> priorRejections = priorRejectionsFor(cases.getContent());
         List<QueueRow> rows = cases.getContent().stream()
                 .map(row -> toRow(row, previews.get(row.getId()),

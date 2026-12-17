@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.user.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.knowledge.entity.Madhhab;
@@ -29,10 +30,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Completes profiles read through {@code UserProfileRepository}: the owning
- * user, the madhhab, and the four owned lists — links, contacts, attachments
- * and topic specializations (with their topics). One query per relation for
- * the whole result set.
+ * Relations of loaded profiles — the owning user, the madhhab, and the four
+ * owned lists (links, contacts, attachments, topic specializations with their
+ * topics). Each is read on first use, for the whole result set at once.
  */
 @Component
 public class UserProfileHydrator implements AggregateHydrator<UserProfile> {
@@ -65,7 +65,37 @@ public class UserProfileHydrator implements AggregateHydrator<UserProfile> {
 
     @Override
     public void hydrate(Collection<UserProfile> profiles) {
-        UUID[] ids = Sql.uuids(profiles.stream().map(UserProfile::getId).toList());
+        LazyRelations<UserProfile> lazy = new LazyRelations<>(profiles, this::load);
+        profiles.forEach(p -> p.lazy(lazy));
+    }
+
+    private void load(int relation, List<UserProfile> batch) {
+        switch (relation) {
+            case UserProfile.REL_USER -> {
+                Map<UUID, User> userById = users.findAllById(batch.stream()
+                                .map(UserProfile::getUserId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+                for (UserProfile profile : batch) {
+                    User user = userById.get(profile.getUserId());
+                    if (user != null) user.setProfile(profile);   // points back at this very profile
+                    profile.fillUser(user);
+                }
+            }
+            case UserProfile.REL_MADHHAB -> {
+                List<Integer> madhhabIds = batch.stream()
+                        .map(UserProfile::getMadhhabId).filter(Objects::nonNull).distinct().toList();
+                Map<Integer, Madhhab> madhhabById = madhhabIds.isEmpty() ? Map.of()
+                        : madhhabs.findAllById(madhhabIds).stream().collect(Collectors.toMap(Madhhab::getId, m -> m));
+                batch.forEach(p -> p.fillMadhhab(p.getMadhhabId() == null ? null : madhhabById.get(p.getMadhhabId())));
+            }
+            case UserProfile.REL_LISTS -> loadLists(batch);
+            default -> throw new IllegalArgumentException("Unknown UserProfile relation " + relation);
+        }
+    }
+
+    /** Links, contacts, attachments and topic specializations (with their topics): four queries, plus one for the topics. */
+    private void loadLists(List<UserProfile> batch) {
+        UUID[] ids = Sql.uuids(batch.stream().map(UserProfile::getId).toList());
 
         Map<UUID, List<UserLink>> linksByProfile = links.findByProfileIds(ids).stream()
                 .collect(Collectors.groupingBy(UserLink::getProfileId));
@@ -82,28 +112,13 @@ public class UserProfileHydrator implements AggregateHydrator<UserProfile> {
         Map<UUID, List<UserTopicSpecialization>> specsByProfile = specs.stream()
                 .collect(Collectors.groupingBy(s -> s.getId().getProfileId()));
 
-        List<Integer> madhhabIds = profiles.stream()
-                .map(UserProfile::getMadhhabId).filter(Objects::nonNull).distinct().toList();
-        Map<Integer, Madhhab> madhhabById = madhhabIds.isEmpty() ? Map.of()
-                : madhhabs.findAllById(madhhabIds).stream().collect(Collectors.toMap(Madhhab::getId, m -> m));
-
-        Map<UUID, User> userById = users.findAllById(profiles.stream()
-                        .map(UserProfile::getUserId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-
-        for (UserProfile profile : profiles) {
+        for (UserProfile profile : batch) {
             UUID id = profile.getId();
-            profile.setLinks(new ArrayList<>(linksByProfile.getOrDefault(id, List.of())));
-            profile.setContacts(new ArrayList<>(contactsByProfile.getOrDefault(id, List.of())));
-            profile.setAttachments(new ArrayList<>(attachmentsByProfile.getOrDefault(id, List.of())));
-            profile.setSpecializations(new ArrayList<>(specsByProfile.getOrDefault(id, List.of())));
-            Integer madhhabId = profile.getMadhhabId();
-            profile.setMadhhab(madhhabId == null ? null : madhhabById.get(madhhabId));
-            User user = userById.get(profile.getUserId());
-            if (user != null) {
-                user.setProfile(profile);          // the user of a full profile points back at that full profile
-            }
-            profile.setUser(user);
+            profile.fillLists(
+                    new ArrayList<>(specsByProfile.getOrDefault(id, List.of())),
+                    new ArrayList<>(linksByProfile.getOrDefault(id, List.of())),
+                    new ArrayList<>(contactsByProfile.getOrDefault(id, List.of())),
+                    new ArrayList<>(attachmentsByProfile.getOrDefault(id, List.of())));
         }
     }
 }

@@ -40,7 +40,7 @@ import java.util.UUID;
  *
  * <p>{@link #indexAsync(UUID)} takes an id, not an entity: the background
  * thread re-loads user + profile itself (join-fetched), so callers never
- * hand a lazy JPA proxy across threads. Because every caller runs inside a
+ * hand a half-loaded object across threads. Because every caller runs inside a
  * {@code @Transactional} write, the hand-off is deferred to
  * <em>after commit</em> — otherwise the background read could race the
  * commit and miss the row entirely. Best-effort — a lost write only means

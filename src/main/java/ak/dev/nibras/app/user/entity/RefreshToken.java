@@ -19,7 +19,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class RefreshToken extends BaseAuditEntity {
+public class RefreshToken extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<RefreshToken> {
 
     @Id
     @AutoId
@@ -30,7 +30,7 @@ public class RefreshToken extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID userId;
 
-    /** Not a column — loaded with the row by {@code RefreshTokenHydrator}. */
+    /** Not a column — read on first use (see {@code RefreshTokenHydrator}). */
     @Transient
     private User user;
 
@@ -107,5 +107,35 @@ public class RefreshToken extends BaseAuditEntity {
     @BeforeUpdate
     void syncForeignKeys() {
         if (user != null) userId = user.getId();
+    }
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_USER = 1;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<RefreshToken> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<RefreshToken> relations) {
+        this.lazy = relations;
+        this.user = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<RefreshToken> lazy() {
+        return lazy;
+    }
+
+    public User getUser() {
+        if (user == null && userId != null && lazy != null) lazy.load(REL_USER);
+        return user;
+    }
+
+    public void fillUser(User value) {
+        if (user == null) user = value;
     }
 }

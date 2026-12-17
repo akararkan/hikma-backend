@@ -144,7 +144,7 @@ class ResearchCommentReactionTest {
                     dbRow.set(inv.getArgument(0));
                     return inv.getArgument(0);
                 })
-                .when(commentReactionRepo).save(any(ResearchCommentReaction.class));
+                .when(commentReactionRepo).insert(any(ResearchCommentReaction.class));
         doAnswer(inv -> {
                     long delta = inv.getArgument(1);
                     comment.setLikeCount(Math.max(0L, comment.getLikeCount() + delta));
@@ -176,7 +176,7 @@ class ResearchCommentReactionTest {
         assertThat(afterSecondUnlike.myReaction()).isNull();
 
         verify(commentReactionRepo, times(2)).delete(any(ResearchCommentReaction.class));
-        verify(commentReactionRepo).save(any(ResearchCommentReaction.class));
+        verify(commentReactionRepo).insert(any(ResearchCommentReaction.class));
 
         ArgumentCaptor<Long> cached = ArgumentCaptor.forClass(Long.class);
         verify(counterCache, times(3)).set(eq(CounterCache.Kind.RESEARCH_COMMENT), eq(commentId),

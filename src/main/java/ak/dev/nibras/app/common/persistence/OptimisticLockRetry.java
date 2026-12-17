@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 /**
  * In-tree retry wrapper for {@link OptimisticLockingFailureException}.
  *
- * <p>JPA's {@code @Version} optimistic-lock check rejects an update when
+ * <p>The {@code @Version} optimistic-lock check rejects an update when
  * the row's version has moved since we read it. That's correct behavior
  * — the alternative would silently overwrite a concurrent writer's
  * changes — but for endpoints that are user-facing single-row mutations

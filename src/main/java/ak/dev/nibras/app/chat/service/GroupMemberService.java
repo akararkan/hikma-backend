@@ -99,7 +99,8 @@ public class GroupMemberService {
                 : memberRepo.findMembersIn(conversationId, candidates).stream()
                     .collect(Collectors.toMap(m -> m.getId().getUserId(), m -> m));
 
-        List<ConversationMember> toSave = new ArrayList<>();
+        List<ConversationMember> rejoining = new ArrayList<>();
+        List<ConversationMember> joining = new ArrayList<>();
         List<UUID> addedIds = new ArrayList<>();
         for (UUID id : candidates) {
             if (!users.containsKey(id)) continue;                      // no such active user
@@ -112,15 +113,16 @@ public class GroupMemberService {
                 existing.setStatus(MemberStatus.ACTIVE);
                 existing.setRole(MemberRole.MEMBER);
                 existing.setJoinSource("ADDED_BY_ADMIN");
-                toSave.add(existing);
+                rejoining.add(existing);
             } else {
-                toSave.add(ConversationMember.of(c, id, MemberRole.MEMBER, "ADDED_BY_ADMIN"));
+                joining.add(ConversationMember.of(c, id, MemberRole.MEMBER, "ADDED_BY_ADMIN"));
             }
             addedIds.add(id);
         }
         if (addedIds.isEmpty()) return;
 
-        memberRepo.saveAll(toSave);
+        memberRepo.updateAll(rejoining);
+        memberRepo.insertAll(joining);
         conversationRepo.adjustMemberCount(conversationId, addedIds.size());
 
         // One member-list read shared by every per-member event below (previously
@@ -150,7 +152,7 @@ public class GroupMemberService {
                     target.isAdminOrOwner() ? ChatMessages.CANNOT_ACT_ON_ADMIN : ChatMessages.ADMINS_ONLY);
         }
         target.setStatus(MemberStatus.REMOVED);
-        memberRepo.save(target);
+        memberRepo.update(target);
         conversationRepo.adjustMemberCount(conversationId, -1);
         systemMessages.write(conversationId, SystemEventType.MEMBER_REMOVED, actorId,
                 label(actorId, Map.of()) + " removed " + label(targetId, Map.of()));
@@ -180,7 +182,7 @@ public class GroupMemberService {
         if (target.getRole() == newRole) return; // no-op
 
         target.setRole(newRole);
-        memberRepo.save(target);
+        memberRepo.update(target);
         systemMessages.write(conversationId, SystemEventType.ROLE_CHANGED, actorId,
                 label(actorId, Map.of()) + (promote ? " made " : " removed ")
                         + label(targetId, Map.of()) + (promote ? " an admin" : " as admin"));
@@ -202,7 +204,7 @@ public class GroupMemberService {
                     target.isAdminOrOwner() ? ChatMessages.CANNOT_ACT_ON_ADMIN : ChatMessages.ADMINS_ONLY);
         }
         target.setStatus(restricted ? MemberStatus.RESTRICTED : MemberStatus.ACTIVE);
-        memberRepo.save(target);
+        memberRepo.update(target);
         emitMemberChange(conversationId, targetId, restricted ? "RESTRICTED" : "UNRESTRICTED", target.getRole(), true);
     }
 
@@ -218,7 +220,7 @@ public class GroupMemberService {
         boolean soleOwner = me.isOwner();
         MemberRole roleBefore = me.getRole();
         me.setStatus(MemberStatus.LEFT);
-        memberRepo.save(me);
+        memberRepo.update(me);
         conversationRepo.adjustMemberCount(conversationId, -1);
         systemMessages.write(conversationId, SystemEventType.MEMBER_LEFT, userId,
                 label(userId, Map.of()) + " left");
@@ -249,8 +251,8 @@ public class GroupMemberService {
 
         actor.setRole(MemberRole.ADMIN);
         target.setRole(MemberRole.OWNER);
-        memberRepo.save(actor);
-        memberRepo.save(target);
+        memberRepo.update(actor);
+        memberRepo.update(target);
         c.setOwnerId(newOwnerId);
         conversationRepo.save(c);
         systemMessages.write(conversationId, SystemEventType.OWNERSHIP_TRANSFERRED, actorId,
@@ -337,9 +339,9 @@ public class GroupMemberService {
             existing.setStatus(MemberStatus.ACTIVE);
             existing.setRole(MemberRole.MEMBER);
             existing.setJoinSource("INVITE_LINK");
-            memberRepo.save(existing);
+            memberRepo.update(existing);
         } else {
-            memberRepo.save(ConversationMember.of(c, userId, MemberRole.MEMBER, "INVITE_LINK"));
+            memberRepo.insert(ConversationMember.of(c, userId, MemberRole.MEMBER, "INVITE_LINK"));
         }
         conversationRepo.adjustMemberCount(c.getId(), 1);
         systemMessages.write(c.getId(), SystemEventType.MEMBER_ADDED, userId,

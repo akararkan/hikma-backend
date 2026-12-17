@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Optional;
 import java.util.UUID;
 
-// Disambiguated bean name — clashes with the JPA QuestionViewRepository in
+// Disambiguated bean name — clashes with the relational QuestionViewRepository in
 // app.qna.repository (still used by the QnA service for the canonical question
 // row's view-count denormalisation).
 @Repository("cassandraQuestionViewRepository")

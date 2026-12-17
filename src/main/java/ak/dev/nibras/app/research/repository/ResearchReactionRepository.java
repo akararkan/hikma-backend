@@ -38,8 +38,7 @@ public interface ResearchReactionRepository extends JdbcRepo<ResearchReaction, R
 
     /**
      * Batch lookup so feed renders can mark {@code currentUserReacted} per
-     * research without N+1 round trips over the lazy {@code r.getReactions()}
-     * collection. Returns the set of research IDs in {@code researchIds} that
+     * research without a query per card. Returns the set of research IDs in {@code researchIds} that
      * the viewer has reacted to. Single LIKE reaction model — no per-type
      * distinction needed.
      */

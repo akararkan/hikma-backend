@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.research.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.research.entity.ResearchComment;
@@ -19,8 +20,8 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Completes loaded comments: the direct replies of every top-level comment and
- * the author of each comment and reply — two queries for the whole result set.
+ * Relations of loaded comments — the author, and for top-level comments their
+ * direct replies. Read on first use, for the whole result set in one query.
  */
 @Component
 public class ResearchCommentHydrator implements AggregateHydrator<ResearchComment> {
@@ -40,25 +41,30 @@ public class ResearchCommentHydrator implements AggregateHydrator<ResearchCommen
 
     @Override
     public void hydrate(Collection<ResearchComment> loaded) {
-        List<UUID> topLevelIds = loaded.stream()
-                .filter(ResearchComment::isTopLevel).map(ResearchComment::getId).toList();
-        List<ResearchComment> replies = topLevelIds.isEmpty()
-                ? List.of()
-                : comments.findRepliesOf(Sql.uuids(topLevelIds));
-        Map<UUID, List<ResearchComment>> repliesByParent = replies.stream()
-                .collect(Collectors.groupingBy(ResearchComment::getParentId));
+        LazyRelations<ResearchComment> lazy = new LazyRelations<>(loaded, this::load);
+        loaded.forEach(c -> c.lazy(lazy));
+    }
 
-        List<ResearchComment> all = new ArrayList<>(loaded);
-        all.addAll(replies);
-        Map<UUID, User> authors = users.findAllById(all.stream()
-                        .map(ResearchComment::getUserId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-
-        for (ResearchComment comment : all) {
-            comment.setUser(authors.get(comment.getUserId()));
-        }
-        for (ResearchComment comment : loaded) {
-            comment.setReplies(new ArrayList<>(repliesByParent.getOrDefault(comment.getId(), List.of())));
+    private void load(int relation, List<ResearchComment> batch) {
+        switch (relation) {
+            case ResearchComment.REL_USER -> {
+                Map<UUID, User> authors = users.findAllById(batch.stream()
+                                .map(ResearchComment::getUserId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+                batch.forEach(c -> c.fillUser(authors.get(c.getUserId())));
+            }
+            case ResearchComment.REL_REPLIES -> {
+                List<UUID> topLevelIds = batch.stream()
+                        .filter(ResearchComment::isTopLevel).map(ResearchComment::getId).toList();
+                List<ResearchComment> replies = topLevelIds.isEmpty()
+                        ? List.of()
+                        : comments.findRepliesOf(Sql.uuids(topLevelIds));
+                if (!replies.isEmpty()) hydrate(replies);      // the replies are a result set of their own
+                Map<UUID, List<ResearchComment>> byParent = replies.stream()
+                        .collect(Collectors.groupingBy(ResearchComment::getParentId));
+                batch.forEach(c -> c.fillReplies(new ArrayList<>(byParent.getOrDefault(c.getId(), List.of()))));
+            }
+            default -> throw new IllegalArgumentException("Unknown ResearchComment relation " + relation);
         }
     }
 }

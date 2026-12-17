@@ -56,7 +56,7 @@ public class CloseFriendsServiceImpl implements CloseFriendsService {
         CloseFriendsList.CloseFriendsId id = new CloseFriendsList.CloseFriendsId(myId, friendId);
         CloseFriendsList cf = CloseFriendsList.builder()
             .id(id).build();
-        closeFriendsRepository.save(cf);
+        closeFriendsRepository.insert(cf);
         log.info("User [{}] added [{}] to close friends", myId, friendId);
     }
 

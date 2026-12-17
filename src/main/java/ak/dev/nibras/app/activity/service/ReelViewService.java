@@ -15,8 +15,8 @@ public interface ReelViewService {
      * Bump the underlying post's view counter and broadcast the fresh number
      * on the post's realtime channel. Idempotent within the Redis dedupe
      * window. Runs in its own {@code REQUIRES_NEW} transaction so the read
-     * uses a clean L1 cache and the broadcast carries the post-increment
-     * value (not a stale entity from the caller's session).
+     * comes after the increment and the broadcast carries the post-increment
+     * value.
      */
     void recordPostView(UUID postId, UUID viewerId);
 

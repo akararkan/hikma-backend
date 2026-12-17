@@ -11,7 +11,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import java.util.Map;
 
 /**
- * Bridges the JPA transaction lifecycle and the real-time push pipeline.
+ * Bridges the database transaction lifecycle and the real-time push pipeline.
  *
  * <p>Only after the DB transaction commits successfully does this listener
  * publish the notification to Redis → SSE.  This avoids sending SSE events

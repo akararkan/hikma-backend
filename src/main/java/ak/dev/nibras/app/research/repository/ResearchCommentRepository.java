@@ -18,9 +18,8 @@ public interface ResearchCommentRepository extends JdbcRepo<ResearchComment, UUI
 
     /**
      * Top-level comments for a research (parent IS NULL) — hidden comments are
-     * excluded. Comment author + profile are fetch-joined: the mapper reads
-     * {@code c.getUser().getProfileImage()} per row, and {@code User.profile}
-     * is a non-proxyable mappedBy 1:1. Explicit countQuery (fetch join).
+     * excluded. Comment authors and their profiles are loaded for the whole
+     * page in one batch each ({@code ResearchCommentHydrator}).
      *
      * <p>The moderation predicate rides alongside the {@code isHidden} one: a
      * comment the classifier held is visible to whoever wrote it and to nobody
@@ -122,7 +121,7 @@ public interface ResearchCommentRepository extends JdbcRepo<ResearchComment, UUI
     /**
      * Cascade purge of the like rows for an entire research thread. The FK
      * {@code research_comment_likes.comment_id → research_comments(id)} is
-     * NO ACTION (Hibernate's default), so the likes must go first or the
+     * NO ACTION, so the likes must go first or the
      * comment purge fails with a constraint violation.
      */
     @Modifying

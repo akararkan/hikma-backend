@@ -59,8 +59,8 @@ import java.util.UUID;
 /**
  * Endpoints backed by Cassandra + Elasticsearch.
  *
- * Namespaced under /api/v1/posts to keep the legacy /api/v1/posts JPA paths
- * working during the migration. Once the JPA paths are removed this can be
+ * Namespaced under /api/v1/posts to keep the legacy /api/v1/posts relational paths
+ * working during the migration. Once the relational paths are removed this can be
  * renamed.
  */
 @Slf4j

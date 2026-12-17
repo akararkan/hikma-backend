@@ -33,8 +33,9 @@ public interface UserProfileRepository extends JdbcRepo<UserProfile, UUID> {
     List<UserProfile> findAllByUserIds(@Param("userIds") UUID[] userIds);
 
     /**
-     * Bulk profile load with specializations + topics fetched — used by the
-     * friend-suggestion scorer for interest-overlap without N+1 lazy loads.
+     * Bulk profile load with specializations + topics — used by the
+     * friend-suggestion scorer for interest overlap; a fixed number of queries
+     * however many profiles are asked for.
      */
     default List<UserProfile> findAllByUserIdInWithSpecializations(java.util.Collection<UUID> userIds) {
         return findAllByUserIds(Sql.uuids(userIds));

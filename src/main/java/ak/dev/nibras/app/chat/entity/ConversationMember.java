@@ -17,10 +17,9 @@ import java.util.UUID;
  * (rather than split across a separate read-state table) so the inbox join and
  * the "advance read marker / bump unread" writes stay single-table.
  *
- * <p>The {@link Conversation} is mapped via {@code @MapsId} so the inbox query
- * can {@code JOIN FETCH} it in one round-trip; the {@code user_id} half of the
- * key is a plain column (the {@code User} entity is never needed for a member
- * row — only its id).</p>
+ * <p>Both halves of the key are plain ids: the inbox batch-loads the
+ * conversations of a page, and the {@code User} is never needed for a member
+ * row — only its id.</p>
  */
 @Table("conversation_members")
 @Getter
@@ -81,9 +80,7 @@ public class ConversationMember extends BaseAuditEntity {
      * high-water mark. When &gt; 0, everything up to and including this message id
      * is hidden on this member's side — every read path floors at it. 0 = never
      * cleared. Whether the ROW also disappears from the inbox is a separate axis:
-     * see {@link #deletedAt}. The {@code columnDefinition} default lets
-     * {@code ddl-auto=update} add the column to an existing table and back-fill
-     * old rows to 0.
+     * see {@link #deletedAt}.
      */
     @Column("cleared_before_message_id")
     @Builder.Default

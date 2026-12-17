@@ -277,7 +277,7 @@ public class FriendSuggestionService {
                     .forEach(u -> users.put(u.getId(), u));  // deleted accounts drop here
             Map<UUID, UserProfile> profiles = new HashMap<>(candidates.size());
             // Key by USER id — UserProfile.id is the profile's own generated
-            // UUID, not the user's. Proxy id access on the lazy user is safe.
+            // UUID, not the user's.
             profileRepo.findAllByUserIdInWithSpecializations(candidates)
                     .forEach(p -> profiles.put(p.getUser().getId(), p));
 

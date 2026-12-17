@@ -102,8 +102,7 @@ public class AdminResearchController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Map<String, Object>> detail(@PathVariable UUID id) {
-        // toRow reads researcher.getUsername(); with open-in-view off the plain
-        // by-id load hands back a detached proxy and the mapper throws.
+        // toRow reads researcher.getUsername(), which is loaded with the row.
         Research r = researchRepository.findByIdWithResearcher(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Research", "id", id));
         return ResponseEntity.ok(Map.of(

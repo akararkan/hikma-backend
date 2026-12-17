@@ -98,7 +98,7 @@ public class ContentModerationService {
      * transaction interceptor instead of as a plain self-invocation.
      *
      * <p>This is load-bearing, not ceremony. Without it {@code submit}'s
-     * {@code REQUIRES_NEW} would be silently ignored: called from a JPA service's
+     * {@code REQUIRES_NEW} would be silently ignored: called from another service's
      * own transaction (research publish, Q&A create), the case row would join that
      * transaction, and the {@code CONTENT_REJECTED} exception {@code submitOrThrow}
      * raises would roll the caller back — taking the record of <em>why</em> the

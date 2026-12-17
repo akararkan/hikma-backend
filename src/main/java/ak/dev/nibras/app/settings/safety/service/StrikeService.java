@@ -35,7 +35,7 @@ public class StrikeService {
 
     /**
      * Issue a strike (called by moderation flows). 90-day decay is applied by
-     * the entity's {@code @PrePersist}.
+     * the entity's {@code @BeforeInsert} hook.
      */
     @Transactional
     public UserStrike issueStrike(UUID userId, UUID reportId, String reason) {

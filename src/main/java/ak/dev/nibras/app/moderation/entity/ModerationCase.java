@@ -23,7 +23,7 @@ import java.util.UUID;
 /**
  * One submitted content unit moving through the moderation state machine —
  * {@code moderation_entities} in MODERATION_ROADMAP.md §9, named "case" here so
- * it does not read as a JPA entity for the content itself.
+ * it does not read as the entity for the content itself.
  *
  * <p>The case owns its own copy of the text ({@link ModerationCaseField}) rather
  * than pointing at the content row. That is deliberate: the review queue must

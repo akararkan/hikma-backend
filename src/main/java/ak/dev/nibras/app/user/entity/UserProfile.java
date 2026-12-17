@@ -22,7 +22,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserProfile extends BaseAuditEntity {
+public class UserProfile extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<UserProfile> {
 
     @Id
     @AutoId
@@ -33,7 +33,7 @@ public class UserProfile extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID userId;
 
-    /** Not a column — see {@code UserProfileHydrator}. */
+    /** Not a column — read on first use (see {@code UserProfileHydrator}). */
     @Transient
     private User user;
 
@@ -103,7 +103,7 @@ public class UserProfile extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private Integer madhhabId;
 
-    /** Not a column — see {@code UserProfileHydrator}. */
+    /** Not a column — read on first use (see {@code UserProfileHydrator}). */
     @Transient
     private Madhhab madhhab;
 
@@ -151,8 +151,7 @@ public class UserProfile extends BaseAuditEntity {
 
     // ── Owned rows (not columns: loaded in bulk by UserProfileHydrator) ───────
     //
-    // null = not loaded: a profile that came along with a User (User.getProfile())
-    // is the row only. Read these through UserProfileRepository.
+    // null = not read yet; the getters below read them on first use.
 
     @Transient
     @Builder.Default
@@ -174,31 +173,71 @@ public class UserProfile extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private List<UserAttachment> attachments = new ArrayList<>();
 
-    public List<UserTopicSpecialization> getSpecializations() { return loaded(specializations); }
-    public List<UserLink> getLinks()                         { return loaded(links); }
-    public List<UserContact> getContacts()                   { return loaded(contacts); }
-    public List<UserAttachment> getAttachments()             { return loaded(attachments); }
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
 
-    /** True when the owned rows are present (a profile read through its repository, or a new one). */
-    public boolean relationsLoaded() {
-        return links != null;
+    public static final int REL_USER = 1, REL_MADHHAB = 2, REL_LISTS = 4;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<UserProfile> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<UserProfile> relations) {
+        this.lazy = relations;
+        this.user = null;
+        this.madhhab = null;
+        this.specializations = null;
+        this.links = null;
+        this.contacts = null;
+        this.attachments = null;
     }
 
-    /** Called for the row-only profile attached to a User. */
-    public void markRelationsUnloaded() {
-        specializations = null;
-        links = null;
-        contacts = null;
-        attachments = null;
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<UserProfile> lazy() {
+        return lazy;
     }
 
-    private <T> List<T> loaded(List<T> rows) {
-        if (rows == null) {
-            throw new IllegalStateException("UserProfile " + getId()
-                    + ": links / contacts / attachments / specializations are not loaded on a profile reached "
-                    + "through User.getProfile() — read the profile through UserProfileRepository");
-        }
-        return rows;
+    public User getUser() {
+        if (user == null && userId != null && lazy != null) lazy.load(REL_USER);
+        return user;
+    }
+
+    public void fillUser(User value) {
+        if (user == null) user = value;
+    }
+
+    public Madhhab getMadhhab() {
+        if (madhhab == null && madhhabId != null && lazy != null) lazy.load(REL_MADHHAB);
+        return madhhab;
+    }
+
+    public void fillMadhhab(Madhhab value) {
+        if (madhhab == null) madhhab = value;
+    }
+
+    public List<UserTopicSpecialization> getSpecializations() { loadLists(); return specializations; }
+    public List<UserLink> getLinks()                         { loadLists(); return links; }
+    public List<UserContact> getContacts()                   { loadLists(); return contacts; }
+    public List<UserAttachment> getAttachments()             { loadLists(); return attachments; }
+
+    private void loadLists() {
+        if (listsPending() && lazy != null) lazy.load(REL_LISTS);
+    }
+
+    /** True while the owned rows (links, contacts, attachments, specializations) have not been read. */
+    public boolean listsPending() {
+        return links == null || contacts == null || attachments == null || specializations == null;
+    }
+
+    /** The four owned lists arrive together; a list the caller already assigned is kept. */
+    public void fillLists(List<UserTopicSpecialization> specializations, List<UserLink> links,
+                          List<UserContact> contacts, List<UserAttachment> attachments) {
+        if (this.specializations == null) this.specializations = specializations;
+        if (this.links == null) this.links = links;
+        if (this.contacts == null) this.contacts = contacts;
+        if (this.attachments == null) this.attachments = attachments;
     }
 
     @BeforeInsert

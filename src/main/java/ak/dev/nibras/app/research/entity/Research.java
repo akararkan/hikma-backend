@@ -24,7 +24,7 @@ import java.util.*;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Research extends BaseAuditEntity {
+public class Research extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<Research> {
 
     @Id
     @AutoId
@@ -38,7 +38,7 @@ public class Research extends BaseAuditEntity {
     private UUID researcherId;
 
     /**
-     * The author. Not a column — loaded with the row by {@code ResearchHydrator};
+     * The author. Not a column — read on first use (see {@code ResearchHydrator});
      * setting it (or building with it) also defines {@link #getResearcherId()}.
      */
     @Transient
@@ -228,7 +228,7 @@ public class Research extends BaseAuditEntity {
 
     /**
      * Prevents lost updates under concurrent edits.
-     * Spring Data JPA increments this automatically on every save.
+     * Spring Data JDBC increments this on every save and rejects a stale write.
      */
     @Version
     @Column("version")
@@ -277,5 +277,75 @@ public class Research extends BaseAuditEntity {
     public boolean isHeldForModeration() {
         return moderationStatus != null
                 && moderationStatus != ak.dev.nibras.app.moderation.enums.ModerationStatus.APPROVED;
+    }
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_RESEARCHER = 1, REL_MEDIA = 2, REL_SOURCES = 4, REL_CONTRIBUTORS = 8, REL_TAGS = 16;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Research> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Research> relations) {
+        this.lazy = relations;
+        this.researcher = null;
+        this.mediaFiles = null;
+        this.sources = null;
+        this.contributors = null;
+        this.tags = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Research> lazy() {
+        return lazy;
+    }
+
+    public User getResearcher() {
+        if (researcher == null && researcherId != null && lazy != null) lazy.load(REL_RESEARCHER);
+        return researcher;
+    }
+
+    public void fillResearcher(User value) {
+        if (researcher == null) researcher = value;
+    }
+
+    public List<ResearchMedia> getMediaFiles() {
+        if (mediaFiles == null && lazy != null) lazy.load(REL_MEDIA);
+        return mediaFiles;
+    }
+
+    public void fillMediaFiles(List<ResearchMedia> value) {
+        if (mediaFiles == null) mediaFiles = value;
+    }
+
+    public List<ResearchSource> getSources() {
+        if (sources == null && lazy != null) lazy.load(REL_SOURCES);
+        return sources;
+    }
+
+    public void fillSources(List<ResearchSource> value) {
+        if (sources == null) sources = value;
+    }
+
+    public List<ResearchContributor> getContributors() {
+        if (contributors == null && lazy != null) lazy.load(REL_CONTRIBUTORS);
+        return contributors;
+    }
+
+    public void fillContributors(List<ResearchContributor> value) {
+        if (contributors == null) contributors = value;
+    }
+
+    public Set<ResearchTag> getTags() {
+        if (tags == null && lazy != null) lazy.load(REL_TAGS);
+        return tags;
+    }
+
+    public void fillTags(Set<ResearchTag> value) {
+        if (tags == null) tags = value;
     }
 }

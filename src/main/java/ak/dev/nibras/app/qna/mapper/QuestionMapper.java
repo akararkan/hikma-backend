@@ -47,7 +47,7 @@ public class QuestionMapper {
         return toQuestionResponse(question, isSaved, savedAt, safeTags(question));
     }
 
-    /** Overload with pre-loaded tags — feed/list batch-load (D1) to avoid the lazy N+1. */
+    /** Overload with pre-loaded tags, for callers that batch-loaded them for a whole page. */
     public QuestionResponse toQuestionResponse(Question question, boolean isSaved,
                                                java.time.LocalDateTime savedAt, List<String> tags) {
         User author = question.getAuthor();
@@ -87,9 +87,8 @@ public class QuestionMapper {
     }
 
     /**
-     * Tags are a LAZY @ElementCollection. On single-question reads (within the
-     * service transaction) this returns the real set; on list/detached paths it
-     * degrades to an empty list rather than throwing LazyInitializationException.
+     * Tags are loaded together with the question ({@code QuestionHydrator}).
+     * A question that somehow arrives without them maps to an empty list.
      */
     private static List<String> safeTags(Question question) {
         try {
@@ -105,8 +104,8 @@ public class QuestionMapper {
 
     /**
      * Block-aware overload that accepts pre-resolved {@code myReaction} and
-     * {@code replyCount} so listing endpoints can avoid touching lazy
-     * collections (which would each trigger a SELECT).
+     * {@code replyCount} so listing endpoints resolve both for the whole page
+     * in one query each.
      */
     public QuestionAnswerResponse toAnswerResponse(QuestionAnswer answer,
                                                    AnswerReactionType myReaction,

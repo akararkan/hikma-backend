@@ -22,7 +22,8 @@ public class NibrasApplication {
 	public static void main(String[] args) {
 		// Pin the JVM to UTC BEFORE any Spring bean is instantiated so every
 		// LocalDateTime.now() / Date / Calendar in the app produces UTC values.
-		// Pairs with hibernate.jdbc.time_zone=UTC so reads + writes match.
+		// The PostgreSQL driver opens every session in the JVM's zone, so
+		// SQL-side LOCALTIMESTAMP and Java-side LocalDateTime.now() agree.
 		System.setProperty("user.timezone", "UTC");
 		TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
 

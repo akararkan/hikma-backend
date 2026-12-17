@@ -11,7 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-// Bean name disambiguated to avoid clash with the legacy JPA NotificationRepository
+// Bean name disambiguated to avoid clash with the legacy relational NotificationRepository
 // in app.user.repository (which NotificationServiceImpl + NotificationEventConsumer
 // still use). Type-based @Autowired wiring still resolves either correctly.
 @Repository("cassandraNotificationRepository")

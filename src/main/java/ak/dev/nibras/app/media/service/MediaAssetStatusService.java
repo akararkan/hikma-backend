@@ -68,13 +68,10 @@ public class MediaAssetStatusService {
     @Transactional
     public void saveRendition(MediaRendition rendition) {
         renditionRepo.save(rendition);
-        // Explicit touch: re-saving an unchanged managed entity is a no-op for
-        // Hibernate (no dirty fields → no UPDATE → @PreUpdate never fires), so
-        // the staleness clock the sweeper watches must be set by hand here.
-        assetRepo.findById(rendition.getId().getMediaId()).ifPresent(a -> {
-            a.setUpdatedAt(LocalDateTime.now());
-            assetRepo.save(a);
-        });
+        // The staleness clock the sweeper watches is the asset's updated_at, and
+        // storing a rendition does not move it. One targeted UPDATE: no read, and
+        // no whole-row write that could step on a concurrent status change.
+        assetRepo.touch(rendition.getId().getMediaId(), LocalDateTime.now());
     }
 
     /** Whether this (assetId, label) rendition already exists — retry-resume check. */

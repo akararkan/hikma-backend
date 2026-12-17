@@ -149,7 +149,7 @@ public class ConversationService {
 
         // Group titles and descriptions are moderated as one unit — a
         // long-lived, widely-rendered piece of text. The id is
-        // JPA-generated so the row exists first; a rejection throws out of this
+        // generated on insert so the row exists first; a rejection throws out of this
         // @Transactional method and takes the insert with it, before any member row
         // or notification exists.
         ModerationOutcome moderation = contentModeration.submitOrThrow(
@@ -162,7 +162,7 @@ public class ConversationService {
         List<ConversationMember> rows = new ArrayList<>(toAdd.size() + 1);
         rows.add(ConversationMember.of(c, creatorId, MemberRole.OWNER));
         for (UUID id : toAdd) rows.add(ConversationMember.of(c, id, MemberRole.MEMBER));
-        memberRepo.saveAll(rows);
+        memberRepo.insertAll(rows);
 
         String creatorLabel = label(creatorId, users);
         // The GROUP_CREATED system line carries no title, so it is safe to write
@@ -354,7 +354,7 @@ public class ConversationService {
         }
         // Opening the chat always clears an explicit "marked unread" flag.
         me.setMarkedUnread(false);
-        memberRepo.save(me);
+        memberRepo.update(me);
         unreadBadge.invalidate(userId);
         if (!advanced) return;
 
@@ -426,21 +426,21 @@ public class ConversationService {
     public void mute(UUID conversationId, UUID userId, LocalDateTime mutedUntil) {
         ConversationMember me = requireMember(conversationId, userId);
         me.setMutedUntil(mutedUntil);
-        memberRepo.save(me);
+        memberRepo.update(me);
     }
 
     @Transactional
     public void pin(UUID conversationId, UUID userId, boolean pinned) {
         ConversationMember me = requireMember(conversationId, userId);
         me.setPinned(pinned);
-        memberRepo.save(me);
+        memberRepo.update(me);
     }
 
     @Transactional
     public void archive(UUID conversationId, UUID userId, boolean archived) {
         ConversationMember me = requireMember(conversationId, userId);
         me.setArchived(archived);
-        memberRepo.save(me);
+        memberRepo.update(me);
     }
 
     // ── Delete / hide ──────────────────────────────────────────────────────────────────
@@ -493,7 +493,7 @@ public class ConversationService {
         // The flag refers to content now below the floor — without this the
         // thread resurrects already wearing an unread dot.
         me.setMarkedUnread(false);
-        memberRepo.save(me);
+        memberRepo.update(me);
         // A saved draft outlives the row it was written under and would pop back
         // into the composer the moment the thread resurrects — deleting the
         // conversation deletes the half-typed message with it.
@@ -531,7 +531,7 @@ public class ConversationService {
         // The flag refers to content that is now below the floor — without this a
         // marked-unread row keeps its dot over an empty thread.
         me.setMarkedUnread(false);
-        memberRepo.save(me);
+        memberRepo.update(me);
         unreadBadge.invalidate(userId);
         // Same per-user fan-out rationale as deleteForMe: only MY sessions learn.
         broadcaster.broadcastTo(userId, ChatRealtimeEvent.builder()

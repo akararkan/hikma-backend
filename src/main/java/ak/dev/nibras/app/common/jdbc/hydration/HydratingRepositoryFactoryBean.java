@@ -26,7 +26,7 @@ import java.util.Set;
  * aggregate's {@link AggregateCascade} (if any) writes the rows it owns.
  *
  * <p>Doing this at the repository boundary means no caller can receive an
- * aggregate whose relations were forgotten, and no relation is ever fetched
+ * aggregate whose relations are unreachable, and no relation is ever fetched
  * row by row.</p>
  */
 public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID extends Serializable>
@@ -86,7 +86,8 @@ public class HydratingRepositoryFactoryBean<T extends Repository<S, ID>, S, ID e
         }
 
         private static boolean isSave(String name) {
-            return name.equals("save") || name.equals("saveAll") || name.equals("insert") || name.equals("update");
+            return name.equals("save") || name.equals("saveAll") || name.equals("insert") || name.equals("update")
+                    || name.equals("insertAll") || name.equals("updateAll");
         }
 
         /** After a save: let the cascade bean of each saved aggregate write the rows it owns. */

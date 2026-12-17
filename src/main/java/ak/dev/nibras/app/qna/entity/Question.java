@@ -25,7 +25,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Question extends BaseAuditEntity {
+public class Question extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<Question> {
 
     @Id
     @AutoId
@@ -36,7 +36,7 @@ public class Question extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID authorId;
 
-    /** The author. Not a column — loaded with the row by {@code QuestionHydrator}. */
+    /** The author. Not a column — read on first use (see {@code QuestionHydrator}). */
     @Transient
     private User author;
 
@@ -51,7 +51,7 @@ public class Question extends BaseAuditEntity {
     }
 
     /**
-     * Normalised tag names ({@code question_tags}). Not a column — loaded with the
+     * Normalised tag names ({@code question_tags}). Not a column — read on first use with the
      * row by {@code QuestionHydrator}, written by {@code QuestionRepository.replaceTags}.
      */
     @Transient
@@ -148,5 +148,45 @@ public class Question extends BaseAuditEntity {
     /** True while the question is written but not published — visible to its author only. */
     public boolean isModerationHeld() {
         return moderationStatus != null && moderationStatus.held();
+    }
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_AUTHOR = 1, REL_TAGS = 2;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Question> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Question> relations) {
+        this.lazy = relations;
+        this.author = null;
+        this.tags = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Question> lazy() {
+        return lazy;
+    }
+
+    public User getAuthor() {
+        if (author == null && authorId != null && lazy != null) lazy.load(REL_AUTHOR);
+        return author;
+    }
+
+    public void fillAuthor(User value) {
+        if (author == null) author = value;
+    }
+
+    public Set<String> getTags() {
+        if (tags == null && lazy != null) lazy.load(REL_TAGS);
+        return tags;
+    }
+
+    public void fillTags(Set<String> value) {
+        if (tags == null) tags = value;
     }
 }

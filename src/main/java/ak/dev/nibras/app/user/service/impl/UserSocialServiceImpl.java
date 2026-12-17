@@ -86,7 +86,7 @@ public class UserSocialServiceImpl implements UserSocialService {
                 .id(fid)
                 .build();
         follow.audit(AuditAction.FOLLOW, "Followed user: " + target.getUsername());
-        followRepository.save(follow);
+        followRepository.insert(follow);
 
         userEventPublisher.publishFollowed(meUser, target);
 
@@ -184,7 +184,7 @@ public class UserSocialServiceImpl implements UserSocialService {
                 .id(new UserBlockId(me, targetId))
                 .build();
         block.audit(AuditAction.BLOCK, "Blocked user: " + target.getUsername());
-        blockRepository.save(block);
+        blockRepository.insert(block);
 
         userEventPublisher.publishBlocked(me, targetId);
 
@@ -253,7 +253,7 @@ public class UserSocialServiceImpl implements UserSocialService {
                 .id(rid)
                 .build();
         restriction.audit(AuditAction.RESTRICT, "Restricted user: " + target.getUsername());
-        restrictionRepository.save(restriction);
+        restrictionRepository.insert(restriction);
 
         // Restriction is intentionally silent — no event published to the target
         log.info("User [{}] restricted user [{}] (silent)", me, targetId);

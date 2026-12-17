@@ -28,7 +28,7 @@ package ak.dev.nibras.app.user.enums;
  * once referenced it were normalized to real roles before this enum widened,
  * so no dormant grant went live with this change. Widening note: the
  * {@code users_role_check} CHECK constraint is dropped by
- * {@code EnumCheckConstraintReconciler} in the same change (the Hibernate
+ * {@code EnumCheckConstraintReconciler} in the same change (the
  * enum-CHECK gotcha).</p>
  */
 public enum Role {

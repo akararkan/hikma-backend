@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.research.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.research.entity.ResearchContributor;
 import ak.dev.nibras.app.user.entity.User;
@@ -13,7 +14,10 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** Completes loaded contributor rows with the contributing user — one query for the whole result set. */
+/**
+ * The user behind each contributor row — read on first use, for the whole
+ * result set in one query.
+ */
 @Component
 @RequiredArgsConstructor
 public class ResearchContributorHydrator implements AggregateHydrator<ResearchContributor> {
@@ -27,11 +31,12 @@ public class ResearchContributorHydrator implements AggregateHydrator<ResearchCo
 
     @Override
     public void hydrate(Collection<ResearchContributor> rows) {
-        Map<UUID, User> byId = users.findAllById(rows.stream()
-                        .map(ResearchContributor::getUserId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-        for (ResearchContributor row : rows) {
-            row.setUser(byId.get(row.getUserId()));
-        }
+        LazyRelations<ResearchContributor> lazy = new LazyRelations<>(rows, (relation, batch) -> {
+            Map<UUID, User> byId = users.findAllById(batch.stream()
+                            .map(ResearchContributor::getUserId).filter(Objects::nonNull).distinct().toList())
+                    .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+            batch.forEach(row -> row.fillUser(byId.get(row.getUserId())));
+        });
+        rows.forEach(row -> row.lazy(lazy));
     }
 }

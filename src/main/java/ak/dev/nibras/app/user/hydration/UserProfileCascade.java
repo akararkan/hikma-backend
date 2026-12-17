@@ -48,7 +48,7 @@ public class UserProfileCascade implements AggregateCascade<UserProfile> {
 
     @Override
     public void afterSave(UserProfile profile) {
-        if (!profile.relationsLoaded()) return;
+        if (profile.listsPending()) return;        // never read, so never changed: nothing to write
         UUID profileId = profile.getId();
 
         profile.getLinks().forEach(l -> l.setProfileId(profileId));

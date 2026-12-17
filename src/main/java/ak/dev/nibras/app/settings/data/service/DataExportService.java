@@ -73,7 +73,9 @@ public class DataExportService {
         return job;
     }
 
-    @Transactional(readOnly = true)
+    // Read-write on purpose: an expired job is marked EXPIRED on the way out, and a
+    // read-only transaction makes PostgreSQL reject that UPDATE.
+    @Transactional
     public ExportJob getJob(UUID userId, UUID jobId) {
         ExportJob job = jobRepo.findById(jobId)
                 .orElseThrow(() -> new ResourceNotFoundException("ExportJob", "id", jobId));
@@ -90,7 +92,7 @@ public class DataExportService {
     }
 
     /** Returns an open stream + length for the controller to serve. */
-    @Transactional(readOnly = true)
+    @Transactional   // not read-only: getJob() may mark the job EXPIRED
     public Download openDownload(UUID userId, UUID jobId) {
         ExportJob job = getJob(userId, jobId);
         if (job.getStatus() != ExportStatus.READY || job.getFilePath() == null) {

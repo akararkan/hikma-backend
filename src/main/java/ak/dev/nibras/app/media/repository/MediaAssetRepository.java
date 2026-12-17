@@ -4,6 +4,7 @@ import ak.dev.nibras.app.common.jdbc.JdbcRepo;
 import ak.dev.nibras.app.common.jdbc.Paging;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.ObjectArrayRowMapper;
+import org.springframework.data.jdbc.repository.query.Modifying;
 import org.springframework.data.jdbc.repository.query.Query;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -183,6 +184,11 @@ public interface MediaAssetRepository extends JdbcRepo<MediaAsset, UUID> {
     long sumOriginalBytesSince(@Param("ownerId") UUID ownerId, @Param("since") LocalDateTime since);
 
     /** Stored bytes of one owner for one media type. */
+    /** Moves the asset's staleness clock without reading or rewriting the row. */
+    @Modifying
+    @Query("UPDATE media_assets SET updated_at = :now WHERE id = :id")
+    void touch(@Param("id") UUID id, @Param("now") LocalDateTime now);
+
     record TypeBytes(ak.dev.nibras.app.media.enums.MediaAssetType type, long bytes) {
         public ak.dev.nibras.app.media.enums.MediaAssetType getType() { return type; }
         public long getBytes() { return bytes; }

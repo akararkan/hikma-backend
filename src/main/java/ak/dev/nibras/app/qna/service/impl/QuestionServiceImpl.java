@@ -121,8 +121,8 @@ public class QuestionServiceImpl implements QuestionService {
                 .maxAnswers(request.getMaxAnswers())
                 .build();
 
-        // Hibernate's UUID generator ignores hand-assigned ids, so unlike the
-        // Cassandra surfaces we cannot mint the ref before the row exists. We do
+        // The id is generated when the row is inserted, so unlike the Cassandra
+        // surfaces the ref does not exist before the row does. We do
         // not have to: submission runs REQUIRES_NEW, so the case row and the
         // evidence it holds survive while a CONTENT_REJECTED unwinds this
         // transaction and leaves no question behind at all.
@@ -824,10 +824,9 @@ public class QuestionServiceImpl implements QuestionService {
         if (firstPublication) {
             if (!isReanswer) {
                 // Both writes are atomic UPDATEs and the fresh value is read back
-                // with a scalar query rather than entityManager.refresh(): the
-                // applier reaches this method with the question as a lazy
-                // association, and never touching the managed entity keeps a
-                // stale in-memory copy from being flushed back over the counter.
+                // with a scalar query. The question object in hand is not saved
+                // here, so its stale in-memory count is never written back over
+                // the counter.
                 questionRepository.adjustAnswerCount(question.getId(), 1);
                 // OPEN → ANSWERED only. A question closed or archived while the
                 // answer sat in review must not be quietly reopened by its release.
@@ -1689,8 +1688,8 @@ public class QuestionServiceImpl implements QuestionService {
                 .id(new AnswerReactionId(answerId, requesterId))
                 .reactionType(AnswerReactionType.LIKE)
                 .build();
-        reactionRepository.save(reaction);
-        // Atomic JPQL update — entity setter + save was racy under concurrent
+        reactionRepository.insert(reaction);
+        // Atomic SQL update — entity setter + save was racy under concurrent
         // reactions and let the counter drift below the actual reaction-row count.
         answerRepository.updateReactionCount(answerId, 1);
         refresh(answer);
@@ -1732,7 +1731,7 @@ public class QuestionServiceImpl implements QuestionService {
 
         if (existing.isPresent()) {
             reactionRepository.delete(existing.get());
-            // Atomic JPQL update with clamp-at-zero — entity setter + save was racy.
+            // Atomic SQL update with clamp-at-zero — entity setter + save was racy.
             answerRepository.updateReactionCount(answerId, -1);
             refresh(answer);
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.ANSWER, answerId,
@@ -1817,9 +1816,9 @@ public class QuestionServiceImpl implements QuestionService {
                 .collectionName(collectionName != null && !collectionName.isBlank()
                         ? collectionName.trim() : "Default")
                 .build();
-        saveRepository.save(save);
+        saveRepository.insert(save);
         questionRepository.adjustSaveCount(questionId, 1);
-        // JPQL bulk UPDATE bypasses the L1 cache — refresh, then write through.
+        // The counter moved in the database, not on this object — refresh, then write through.
         refresh(question);
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.QUESTION, questionId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_SAVES, question.getSaveCount());
@@ -2141,11 +2140,11 @@ public class QuestionServiceImpl implements QuestionService {
      */
     private void refresh(Question question) {
         questionRepository.findById(question.getId())
-                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, question));
+                .ifPresent(fresh -> ak.dev.nibras.app.common.jdbc.Aggregates.refresh(question, fresh));
     }
 
     private void refresh(QuestionAnswer answer) {
         answerRepository.findById(answer.getId())
-                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, answer));
+                .ifPresent(fresh -> ak.dev.nibras.app.common.jdbc.Aggregates.refresh(answer, fresh));
     }
 }

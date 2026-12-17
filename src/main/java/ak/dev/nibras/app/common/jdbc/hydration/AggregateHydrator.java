@@ -3,15 +3,19 @@ package ak.dev.nibras.app.common.jdbc.hydration;
 import java.util.Collection;
 
 /**
- * Fills the in-memory relations of freshly loaded aggregates — the explicit,
- * batched replacement for an ORM's lazy loading.
+ * Provides the in-memory relations of freshly loaded aggregates.
  *
  * <p>Spring Data JDBC loads exactly the row. An aggregate that still wants to
  * expose related objects (a research and its author, its tags, …) declares them
- * as {@code @Transient} fields, and a hydrator bean loads them for a whole
- * result set at once: one query per relation, however many rows came back — so
- * a page of 20 costs the same handful of queries as a single row, and nothing
- * is ever loaded one row at a time.</p>
+ * as {@code @Transient} fields, and a hydrator bean knows how to read them for a
+ * whole result set at once: one query per relation, however many rows came
+ * back.</p>
+ *
+ * <p>The hydrators in this code base do not read anything up front. They hand
+ * every row of the result set a shared {@link LazyRelations}; a relation is
+ * read the first time one of the rows is asked for it. A page of 20 cards costs
+ * one query per relation the cards show, a request that only needs the row
+ * costs none, and nothing is ever read one row at a time.</p>
  *
  * <p>Hydrators run automatically for every aggregate a repository returns
  * (see {@link HydratingRepositoryFactoryBean}); a repository method opts out
@@ -22,6 +26,6 @@ public interface AggregateHydrator<T> {
     /** The aggregate type this hydrator completes. */
     Class<T> type();
 
-    /** Loads the relations of all given aggregates (never empty) in bulk. */
+    /** Makes the relations of all given aggregates (never empty) available, as one result set. */
     void hydrate(Collection<T> aggregates);
 }

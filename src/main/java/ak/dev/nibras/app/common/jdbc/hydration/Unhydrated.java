@@ -7,9 +7,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * On a repository method: return the aggregates as bare rows, without running
- * their {@link AggregateHydrator}. For callers that only need columns of the
- * row itself (ids, counters, status) — it saves the relation queries.
+ * On a repository method: return the aggregates as bare rows, without handing
+ * them to their {@link AggregateHydrator}. Their relations stay as a new
+ * object's would be (empty lists, no author). Used by the hydrators themselves
+ * for rows they are about to wire up by hand.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)

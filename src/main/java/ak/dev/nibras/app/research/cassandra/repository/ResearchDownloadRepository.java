@@ -10,7 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 import java.util.UUID;
 
-// Disambiguated bean name — clashes with the JPA ResearchDownloadRepository.
+// Disambiguated bean name — clashes with the relational ResearchDownloadRepository.
 @Repository("cassandraResearchDownloadRepository")
 public interface ResearchDownloadRepository
         extends CassandraRepository<ResearchDownloadEntity, MapId> {

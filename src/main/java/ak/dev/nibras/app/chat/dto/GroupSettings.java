@@ -11,8 +11,8 @@ import lombok.NoArgsConstructor;
  * Group configuration, persisted as a single {@code jsonb} column on the
  * conversation so new knobs can be added without a migration.
  *
- * <p>Mutable Lombok bean (not a record) because Hibernate's JSON mapper and
- * Jackson both round-trip it by field, and partial {@code PATCH} updates set
+ * <p>Mutable Lombok bean (not a record) because Jackson round-trips it by
+ * field (it is stored as jsonb), and partial {@code PATCH} updates set
  * individual knobs.</p>
  */
 @Data

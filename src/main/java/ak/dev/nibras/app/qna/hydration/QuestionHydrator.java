@@ -1,5 +1,7 @@
 package ak.dev.nibras.app.qna.hydration;
 
+import java.util.List;
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.qna.entity.Question;
@@ -18,7 +20,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** Completes loaded questions with their author and tag set — two queries for the whole result set. */
+/**
+ * Relations of loaded questions — the author and the tag names. Read on first
+ * use, for the whole result set in one query.
+ */
 @Component
 public class QuestionHydrator implements AggregateHydrator<Question> {
 
@@ -37,18 +42,26 @@ public class QuestionHydrator implements AggregateHydrator<Question> {
 
     @Override
     public void hydrate(Collection<Question> loaded) {
-        Map<UUID, User> authors = users.findAllById(loaded.stream()
-                        .map(Question::getAuthorId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+        LazyRelations<Question> lazy = new LazyRelations<>(loaded, this::load);
+        loaded.forEach(q -> q.lazy(lazy));
+    }
 
-        Map<UUID, Set<String>> tags = new HashMap<>();
-        for (Object[] row : questions.findTagRows(Sql.uuids(loaded.stream().map(Question::getId).toList()))) {
-            tags.computeIfAbsent((UUID) row[0], id -> new LinkedHashSet<>()).add((String) row[1]);
-        }
-
-        for (Question question : loaded) {
-            question.setAuthor(authors.get(question.getAuthorId()));
-            question.setTags(tags.getOrDefault(question.getId(), new LinkedHashSet<>()));
+    private void load(int relation, List<Question> batch) {
+        switch (relation) {
+            case Question.REL_AUTHOR -> {
+                Map<UUID, User> authors = users.findAllById(batch.stream()
+                                .map(Question::getAuthorId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+                batch.forEach(q -> q.fillAuthor(authors.get(q.getAuthorId())));
+            }
+            case Question.REL_TAGS -> {
+                Map<UUID, Set<String>> tags = new HashMap<>();
+                for (Object[] row : questions.findTagRows(Sql.uuids(batch.stream().map(Question::getId).toList()))) {
+                    tags.computeIfAbsent((UUID) row[0], id -> new LinkedHashSet<>()).add((String) row[1]);
+                }
+                batch.forEach(q -> q.fillTags(tags.getOrDefault(q.getId(), new LinkedHashSet<>())));
+            }
+            default -> throw new IllegalArgumentException("Unknown Question relation " + relation);
         }
     }
 }

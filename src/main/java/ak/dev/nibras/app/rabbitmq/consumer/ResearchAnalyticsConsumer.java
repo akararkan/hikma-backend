@@ -54,10 +54,6 @@ public class ResearchAnalyticsConsumer {
     private final ak.dev.nibras.app.research.cassandra.service.CassandraResearchEngagementService
             engagementMirror;
 
-    // Used to drop the L1 cache between a JPQL UPDATE and the re-read so the
-    // broadcast carries the post-increment value, not the pre-increment entity
-    // that Hibernate still holds in the persistence context.
-
     // ══════════════════════════════════════════════════════════════════════════
     //  Download tracking
     // ══════════════════════════════════════════════════════════════════════════
@@ -124,10 +120,7 @@ public class ResearchAnalyticsConsumer {
      */
     private void broadcastFreshCounters(java.util.UUID researchId, ResearchRealtimeEventType type) {
         try {
-            // Flush pending writes and drop the persistence context so the
-            // findById below reads the post-increment row from the DB instead
-            // of returning the cached pre-increment entity loaded earlier in
-            // this transaction.
+            // Fresh read: the counters were just moved by atomic SQL updates.
             researchRepo.findById(researchId).ifPresent(r -> {
                 java.util.Map<String, Long> counters = new java.util.HashMap<>();
                 counters.put(ak.dev.nibras.app.common.cache.CounterCache.F_REACTIONS, r.getReactionCount());

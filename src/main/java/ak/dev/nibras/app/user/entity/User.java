@@ -40,9 +40,7 @@ import java.util.*;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-// Batch-init User proxies (feed authors, comment users, notification actors):
-// a page of rows resolves its lazy to-one User references in one IN query.
-public class User extends BaseAuditEntity implements UserDetails {
+public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<User> {
 
     @Id
     @AutoId
@@ -171,9 +169,6 @@ public class User extends BaseAuditEntity implements UserDetails {
      * {@code emailSystemEnabled} so a user can keep account-warning emails
      * while muting the digest. Default {@code true}.
      */
-    // columnDefinition carries the DEFAULT so Hibernate's auto-DDL can ADD the
-    // column on an existing table — without a DEFAULT, ALTER TABLE ADD COLUMN
-    // … NOT NULL fails on any row already in the table.
     @Column("email_trending_enabled")
     @Builder.Default
     private boolean emailTrendingEnabled = true;
@@ -189,12 +184,46 @@ public class User extends BaseAuditEntity implements UserDetails {
     // ── Relations (not columns) ────────────────────────────────────────────────
 
     /**
-     * The public profile row, loaded with the user by {@code UserHydrator} — the
-     * row only: its links, contacts, attachments and specializations come with a
-     * profile read through {@code UserProfileRepository}.
+     * The public profile. Not a column: read on first use — and then for every
+     * user of the same result set at once (see {@code UserHydrator}). A request
+     * that only needs the user row never reads it.
      */
     @Transient
+    @Setter(AccessLevel.NONE)
     private UserProfile profile;
+
+    public static final int REL_PROFILE = 1;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<User> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<User> relations) {
+        this.lazy = relations;
+        this.profile = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<User> lazy() {
+        return lazy;
+    }
+
+    public UserProfile getProfile() {
+        if (profile == null && lazy != null) lazy.load(REL_PROFILE);
+        return profile;
+    }
+
+    /** Assigning a profile (or none) settles the relation: nothing is read afterwards. */
+    public void setProfile(UserProfile profile) {
+        this.profile = profile;
+        this.lazy = null;
+    }
+
+    public void fillProfile(UserProfile value) {
+        if (profile == null) profile = value;
+    }
 
     // ── UserDetails ───────────────────────────────────────────────────────────
 
@@ -244,9 +273,9 @@ public class User extends BaseAuditEntity implements UserDetails {
     // Used widely across post/qna/research/search modules without touching
     // each call site individually.
 
-    public String  getProfileImage()  { return profile != null ? profile.getAvatarUrl()       : null; }
-    public String  getLocation()      { return profile != null ? profile.getLocation()          : null; }
-    public String  getProfileBio()    { return profile != null ? profile.getProfileBio()        : null; }
-    public String  getSelfDescriber() { return profile != null ? profile.getSelfDescriber()     : null; }
-    public boolean isProfileLocked()  { return profile != null && profile.isProfileLocked(); }
+    public String  getProfileImage()  { UserProfile p = getProfile(); return p != null ? p.getAvatarUrl() : null; }
+    public String  getLocation()  { UserProfile p = getProfile(); return p != null ? p.getLocation() : null; }
+    public String  getProfileBio()  { UserProfile p = getProfile(); return p != null ? p.getProfileBio() : null; }
+    public String  getSelfDescriber()  { UserProfile p = getProfile(); return p != null ? p.getSelfDescriber() : null; }
+    public boolean isProfileLocked()  { UserProfile p = getProfile(); return p != null && p.isProfileLocked(); }
 }

@@ -11,7 +11,7 @@ import java.util.UUID;
  * Plain in-process DTO carrying one audit-log row through the
  * interceptor → service → Cassandra-writer → publisher pipeline.
  *
- * <p>Not a JPA entity any more — the audit log itself lives in Cassandra
+ * <p>Not a stored aggregate — the audit log itself lives in Cassandra
  * ({@code audit_log_by_user} + {@code audit_log_by_resource}). This class
  * stays as the value object the interceptor builds and the service
  * accepts, so call sites don't need to learn a new shape.</p>

@@ -18,7 +18,7 @@ import java.util.UUID;
  * preserved for the existing callers in {@code NotificationEventConsumer},
  * but underneath it now routes straight to
  * {@link CassandraNotificationService}. Aggregation, realtime push, unread
- * counters and email delivery all happen on the Cassandra side now — no JPA
+ * counters and email delivery all happen on the Cassandra side now — no relational
  * Notification table writes any more.</p>
  *
  * <p>Returns a synthetic {@link Notification} so legacy callers that read

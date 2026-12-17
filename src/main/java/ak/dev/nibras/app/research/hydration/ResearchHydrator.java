@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.research.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.Sql;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.research.entity.Research;
@@ -26,8 +27,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Completes loaded researches: author, media files, sources, contributors and
- * tags — five queries for the whole result set, whatever its size.
+ * Relations of loaded researches — author, media files, sources, contributors
+ * and tags. None is read when the research is; each is read the first time
+ * something asks for it, for the whole result set in one query.
  */
 @Component
 @RequiredArgsConstructor
@@ -46,27 +48,40 @@ public class ResearchHydrator implements AggregateHydrator<Research> {
 
     @Override
     public void hydrate(Collection<Research> researches) {
-        UUID[] ids = Sql.uuids(researches.stream().map(Research::getId).toList());
+        LazyRelations<Research> lazy = new LazyRelations<>(researches, this::load);
+        researches.forEach(r -> r.lazy(lazy));
+    }
 
-        Map<UUID, User> authors = users.findAllById(researches.stream()
-                        .map(Research::getResearcherId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-        Map<UUID, List<ResearchMedia>> mediaByResearch = media.findByResearchIds(ids).stream()
-                .collect(Collectors.groupingBy(ResearchMedia::getResearchId));
-        Map<UUID, List<ResearchSource>> sourcesByResearch = sources.findByResearchIds(ids).stream()
-                .collect(Collectors.groupingBy(ResearchSource::getResearchId));
-        Map<UUID, List<ResearchContributor>> contributorsByResearch = contributors.findByResearchIds(ids).stream()
-                .collect(Collectors.groupingBy(ResearchContributor::getResearchId));
-        Map<UUID, List<ResearchTag>> tagsByResearch = tags.findByResearchIds(ids).stream()
-                .collect(Collectors.groupingBy(ResearchTag::getResearchId));
-
-        for (Research research : researches) {
-            UUID id = research.getId();
-            research.setResearcher(authors.get(research.getResearcherId()));
-            research.setMediaFiles(new ArrayList<>(mediaByResearch.getOrDefault(id, List.of())));
-            research.setSources(new ArrayList<>(sourcesByResearch.getOrDefault(id, List.of())));
-            research.setContributors(new ArrayList<>(contributorsByResearch.getOrDefault(id, List.of())));
-            research.setTags(new LinkedHashSet<>(tagsByResearch.getOrDefault(id, List.of())));
+    private void load(int relation, List<Research> batch) {
+        UUID[] ids = Sql.uuids(batch.stream().map(Research::getId).toList());
+        switch (relation) {
+            case Research.REL_RESEARCHER -> {
+                Map<UUID, User> authors = users.findAllById(batch.stream()
+                                .map(Research::getResearcherId).filter(Objects::nonNull).distinct().toList())
+                        .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+                batch.forEach(r -> r.fillResearcher(authors.get(r.getResearcherId())));
+            }
+            case Research.REL_MEDIA -> {
+                Map<UUID, List<ResearchMedia>> byResearch = media.findByResearchIds(ids).stream()
+                        .collect(Collectors.groupingBy(ResearchMedia::getResearchId));
+                batch.forEach(r -> r.fillMediaFiles(new ArrayList<>(byResearch.getOrDefault(r.getId(), List.of()))));
+            }
+            case Research.REL_SOURCES -> {
+                Map<UUID, List<ResearchSource>> byResearch = sources.findByResearchIds(ids).stream()
+                        .collect(Collectors.groupingBy(ResearchSource::getResearchId));
+                batch.forEach(r -> r.fillSources(new ArrayList<>(byResearch.getOrDefault(r.getId(), List.of()))));
+            }
+            case Research.REL_CONTRIBUTORS -> {
+                Map<UUID, List<ResearchContributor>> byResearch = contributors.findByResearchIds(ids).stream()
+                        .collect(Collectors.groupingBy(ResearchContributor::getResearchId));
+                batch.forEach(r -> r.fillContributors(new ArrayList<>(byResearch.getOrDefault(r.getId(), List.of()))));
+            }
+            case Research.REL_TAGS -> {
+                Map<UUID, List<ResearchTag>> byResearch = tags.findByResearchIds(ids).stream()
+                        .collect(Collectors.groupingBy(ResearchTag::getResearchId));
+                batch.forEach(r -> r.fillTags(new LinkedHashSet<>(byResearch.getOrDefault(r.getId(), List.of()))));
+            }
+            default -> throw new IllegalArgumentException("Unknown Research relation " + relation);
         }
     }
 }

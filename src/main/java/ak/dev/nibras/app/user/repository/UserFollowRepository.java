@@ -21,12 +21,8 @@ import java.util.UUID;
 public interface UserFollowRepository extends JdbcRepo<UserFollow, UserFollowId> {
 
     /**
-     * All followers of a given user — User AND profile fetched in the same
-     * query. The profile join matters: {@code User.profile} is a non-owning
-     * (mappedBy) 1:1 that Hibernate cannot proxy, so without the fetch every
-     * row on the followers page fires its own profile SELECT when the mapper
-     * reads the avatar. Explicit countQuery: Spring Data cannot derive a
-     * count from a fetch-join query.
+     * All followers of a given user, newest first. The rows carry ids only;
+     * the service loads the page's users (and their profiles) in one batch.
      */
     default Page<UserFollow> findFollowers(UUID userId, Pageable pageable) {
         return Paging.of(pageable,

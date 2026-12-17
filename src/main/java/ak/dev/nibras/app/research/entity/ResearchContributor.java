@@ -29,7 +29,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class ResearchContributor extends BaseAuditEntity {
+public class ResearchContributor extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<ResearchContributor> {
 
     @Id
     @AutoId
@@ -43,7 +43,7 @@ public class ResearchContributor extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID userId;
 
-    /** The contributing user. Not a column — loaded with the row by {@code ResearchContributorHydrator}. */
+    /** The contributing user. Not a column — read on first use (see {@code ResearchContributorHydrator}). */
     @Transient
     private User user;
 
@@ -69,4 +69,34 @@ public class ResearchContributor extends BaseAuditEntity {
     /** Optional free-text describing the specific contribution. */
     @Column("contribution_note")
     private String contributionNote;
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_USER = 1;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchContributor> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchContributor> relations) {
+        this.lazy = relations;
+        this.user = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<ResearchContributor> lazy() {
+        return lazy;
+    }
+
+    public User getUser() {
+        if (user == null && userId != null && lazy != null) lazy.load(REL_USER);
+        return user;
+    }
+
+    public void fillUser(User value) {
+        if (user == null) user = value;
+    }
 }

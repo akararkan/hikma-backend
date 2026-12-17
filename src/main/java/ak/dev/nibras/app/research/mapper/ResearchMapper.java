@@ -67,9 +67,8 @@ public class ResearchMapper {
 
     /**
      * Block-aware overload that takes a pre-resolved {@code isSavedOverride} so
-     * listing endpoints can batch the save lookup instead of streaming
-     * {@code r.getSaves()} (which lazy-loads every save row on every card).
-     * Pass {@code null} to fall back to the lazy-collection scan.
+     * listing endpoints can batch the save lookup for a whole page. Pass
+     * {@code null} to have the mapper look the single row up itself.
      */
     public ResearchResponse toResponse(Research r, UUID currentUserId, Boolean isSavedOverride) {
         return toResponse(r, currentUserId, isSavedOverride, null);
@@ -77,8 +76,8 @@ public class ResearchMapper {
 
     /**
      * Full overload: caller supplies both {@code isSavedOverride} and
-     * {@code reactedOverride}. Either can be null to fall back to the lazy
-     * collection scan, but both should be supplied on hot feed paths.
+     * {@code reactedOverride}. Either can be null to fall back to a
+     * single-row lookup, but both should be supplied on hot feed paths.
      */
     public ResearchResponse toResponse(Research r, UUID currentUserId,
                                        Boolean isSavedOverride, Boolean reactedOverride) {
@@ -172,9 +171,8 @@ public class ResearchMapper {
 
     /**
      * Full overload: pre-resolved {@code isSavedOverride} and
-     * {@code reactedOverride} from batched lookups so feed pages don't lazy-load
-     * the full {@code r.getReactions()} / {@code r.getSaves()} collections per
-     * card. Without {@code reactedOverride}, a user signing back in sees
+     * {@code reactedOverride} from batched lookups so feed pages don't run a
+     * reaction and a save query per card. Without {@code reactedOverride}, a user signing back in sees
      * reactions they've made counted in {@code reactionCount} but
      * {@code currentUserReacted=false}, leading to a double-react bug on tap.
      */
@@ -338,7 +336,7 @@ public class ResearchMapper {
     public CommentResponse toCommentResponse(ResearchComment c, boolean canViewHidden,
                                               ak.dev.nibras.app.research.enums.ReactionType myReaction) {
         User u = c.getUser();
-        // Replies come off the lazy collection, so the moderation predicate the
+        // Replies are loaded by the hydrator, so the moderation predicate the
         // top-level query applies never touched them — a held reply would ride
         // into every reader's thread nested under an approved parent.
         List<CommentResponse> replies = c.getReplies() != null

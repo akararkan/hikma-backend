@@ -17,7 +17,7 @@ import java.util.UUID;
  * this provider:
  * <ul>
  *   <li>First request per user → one tight {@code SELECT} returning a six-column
- *       projection (no JPA proxies, no lazy collections).</li>
+ *       projection (one narrow row, no relations).</li>
  *   <li>Every subsequent request inside the 60-second TTL → Redis cache hit.</li>
  *   <li>{@code PATCH /users/me/email-preferences} evicts the cache so muting
  *       takes effect immediately.</li>

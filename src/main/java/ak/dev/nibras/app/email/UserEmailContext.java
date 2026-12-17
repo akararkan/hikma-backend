@@ -6,8 +6,8 @@ import java.util.UUID;
 /**
  * Slim projection used by the email pipeline — just the columns needed to
  * decide whether to send and where. Loading this instead of the full
- * {@code User} entity cuts the hot-path read from ~30 columns + JPA proxy
- * setup to one tight row, and lets us cache cleanly.
+ * {@code User} aggregate cuts the hot-path read from ~30 columns to one
+ * tight row, and lets us cache cleanly.
  *
  * <p>{@link Serializable} for the Redis cache layer.</p>
  */

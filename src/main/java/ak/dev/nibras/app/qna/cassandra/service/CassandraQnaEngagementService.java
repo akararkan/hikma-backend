@@ -21,11 +21,11 @@ import java.util.UUID;
  * views, question saves).
  *
  * <p>{@link ak.dev.nibras.app.qna.service.impl.QuestionServiceImpl} continues to
- * own the Postgres canonical writes (so the JPA transaction model + accept-
+ * own the Postgres canonical writes (so the relational transaction model + accept-
  * best-answer atomicity stays intact). Each of those write paths should call
  * the matching {@code mirror*} method here — fire-and-forget {@code @Async}
  * so Postgres latency is unchanged. Once dashboards confirm Cassandra parity,
- * the JPA engagement tables can be dropped and reads can flip over.</p>
+ * the relational engagement tables can be dropped and reads can flip over.</p>
  */
 @Slf4j
 @Service

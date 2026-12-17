@@ -235,21 +235,15 @@ public interface UserRepository extends JdbcRepo<User, UUID> {
     @Query("SELECT * FROM users WHERE id = ANY(:ids) AND deleted_at IS NULL")
     List<User> findActiveByIds(@Param("ids") UUID[] ids);
 
-    /**
-     * Batch fetch active users <em>with their profile eagerly joined</em> — one
-     * round trip that also carries the avatar, so identity enrichment never
-     * triggers an N+1 on the LAZY profile.
-     */
-    /** Same rows as {@link #findActiveByIdIn}: the profile row always comes with a user now. */
+    /** Same rows as {@link #findActiveByIdIn}: the profile row always comes with a user. */
     default List<User> findActiveWithProfileByIdIn(Collection<UUID> ids) {
         return findActiveByIds(Sql.uuids(ids));
     }
 
     /**
      * Slim projection for the email pipeline — just enough fields to decide
-     * whether to send and where. Avoids loading the full User entity (with
-     * all its {@code @ManyToOne}/{@code @OneToMany} fields and the audit
-     * envelope) on every notification.
+     * whether to send and where. Avoids loading the full User aggregate (the
+     * wide row, its profile and the audit envelope) on every notification.
      */
     @Query("""
         SELECT u.id AS user_id, u.email AS email,
@@ -263,10 +257,6 @@ public interface UserRepository extends JdbcRepo<User, UUID> {
         WHERE u.id = :id AND u.deleted_at IS NULL
         """)
     Optional<ak.dev.nibras.app.email.UserEmailContext> findEmailContextById(@Param("id") UUID id);
-
-    @Modifying
-    @Query("UPDATE users SET last_login_at = LOCALTIMESTAMP WHERE id = :id")
-    void updateLastLogin(@Param("id") UUID id);
 
     @Modifying
     @Query("UPDATE users SET deleted_at = LOCALTIMESTAMP, is_enabled = false WHERE id = :id")

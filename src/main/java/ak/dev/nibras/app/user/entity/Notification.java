@@ -20,7 +20,7 @@ import java.util.UUID;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class Notification extends BaseAuditEntity {
+public class Notification extends BaseAuditEntity implements ak.dev.nibras.app.common.jdbc.hydration.LazyOwner<Notification> {
 
     @Id
     @AutoId
@@ -32,7 +32,7 @@ public class Notification extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID userId;
 
-    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    /** Not a column — read on first use (see {@code NotificationHydrator}). */
     @Transient
     private User user;
 
@@ -45,7 +45,7 @@ public class Notification extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID actorId;
 
-    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    /** Not a column — read on first use (see {@code NotificationHydrator}). */
     @Transient
     private User actor;
 
@@ -96,7 +96,7 @@ public class Notification extends BaseAuditEntity {
     @Getter(AccessLevel.NONE)
     private UUID lastActorId;
 
-    /** Not a column — loaded with the row by {@code NotificationHydrator}. */
+    /** Not a column — read on first use (see {@code NotificationHydrator}). */
     @Transient
     private User lastActor;
 
@@ -140,5 +140,55 @@ public class Notification extends BaseAuditEntity {
         if (user != null) userId = user.getId();
         if (actor != null) actorId = actor.getId();
         if (lastActor != null) lastActorId = lastActor.getId();
+    }
+
+    // ── Relations: read on first use, for the whole result set at once ─────
+    //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
+
+    public static final int REL_USERS = 1;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Notification> lazy;
+
+    @Override
+    public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Notification> relations) {
+        this.lazy = relations;
+        this.user = null;
+        this.actor = null;
+        this.lastActor = null;
+    }
+
+    @Override
+    public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Notification> lazy() {
+        return lazy;
+    }
+
+    public User getUser() {
+        if (user == null && userId != null && lazy != null) lazy.load(REL_USERS);
+        return user;
+    }
+
+    public void fillUser(User value) {
+        if (user == null) user = value;
+    }
+
+    public User getActor() {
+        if (actor == null && actorId != null && lazy != null) lazy.load(REL_USERS);
+        return actor;
+    }
+
+    public void fillActor(User value) {
+        if (actor == null) actor = value;
+    }
+
+    public User getLastActor() {
+        if (lastActor == null && lastActorId != null && lazy != null) lazy.load(REL_USERS);
+        return lastActor;
+    }
+
+    public void fillLastActor(User value) {
+        if (lastActor == null) lastActor = value;
     }
 }

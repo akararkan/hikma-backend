@@ -19,9 +19,9 @@ import java.time.LocalDateTime;
  * rather than a boolean like.
  *
  * <p>Mapped to the legacy {@code research_comment_likes} table — the
- * {@code reaction_type} column is added by Hibernate {@code ddl-auto=update}
- * on next boot. Existing rows have NULL reaction_type and are treated as
- * {@code LIKE} by the service layer for back-compat.</p>
+ * {@code reaction_type} column was added later, so older rows have a NULL
+ * reaction_type and are treated as {@code LIKE} by the service layer for
+ * back-compat.</p>
  */
 @Table("research_comment_likes")
 @Getter

@@ -25,10 +25,10 @@ import java.time.format.DateTimeFormatter;
  * tells the browser the value is UTC, so {@code new Date(s)} resolves to
  * the correct absolute moment regardless of the user's timezone.</p>
  *
- * <p>Pair this with {@code spring.jpa.properties.hibernate.jdbc.time_zone:
- * UTC} (set in {@code application.yaml}) so the database side of the round
- * trip is also UTC. Without that, a non-UTC server would write the wrong
- * absolute instant despite the {@code Z} suffix.</p>
+ * <p>This relies on the JVM being pinned to UTC ({@code NibrasApplication.main}),
+ * which makes the database side of the round trip UTC too. Without that, a
+ * non-UTC server would write the wrong absolute instant despite the {@code Z}
+ * suffix.</p>
  *
  * <p>We use {@link Jackson2ObjectMapperBuilderCustomizer} (not a custom
  * {@code ObjectMapper} bean) so Spring Boot's other auto-configured

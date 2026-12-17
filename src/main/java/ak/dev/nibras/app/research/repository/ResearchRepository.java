@@ -27,13 +27,7 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
 
     Optional<Research> findByIdAndDeletedAtIsNull(UUID id);
 
-    /**
-     * Same row, with the author graph fetched. Callers that read
-     * {@code researcher.getUsername()} outside a transaction — the admin
-     * detail panel — need this: {@code open-in-view} is off, so the lazy
-     * proxy is already detached by the time the response is mapped.
-     */
-    /** Same row as {@link #findByIdAndDeletedAtIsNull}: the researcher always comes with a research now. */
+    /** Same row as {@link #findByIdAndDeletedAtIsNull}: the researcher always comes with a research. */
     default Optional<Research> findByIdWithResearcher(UUID id) {
         return findByIdAndDeletedAtIsNull(id);
     }
@@ -41,11 +35,9 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
     // ── Feed queries ─────────────────────────────────────────────────────────
 
     /**
-     * Public research feed. Author + author profile are fetch-joined: the
-     * card mapper reads {@code researcher.getProfileImage()}, and without the
-     * fetch every card fires a researcher SELECT + a profile SELECT
-     * ({@code User.profile} is a non-proxyable mappedBy 1:1). Explicit
-     * countQuery — Spring Data cannot derive counts from fetch joins.
+     * Public research feed. Authors and their profiles are loaded for the
+     * whole page in one batch each ({@code ResearchHydrator}), so the card
+     * mapper can read {@code researcher.getProfileImage()} freely.
      */
     Page<Research> findByStatusAndDeletedAtIsNullOrderByPublishedAtDesc(ResearchStatus status, Pageable pageable);
 
@@ -87,8 +79,8 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
 
     /**
      * Drafts whose scheduled publish time has arrived — driven by the
-     * scheduled-publish job. {@code JOIN FETCH} the researcher so the job can read
-     * the owner id outside a session without a lazy-init error.
+     * scheduled-publish job. Each row carries its researcher, so the job can
+     * read the owner id directly.
      */
     @Query("""
         SELECT * FROM researches
@@ -101,7 +93,7 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
                                               @Param("now") LocalDateTime now);
 
     // Following feed: published research from followed researchers.
-    // Author + profile fetch-joined — same rationale as the public feed above.
+    // Authors + profiles batch-loaded — same as the public feed above.
     default Page<Research> findFollowingFeed(List<UUID> researcherIds, Pageable pageable) {
         UUID[] ids = Sql.uuids(researcherIds);
         return Paging.of(pageable,
@@ -252,7 +244,7 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
 
     // ═════════════════════════════════════════════════════════════════════
     //  Admin browse (docs/admin/research-qna.md §4) — all statuses,
-    //  soft-deleted included when :deleted says so, fetch-join + countQuery.
+    //  soft-deleted included when :deleted says so.
     // ═════════════════════════════════════════════════════════════════════
 
     default Page<Research> adminBrowse(ak.dev.nibras.app.research.enums.ResearchStatus status,

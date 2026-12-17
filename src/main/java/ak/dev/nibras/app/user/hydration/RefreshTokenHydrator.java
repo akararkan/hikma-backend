@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.user.hydration;
 
+import ak.dev.nibras.app.common.jdbc.hydration.LazyRelations;
 import ak.dev.nibras.app.common.jdbc.hydration.AggregateHydrator;
 import ak.dev.nibras.app.user.entity.RefreshToken;
 import ak.dev.nibras.app.user.entity.User;
@@ -13,7 +14,10 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** Completes loaded refresh tokens with the user they belong to — one query for the whole result set. */
+/**
+ * The user a refresh token belongs to — read on first use, one query for the
+ * whole result set.
+ */
 @Component
 public class RefreshTokenHydrator implements AggregateHydrator<RefreshToken> {
 
@@ -30,11 +34,12 @@ public class RefreshTokenHydrator implements AggregateHydrator<RefreshToken> {
 
     @Override
     public void hydrate(Collection<RefreshToken> tokens) {
-        Map<UUID, User> byId = users.findAllById(tokens.stream()
-                        .map(RefreshToken::getUserId).filter(Objects::nonNull).distinct().toList())
-                .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
-        for (RefreshToken token : tokens) {
-            token.setUser(byId.get(token.getUserId()));
-        }
+        LazyRelations<RefreshToken> lazy = new LazyRelations<>(tokens, (relation, batch) -> {
+            Map<UUID, User> byId = users.findAllById(batch.stream()
+                            .map(RefreshToken::getUserId).filter(Objects::nonNull).distinct().toList())
+                    .stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+            batch.forEach(token -> token.fillUser(byId.get(token.getUserId())));
+        });
+        tokens.forEach(token -> token.lazy(lazy));
     }
 }

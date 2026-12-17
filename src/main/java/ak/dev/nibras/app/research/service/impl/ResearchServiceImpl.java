@@ -326,10 +326,9 @@ public class ResearchServiceImpl implements ResearchService {
             if (req.tags() != null) {
                 // Diff-merge rather than wipe-and-reinsert: re-saving the same
                 // tag list on PATCH was racing the unique constraint
-                // `uq_research_tag (research_id, tag_name)` because Hibernate
-                // flushes INSERTs ahead of the queued DELETEs in the same
-                // transaction, so the new tag row collided with the still-
-                // present old one. The diff path only touches actual changes.
+                // `uq_research_tag (research_id, tag_name)` when the INSERT of
+                // a kept tag ran ahead of the DELETE of its old row. The diff
+                // path only touches actual changes.
                 syncTags(research, req.tags());
             }
 
@@ -567,7 +566,7 @@ public class ResearchServiceImpl implements ResearchService {
      *   <li>Postgres children — comment reactions (ON DELETE CASCADE from
      *       {@code research_comment_likes}), comments, contributors, sources,
      *       media, tags, reactions, saves, downloads — done explicitly to
-     *       avoid relying on {@code orphanRemoval} ordering quirks</li>
+     *       keep the order of the deletes in our hands</li>
      *   <li>The research row itself</li>
      *   <li>Best-effort external cleanup (Cassandra, Elasticsearch, content
      *       tags, notifications) — failures are logged so a broken downstream
@@ -727,10 +726,10 @@ public class ResearchServiceImpl implements ResearchService {
 
         research.setStatus(ResearchStatus.PUBLISHED);
         research.setPublishedAt(LocalDateTime.now());
+        // Written now, so a DB-level constraint failure surfaces here, while the
+        // transaction can still roll back cleanly — before any of the fan-out
+        // below has run.
         research = researchRepo.save(research);
-        // Flush so we surface any DB-level constraint failure now, while the
-        // transaction can still roll back cleanly — rather than at commit time
-        // when half the fan-out below would already have run.
 
         publishFanout(research, researcherId);
 
@@ -1358,8 +1357,7 @@ public class ResearchServiceImpl implements ResearchService {
 
     /**
      * Batch the {@code currentUserSaved} AND {@code currentUserReacted} lookups
-     * across a feed page so we don't pay an N+1 per-card scan over the lazy
-     * {@code research.getSaves()} / {@code research.getReactions()} collections.
+     * across a feed page so we don't pay a save and a reaction query per card.
      * Without the reaction lookup, a viewer signing back in sees their own
      * reactions counted but not marked as reacted-by-me — a re-tap then bumps
      * the counter instead of toggling, causing the "double-like then snaps back
@@ -1419,7 +1417,7 @@ public class ResearchServiceImpl implements ResearchService {
                 return;
             }
 
-            reactionRepo.save(ResearchReaction.builder()
+            reactionRepo.insert(ResearchReaction.builder()
                     .id(rId)
                     .reactionType(ReactionType.LIKE).build());
             researchRepo.adjustReactionCount(researchId, 1);
@@ -1611,7 +1609,7 @@ public class ResearchServiceImpl implements ResearchService {
             commentRepo.updateReplyCount(comment.getParentId(), 1);
         }
         researchRepo.adjustCommentCount(researchId, 1);
-        // JPQL bulk UPDATE bypassed the L1 cache; refresh so the broadcast
+        // The counter moved in the database, not on this object; refresh so the broadcast
         // carries the post-increment commentCount, then write the whole
         // counter set through to Redis so feed cards re-render the new
         // number without an extra Postgres trip.
@@ -2057,8 +2055,8 @@ public class ResearchServiceImpl implements ResearchService {
                 .id(new ak.dev.nibras.app.research.entity.ResearchCommentReactionId(commentId, userId))
                 .reactionType(ReactionType.LIKE)
                 .build();
-        commentReactionRepo.save(reaction);
-        // Atomic JPQL update — entity setter + save was racy under concurrent
+        commentReactionRepo.insert(reaction);
+        // Atomic SQL update — entity setter + save was racy under concurrent
         // reactions and let the counter drift below the actual reaction-row count.
         commentRepo.updateLikeCount(commentId, 1);
         refresh(comment);
@@ -2100,7 +2098,7 @@ public class ResearchServiceImpl implements ResearchService {
 
         if (existingOpt.isPresent()) {
             commentReactionRepo.delete(existingOpt.get());
-            // Atomic JPQL update with clamp-at-zero — entity setter + save was racy.
+            // Atomic SQL update with clamp-at-zero — entity setter + save was racy.
             commentRepo.updateLikeCount(commentId, -1);
             refresh(comment);
             counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH_COMMENT,
@@ -2179,7 +2177,7 @@ public class ResearchServiceImpl implements ResearchService {
         }
 
         try {
-            saveRepo.save(ResearchSave.builder()
+            saveRepo.insert(ResearchSave.builder()
                     .id(sId)
                     .collectionName(collectionName != null && !collectionName.isBlank()
                             ? collectionName.trim() : "Default")
@@ -2304,8 +2302,7 @@ public class ResearchServiceImpl implements ResearchService {
 
             researchRepo.incrementViewCount(researchId);
 
-            // Drop the L1 cache so the re-read returns the post-increment row,
-            // not the cached pre-increment entity Hibernate might still hold.
+            // Re-read: the increment happened in the database, not on an object here.
             Long freshCount = researchRepo.findById(researchId)
                     .map(Research::getViewCount)
                     .orElse(null);
@@ -2558,8 +2555,7 @@ public class ResearchServiceImpl implements ResearchService {
     /**
      * Idempotent tag-set replacement used on PATCH update. Computes the diff
      * between the row's existing tag rows and the request — only the additions
-     * are INSERTed and only the removals are deleted (via orphanRemoval on
-     * {@code Research.tags}). Re-PATCHing the same tag list is a no-op and
+     * are INSERTed and only the removals are deleted. Re-PATCHing the same tag list is a no-op and
      * doesn't trip the {@code uq_research_tag (research_id, tag_name)} unique
      * constraint that wipe-and-reinsert kept colliding with.
      */
@@ -2860,9 +2856,7 @@ public class ResearchServiceImpl implements ResearchService {
 
     /**
      * Cheap O(1) lookup of whether {@code viewerId} saved {@code researchId} —
-     * uses the composite-PK index on {@code research_saves}. Replaces the
-     * mapper's prior {@code r.getSaves().stream()...} which lazy-loaded EVERY
-     * save row on the research just to derive one boolean.
+     * uses the composite-PK index on {@code research_saves}.
      *
      * <p>Returns {@code null} for anonymous viewers so the mapper falls back
      * to its existing "no flag" default.</p>
@@ -2940,9 +2934,7 @@ public class ResearchServiceImpl implements ResearchService {
     private void broadcastCounters(UUID researchId,
                                     ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType type,
                                     User actor) {
-        // Drop the persistence context so the findById below pulls the
-        // post-update counters from the DB instead of returning the cached
-        // entity that pre-dates the JPQL bulk update.
+        // Fresh read: the counters were just moved by atomic SQL updates.
         researchRepo.findById(researchId).ifPresent(r -> {
             // Write-through every counter so reads on every feed page render
             // hit Redis instead of Postgres. One HMSET keeps a research's
@@ -3015,11 +3007,11 @@ public class ResearchServiceImpl implements ResearchService {
      */
     private void refresh(ResearchComment comment) {
         commentRepo.findById(comment.getId())
-                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, comment));
+                .ifPresent(fresh -> ak.dev.nibras.app.common.jdbc.Aggregates.refresh(comment, fresh));
     }
 
     private void refresh(Research research) {
         researchRepo.findById(research.getId())
-                .ifPresent(fresh -> org.springframework.beans.BeanUtils.copyProperties(fresh, research));
+                .ifPresent(fresh -> ak.dev.nibras.app.common.jdbc.Aggregates.refresh(research, fresh));
     }
 }

@@ -15,8 +15,8 @@ import java.util.UUID;
 /**
  * The transactional insert for a DIRECT conversation, kept in its own bean so the
  * caller can run it through the Spring proxy and catch a unique-constraint
- * violation cleanly (a poisoned persistence context can't be reused, so the
- * race-recovery re-fetch must happen outside this transaction).
+ * violation cleanly (PostgreSQL aborts the transaction on the violation, so the
+ * race-recovery re-fetch must happen outside it).
  */
 @Service
 @RequiredArgsConstructor
@@ -40,8 +40,8 @@ public class ChatConversationFactory {
                 .memberCount(2)
                 .build());
         // DIRECT participants are both plain members (roles apply only to groups).
-        memberRepo.save(ConversationMember.of(c, creatorId, MemberRole.MEMBER));
-        memberRepo.save(ConversationMember.of(c, recipientId, MemberRole.MEMBER));
+        memberRepo.insert(ConversationMember.of(c, creatorId, MemberRole.MEMBER));
+        memberRepo.insert(ConversationMember.of(c, recipientId, MemberRole.MEMBER));
         return c.getId();
     }
 }

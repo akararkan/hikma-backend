@@ -539,7 +539,7 @@ public class GlobalExceptionHandler {
     // ══════════════════════════════════════════════════════════════════════════
 
     /**
-     * JPA optimistic-lock loss after {@code OptimisticLockRetry} exhausts its
+     * Optimistic-lock loss after {@code OptimisticLockRetry} exhausts its
      * attempts. This is a CONFLICT the client can resolve by re-reading and
      * retrying — not a server fault, so it must not land in the 500 catch-all.
      */
