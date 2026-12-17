@@ -1,7 +1,12 @@
 package ak.dev.nibras.app.security.otp.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.security.otp.enums.OtpPurpose;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -16,12 +21,7 @@ import java.util.UUID;
  * HMAC-SHA256(code, pepper)}. The {@code destinationHash} likewise hides the
  * raw phone number.</p>
  */
-@Entity
-@Table(name = "otp_challenges",
-       indexes = {
-           @Index(name = "idx_otp_dest", columnList = "destination_hash, purpose"),
-           @Index(name = "idx_otp_expires", columnList = "expires_at")
-       })
+@Table("otp_challenges")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -30,42 +30,42 @@ import java.util.UUID;
 public class OtpChallenge {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
     /** {@code HMAC-SHA256(E164, pepper)} — never the raw destination. */
-    @Column(name = "destination_hash", nullable = false, length = 64)
+    @Column("destination_hash")
     private String destinationHash;
 
     /** {@code HMAC-SHA256(code, pepper)}. */
-    @Column(name = "code_hash", nullable = false, length = 64)
+    @Column("code_hash")
     private String codeHash;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "purpose", nullable = false, length = 20)
+    @Column("purpose")
     private OtpPurpose purpose;
 
-    @Column(name = "attempts", nullable = false)
+    @Column("attempts")
     @Builder.Default
     private int attempts = 0;
 
-    @Column(name = "expires_at", nullable = false)
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @Column(name = "consumed_at")
+    @Column("consumed_at")
     private LocalDateTime consumedAt;
 
-    @Column(name = "ip", length = 45)
+    @Column("ip")
     private String ip;
 
-    @Column(name = "device_id", length = 128)
+    @Column("device_id")
     private String deviceId;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }
