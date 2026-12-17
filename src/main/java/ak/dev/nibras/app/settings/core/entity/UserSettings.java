@@ -1,17 +1,14 @@
 package ak.dev.nibras.app.settings.core.entity;
 
-import ak.dev.nibras.app.common.BaseAuditEntity;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
+import ak.dev.nibras.app.common.AuditedAggregate;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
 
 import java.util.UUID;
 
@@ -26,39 +23,33 @@ import java.util.UUID;
  * live in dedicated tables so they are queryable and joinable on the hot path.
  * This entity is deliberately the "single JSON column" side of §22.1.</p>
  */
-@Entity
-@Table(name = "user_settings")
+@Table("user_settings")
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-public class UserSettings extends BaseAuditEntity {
+public class UserSettings extends AuditedAggregate {
 
     /** Shared primary key: equals the owning user's id. Not generated. */
     @Id
-    @Column(name = "user_id", updatable = false, nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "appearance", columnDefinition = "jsonb")
+    @Column("appearance")
     private AppearanceSettings appearance;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "accessibility", columnDefinition = "jsonb")
+    @Column("accessibility")
     private AccessibilitySettings accessibility;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "messages", columnDefinition = "jsonb")
+    @Column("messages")
     private MessageSettings messages;
 
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "media", columnDefinition = "jsonb")
+    @Column("media")
     private MediaSettings media;
 
     /** Optimistic version / schema revision counter for the blob (spec §22). */
-    @Column(name = "settings_version", nullable = false,
-            columnDefinition = "int not null default 0")
+    @Column("settings_version")
     @Builder.Default
     private int settingsVersion = 0;
 

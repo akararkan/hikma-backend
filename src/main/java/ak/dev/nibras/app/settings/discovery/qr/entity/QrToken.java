@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.settings.discovery.qr.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -14,13 +19,7 @@ import java.util.UUID;
  *
  * <p>One active token per user (unique {@code user_id}).</p>
  */
-@Entity
-@Table(name = "qr_tokens",
-       uniqueConstraints = {
-           @UniqueConstraint(name = "uq_qr_token_user",  columnNames = "user_id"),
-           @UniqueConstraint(name = "uq_qr_token_opaque", columnNames = "opaque_token")
-       },
-       indexes = @Index(name = "idx_qr_token_opaque", columnList = "opaque_token"))
+@Table("qr_tokens")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -29,24 +28,25 @@ import java.util.UUID;
 public class QrToken {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** Opaque, unguessable, URL-safe token embedded in the QR code. */
-    @Column(name = "opaque_token", nullable = false, length = 64)
+    @Column("opaque_token")
     private String opaqueToken;
 
-    @Column(name = "rotated_at")
+    @Column("rotated_at")
     private LocalDateTime rotatedAt;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
         if (rotatedAt == null) rotatedAt = createdAt;

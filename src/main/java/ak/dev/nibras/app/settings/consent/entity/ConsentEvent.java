@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.settings.consent.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -15,12 +20,7 @@ import java.util.UUID;
  * (§3) was consented to, and exactly when it was withdrawn. Rows are never
  * updated — a state change is a new row.</p>
  */
-@Entity
-@Table(name = "consent_events",
-       indexes = {
-           @Index(name = "idx_consent_user_time", columnList = "user_id, occurred_at"),
-           @Index(name = "idx_consent_user_scope", columnList = "user_id, scope")
-       })
+@Table("consent_events")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -29,29 +29,30 @@ import java.util.UUID;
 public class ConsentEvent {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** Permission scope, e.g. {@code CONTACTS}, {@code LOCATION}, {@code PHOTOS}. */
-    @Column(name = "scope", nullable = false, length = 60)
+    @Column("scope")
     private String scope;
 
     /** True for a grant, false for a revocation. */
-    @Column(name = "granted", nullable = false)
+    @Column("granted")
     private boolean granted;
 
     /** Client app version at the time of the grant/revocation (optional). */
-    @Column(name = "app_version", length = 40)
+    @Column("app_version")
     private String appVersion;
 
-    @Column(name = "occurred_at", nullable = false, updatable = false)
+    @Column("occurred_at")
+    @InsertOnlyProperty
     private LocalDateTime occurredAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (occurredAt == null) occurredAt = LocalDateTime.now();
     }

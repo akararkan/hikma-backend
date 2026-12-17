@@ -1,6 +1,8 @@
 package ak.dev.nibras.app.settings.notification.entity;
 
-import jakarta.persistence.*;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -13,8 +15,7 @@ import java.util.UUID;
  * break on DST. Windows that cross midnight (22:00 → 07:00) are handled
  * explicitly by {@code DndEvaluator}.
  */
-@Entity
-@Table(name = "user_dnd")
+@Table("user_dnd")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -23,7 +24,7 @@ import java.util.UUID;
 public class UserDnd {
 
     @Id
-    @Column(name = "user_id", updatable = false, nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /**
@@ -32,35 +33,32 @@ public class UserDnd {
      * UTC; mirrors {@code User.timezone} but is kept here so DND evaluation is
      * self-contained.
      */
-    @Column(name = "timezone", nullable = false, length = 40,
-            columnDefinition = "varchar(40) not null default 'UTC'")
+    @Column("timezone")
     @Builder.Default
     private String timezone = "UTC";
 
     /** Master switch — off means DND never applies (window fields ignored). */
-    @Column(name = "enabled", nullable = false,
-            columnDefinition = "boolean not null default false")
+    @Column("enabled")
     @Builder.Default
     private boolean enabled = false;
 
     /** Local start of the quiet window. */
-    @Column(name = "start_time")
+    @Column("start_time")
     private LocalTime startTime;
 
     /** Local end of the quiet window. */
-    @Column(name = "end_time")
+    @Column("end_time")
     private LocalTime endTime;
 
     /**
      * Bitmask of active days (bit {@code 1 << (DayOfWeek.getValue()-1)};
      * Monday = bit 0). {@code 0} means "every day".
      */
-    @Column(name = "days_mask", nullable = false,
-            columnDefinition = "int not null default 0")
+    @Column("days_mask")
     @Builder.Default
     private int daysMask = 0;
 
     /** Ad-hoc "mute until" that overrides the window (snooze). */
-    @Column(name = "mute_until")
+    @Column("mute_until")
     private LocalDateTime muteUntil;
 }

@@ -1,6 +1,10 @@
 package ak.dev.nibras.app.settings.privacy.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.io.Serializable;
@@ -12,8 +16,7 @@ import java.util.UUID;
  * content is filtered from the muter's feed while messaging still works. Unlike
  * a block this is not symmetric and severs nothing.
  */
-@Entity
-@Table(name = "user_mutes")
+@Table("user_mutes")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -21,18 +24,18 @@ import java.util.UUID;
 @Builder
 public class UserMute {
 
-    @EmbeddedId
+    @Id
     private UserMuteId id;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }
 
-    @Embeddable
     @Getter
     @Setter
     @NoArgsConstructor
@@ -40,9 +43,9 @@ public class UserMute {
     @Builder
     @EqualsAndHashCode
     public static class UserMuteId implements Serializable {
-        @Column(name = "muter_id", nullable = false)
+        @Column("muter_id")
         private UUID muterId;
-        @Column(name = "muted_id", nullable = false)
+        @Column("muted_id")
         private UUID mutedId;
     }
 }

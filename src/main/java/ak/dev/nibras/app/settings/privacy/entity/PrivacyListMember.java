@@ -1,6 +1,10 @@
 package ak.dev.nibras.app.settings.privacy.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.io.Serializable;
@@ -10,9 +14,7 @@ import java.util.UUID;
 /**
  * Membership edge for a {@link PrivacyList}. Composite key {@code (listId, memberId)}.
  */
-@Entity
-@Table(name = "privacy_list_members",
-       indexes = @Index(name = "idx_privacy_member_member", columnList = "member_id"))
+@Table("privacy_list_members")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -20,18 +22,18 @@ import java.util.UUID;
 @Builder
 public class PrivacyListMember {
 
-    @EmbeddedId
+    @Id
     private PrivacyListMemberId id;
 
-    @Column(name = "added_at", nullable = false, updatable = false)
+    @Column("added_at")
+    @InsertOnlyProperty
     private LocalDateTime addedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (addedAt == null) addedAt = LocalDateTime.now();
     }
 
-    @Embeddable
     @Getter
     @Setter
     @NoArgsConstructor
@@ -39,9 +41,9 @@ public class PrivacyListMember {
     @Builder
     @EqualsAndHashCode
     public static class PrivacyListMemberId implements Serializable {
-        @Column(name = "list_id", nullable = false)
+        @Column("list_id")
         private UUID listId;
-        @Column(name = "member_id", nullable = false)
+        @Column("member_id")
         private UUID memberId;
     }
 }

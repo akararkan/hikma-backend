@@ -1,10 +1,16 @@
 package ak.dev.nibras.app.settings.safety.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.safety.enums.ReportReason;
 import ak.dev.nibras.app.settings.safety.enums.ReportState;
 import ak.dev.nibras.app.settings.safety.enums.ReportTargetType;
 import ak.dev.nibras.app.settings.safety.enums.Resolution;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -17,14 +23,7 @@ import java.util.UUID;
  * against the same target/reason group into one moderator queue item, and so a
  * single reporter cannot spam-create the same report repeatedly.</p>
  */
-@Entity
-@Table(name = "reports",
-       indexes = {
-           @Index(name = "idx_report_reporter", columnList = "reporter_id, created_at"),
-           @Index(name = "idx_report_target",   columnList = "target_id, reason"),
-           @Index(name = "idx_report_group",    columnList = "group_key"),
-           @Index(name = "idx_report_state",    columnList = "state, created_at")
-       })
+@Table("reports")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -33,71 +32,68 @@ import java.util.UUID;
 public class Report {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "reporter_id", nullable = false)
+    @Column("reporter_id")
     private UUID reporterId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "target_type", nullable = false, length = 20)
+    @Column("target_type")
     private ReportTargetType targetType;
 
     /** Nullable since the MESSAGE-target fix: chat ids are Snowflakes, not UUIDs. */
-    @Column(name = "target_id")
+    @Column("target_id")
     private UUID targetId;
 
     /**
      * String target reference for non-UUID targets (chat message Snowflakes).
      * Exactly one of {@code targetId}/{@code targetRef} is set.
      */
-    @Column(name = "target_ref", length = 64)
+    @Column("target_ref")
     private String targetRef;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "reason", nullable = false, length = 24)
+    @Column("reason")
     private ReportReason reason;
 
-    @Column(name = "details", length = 1000)
+    @Column("details")
     private String details;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "state", nullable = false, length = 16)
+    @Column("state")
     @Builder.Default
     private ReportState state = ReportState.SUBMITTED;
 
     /** The target's private moderation record — never surfaced to the reporter. */
-    @Enumerated(EnumType.STRING)
-    @Column(name = "resolution", length = 24)
+    @Column("resolution")
     @Builder.Default
     private Resolution resolution = Resolution.NONE;
 
     /** {@code targetId:reason} — dedup / grouping key. */
-    @Column(name = "group_key", nullable = false, length = 80)
+    @Column("group_key")
     private String groupKey;
 
     // ── Reviewer attribution (admin build — safety-reports.md §4) ─────────
 
-    @Column(name = "triaged_by")
+    @Column("triaged_by")
     private UUID triagedBy;
 
-    @Column(name = "triaged_at")
+    @Column("triaged_at")
     private LocalDateTime triagedAt;
 
-    @Column(name = "actioned_by")
+    @Column("actioned_by")
     private UUID actionedBy;
 
-    @Column(name = "acted_at")
+    @Column("acted_at")
     private LocalDateTime actedAt;
 
-    @Column(name = "moderator_note", length = 1000)
+    @Column("moderator_note")
     private String moderatorNote;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @Column(name = "updated_at", nullable = false)
+    @Column("updated_at")
     private LocalDateTime updatedAt;
 
     /** The effective target reference — UUID form or the string ref. */
@@ -105,14 +101,14 @@ public class Report {
         return targetId != null ? targetId.toString() : targetRef;
     }
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         LocalDateTime now = LocalDateTime.now();
         if (createdAt == null) createdAt = now;
         updatedAt = now;
     }
 
-    @PreUpdate
+    @BeforeUpdate
     void onUpdate() {
         updatedAt = LocalDateTime.now();
     }

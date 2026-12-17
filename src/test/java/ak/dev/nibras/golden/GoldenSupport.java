@@ -138,7 +138,26 @@ final class GoldenSupport {
             }
             return m;
         }
+        Object jsonValue = jsonValueOf(o);
+        if (jsonValue != null) return canon(jsonValue, depth);
         return canonBean(o, depth);
+    }
+
+    /** A value type that serialises as something else ({@code @JsonValue}) is compared as that something. */
+    private static Object jsonValueOf(Object o) {
+        for (Method m : o.getClass().getMethods()) {
+            if (m.getParameterCount() != 0) continue;
+            for (Annotation a : m.getAnnotations()) {
+                if (a.annotationType().getSimpleName().equals("JsonValue")) {
+                    try {
+                        return m.invoke(o);
+                    } catch (ReflectiveOperationException e) {
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static List<Object> canonIterable(Iterable<?> it, int depth) {

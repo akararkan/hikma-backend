@@ -1,7 +1,10 @@
 package ak.dev.nibras.app.settings.notification.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.notification.enums.NotificationChannel;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
@@ -16,11 +19,7 @@ import java.util.UUID;
  * {@code SECURITY_ALERT}) so the matrix evolves without touching the exhaustive
  * notification-type enum or its email-template switch.</p>
  */
-@Entity
-@Table(name = "user_notification_prefs",
-       uniqueConstraints = @UniqueConstraint(name = "uq_notif_pref",
-               columnNames = {"user_id", "event_type", "channel"}),
-       indexes = @Index(name = "idx_notif_pref_user", columnList = "user_id"))
+@Table("user_notification_prefs")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -29,20 +28,19 @@ import java.util.UUID;
 public class UserNotificationPref {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Column(name = "event_type", nullable = false, length = 40)
+    @Column("event_type")
     private String eventType;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "channel", nullable = false, length = 16)
+    @Column("channel")
     private NotificationChannel channel;
 
-    @Column(name = "enabled", nullable = false)
+    @Column("enabled")
     private boolean enabled;
 }

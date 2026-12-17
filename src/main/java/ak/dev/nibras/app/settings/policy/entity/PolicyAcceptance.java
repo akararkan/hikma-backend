@@ -1,6 +1,10 @@
 package ak.dev.nibras.app.settings.policy.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import ak.dev.nibras.app.common.jdbc.BeforeUpdate;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.io.Serializable;
@@ -13,8 +17,7 @@ import java.util.UUID;
  * materially. Composite key {@code (userId, policyKey)} — one current
  * acceptance per policy, upserted on re-accept.
  */
-@Entity
-@Table(name = "policy_acceptances")
+@Table("policy_acceptances")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -22,22 +25,21 @@ import java.util.UUID;
 @Builder
 public class PolicyAcceptance {
 
-    @EmbeddedId
+    @Id
     private PolicyAcceptanceId id;
 
-    @Column(name = "version", nullable = false, length = 40)
+    @Column("version")
     private String version;
 
-    @Column(name = "accepted_at", nullable = false)
+    @Column("accepted_at")
     private LocalDateTime acceptedAt;
 
-    @PrePersist
-    @PreUpdate
+    @BeforeInsert
+    @BeforeUpdate
     void touch() {
         if (acceptedAt == null) acceptedAt = LocalDateTime.now();
     }
 
-    @Embeddable
     @Getter
     @Setter
     @NoArgsConstructor
@@ -45,9 +47,9 @@ public class PolicyAcceptance {
     @Builder
     @EqualsAndHashCode
     public static class PolicyAcceptanceId implements Serializable {
-        @Column(name = "user_id", nullable = false)
+        @Column("user_id")
         private UUID userId;
-        @Column(name = "policy_key", nullable = false, length = 40)
+        @Column("policy_key")
         private String policyKey;
     }
 }

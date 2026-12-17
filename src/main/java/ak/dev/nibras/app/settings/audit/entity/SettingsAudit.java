@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.settings.audit.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -15,11 +20,7 @@ import java.util.UUID;
  * because it captures the specific {@code (key, oldValue, newValue)} shape the
  * spec mandates and is queried per-user for the "who changed what" view.</p>
  */
-@Entity
-@Table(name = "settings_audit",
-       indexes = {
-           @Index(name = "idx_settings_audit_user", columnList = "user_id, created_at")
-       })
+@Table("settings_audit")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -28,30 +29,31 @@ import java.util.UUID;
 public class SettingsAudit {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** Dotted setting path, e.g. {@code privacy.bio} or {@code security.2fa}. */
-    @Column(name = "setting_key", nullable = false, length = 120)
+    @Column("setting_key")
     private String settingKey;
 
-    @Column(name = "old_value", columnDefinition = "text")
+    @Column("old_value")
     private String oldValue;
 
-    @Column(name = "new_value", columnDefinition = "text")
+    @Column("new_value")
     private String newValue;
 
-    @Column(name = "ip", length = 45)
+    @Column("ip")
     private String ip;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

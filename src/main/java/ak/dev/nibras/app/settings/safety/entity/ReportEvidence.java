@@ -1,13 +1,11 @@
 package ak.dev.nibras.app.settings.safety.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.Index;
-import jakarta.persistence.PrePersist;
-import jakarta.persistence.Table;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -24,9 +22,7 @@ import java.util.UUID;
  * stories carry row TTLs, profiles are freely editable. Media bytes are never
  * copied, only references. Append-only; no admin endpoint may mutate it.
  */
-@Entity
-@Table(name = "report_evidence",
-        indexes = @Index(name = "idx_report_evidence_group", columnList = "group_key", unique = true))
+@Table("report_evidence")
 @Getter
 @Setter
 @Builder
@@ -35,41 +31,42 @@ import java.util.UUID;
 public class ReportEvidence {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "report_id", nullable = false)
+    @Column("report_id")
     private UUID reportId;
 
-    @Column(name = "group_key", nullable = false, length = 80)
+    @Column("group_key")
     private String groupKey;
 
-    @Column(name = "target_type", nullable = false, length = 20)
+    @Column("target_type")
     private String targetType;
 
-    @Column(name = "target_ref", nullable = false, length = 64)
+    @Column("target_ref")
     private String targetRef;
 
-    @Column(name = "author_id")
+    @Column("author_id")
     private UUID authorId;
 
     /** Truncated text of the target at capture time. */
-    @Column(name = "content_text", columnDefinition = "text")
+    @Column("content_text")
     private String contentText;
 
     /** Comma-separated media/R2 references (never the bytes). */
-    @Column(name = "media_refs", columnDefinition = "text")
+    @Column("media_refs")
     private String mediaRefs;
 
     /** Live-store state marker at capture ("PUBLISHED", "not captured", …). */
-    @Column(name = "entity_state", length = 60)
+    @Column("entity_state")
     private String entityState;
 
-    @Column(name = "captured_at", nullable = false, updatable = false)
+    @Column("captured_at")
+    @InsertOnlyProperty
     private LocalDateTime capturedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (capturedAt == null) capturedAt = LocalDateTime.now();
     }

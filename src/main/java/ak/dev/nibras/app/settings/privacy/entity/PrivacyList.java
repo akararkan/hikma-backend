@@ -1,7 +1,12 @@
 package ak.dev.nibras.app.settings.privacy.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.privacy.enums.PrivacyListType;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -11,9 +16,7 @@ import java.util.UUID;
  * A named custom audience (spec §5). {@link VisibilityLevel#CUSTOM} policies
  * resolve against membership in one of the owner's custom lists.
  */
-@Entity
-@Table(name = "privacy_lists",
-       indexes = @Index(name = "idx_privacy_list_owner", columnList = "owner_id"))
+@Table("privacy_lists")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -22,25 +25,25 @@ import java.util.UUID;
 public class PrivacyList {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "owner_id", nullable = false)
+    @Column("owner_id")
     private UUID ownerId;
 
-    @Column(name = "name", nullable = false, length = 80)
+    @Column("name")
     private String name;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "type", nullable = false, length = 20)
+    @Column("type")
     @Builder.Default
     private PrivacyListType type = PrivacyListType.CUSTOM;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

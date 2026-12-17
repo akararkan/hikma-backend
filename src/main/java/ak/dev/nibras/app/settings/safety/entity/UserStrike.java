@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.settings.safety.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -12,12 +17,7 @@ import java.util.UUID;
  * strike stores the linked report id so an appeal can be reviewed against real
  * evidence.
  */
-@Entity
-@Table(name = "user_strikes",
-       indexes = {
-           @Index(name = "idx_strike_user", columnList = "user_id, expires_at"),
-           @Index(name = "idx_strike_expiry", columnList = "expires_at")
-       })
+@Table("user_strikes")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -26,28 +26,29 @@ import java.util.UUID;
 public class UserStrike {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** The report that produced this strike, if any. */
-    @Column(name = "report_id")
+    @Column("report_id")
     private UUID reportId;
 
-    @Column(name = "reason", length = 200)
+    @Column("reason")
     private String reason;
 
-    @Column(name = "issued_at", nullable = false, updatable = false)
+    @Column("issued_at")
+    @InsertOnlyProperty
     private LocalDateTime issuedAt;
 
     /** Decay point — {@code issuedAt + 90 days}. */
-    @Column(name = "expires_at", nullable = false)
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (issuedAt == null) issuedAt = LocalDateTime.now();
         if (expiresAt == null) expiresAt = issuedAt.plusDays(90);

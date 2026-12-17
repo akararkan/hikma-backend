@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.settings.privacy.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -14,11 +19,7 @@ import java.util.UUID;
  * the filter — see
  * {@link ak.dev.nibras.app.settings.privacy.service.KeywordNormalizer}.
  */
-@Entity
-@Table(name = "hidden_keywords",
-       uniqueConstraints = @UniqueConstraint(name = "uq_hidden_keyword_user",
-               columnNames = {"user_id", "keyword_normalized"}),
-       indexes = @Index(name = "idx_hidden_keyword_user", columnList = "user_id"))
+@Table("hidden_keywords")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -27,25 +28,26 @@ import java.util.UUID;
 public class HiddenKeyword {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** Original text the user typed, for display in the settings UI. */
-    @Column(name = "keyword_display", nullable = false, length = 100)
+    @Column("keyword_display")
     private String keywordDisplay;
 
     /** Normalized match form. */
-    @Column(name = "keyword_normalized", nullable = false, length = 100)
+    @Column("keyword_normalized")
     private String keywordNormalized;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

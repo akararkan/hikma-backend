@@ -1,9 +1,9 @@
 package ak.dev.nibras.app.settings.policy.repository;
 
+import ak.dev.nibras.app.common.jdbc.JdbcRepo;
+import org.springframework.data.jdbc.repository.query.Query;
 import ak.dev.nibras.app.settings.policy.entity.PolicyAcceptance;
 import ak.dev.nibras.app.settings.policy.entity.PolicyAcceptance.PolicyAcceptanceId;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -12,8 +12,8 @@ import java.util.UUID;
 
 @Repository
 public interface PolicyAcceptanceRepository
-        extends JpaRepository<PolicyAcceptance, PolicyAcceptanceId> {
+        extends JdbcRepo<PolicyAcceptance, PolicyAcceptanceId> {
 
-    @Query("SELECT p FROM PolicyAcceptance p WHERE p.id.userId = :userId")
-    List<PolicyAcceptance> findByIdUserId(@Param("userId") UUID userId);
+    @Query("SELECT * FROM policy_acceptances WHERE user_id = :userId")
+        List<PolicyAcceptance> findByIdUserId(@Param("userId") UUID userId);
 }

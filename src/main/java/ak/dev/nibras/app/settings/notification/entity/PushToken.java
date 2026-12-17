@@ -1,6 +1,10 @@
 package ak.dev.nibras.app.settings.notification.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -11,10 +15,7 @@ import java.util.UUID;
  * logout and on a provider {@code UNREGISTERED} response so invalid tokens don't
  * slowly poison delivery metrics.
  */
-@Entity
-@Table(name = "push_tokens",
-       uniqueConstraints = @UniqueConstraint(name = "uq_push_token", columnNames = {"token"}),
-       indexes = @Index(name = "idx_push_token_user", columnList = "user_id"))
+@Table("push_tokens")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -23,32 +24,32 @@ import java.util.UUID;
 public class PushToken {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** Owning session id (matches {@code RefreshToken.sid}) so logout can purge. */
-    @Column(name = "sid")
+    @Column("sid")
     private UUID sid;
 
     /** FCM | APNS. */
-    @Column(name = "provider", nullable = false, length = 16)
+    @Column("provider")
     private String provider;
 
-    @Column(name = "token", nullable = false, length = 512)
+    @Column("token")
     private String token;
 
     /** IOS | ANDROID | WEB. */
-    @Column(name = "platform", length = 20)
+    @Column("platform")
     private String platform;
 
-    @Column(name = "last_seen_at")
+    @Column("last_seen_at")
     private LocalDateTime lastSeenAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (lastSeenAt == null) lastSeenAt = LocalDateTime.now();
     }

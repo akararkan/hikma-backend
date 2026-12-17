@@ -1,6 +1,9 @@
 package ak.dev.nibras.app.user.entity;
 
-import jakarta.persistence.*;
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
 
 import java.time.Instant;
@@ -35,15 +38,12 @@ import java.util.UUID;
  * and is deliberately <em>not</em> what matching joins on; the two are not
  * interchangeable.</p>
  */
-@Entity
-@Table(name = "user_contact_hashes",
-       uniqueConstraints = @UniqueConstraint(name = "uq_contact_hash_owner_hash_kind",
-                                             columnNames = {"owner_id", "hash", "kind"}),
-       indexes = {
-           @Index(name = "idx_contact_hash_lookup", columnList = "hash, kind"),
-           @Index(name = "idx_contact_hash_owner",  columnList = "owner_id, kind")
-       })
-@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+@Table("user_contact_hashes")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
 public class UserContactHash {
 
     /** Row kinds — plain strings (fixed values; no enum CHECK-constraint risk). */
@@ -54,19 +54,20 @@ public class UserContactHash {
     public static final String KIND_IDENTITY_PHONE = "IDENTITY_PHONE";
 
     @Id
-    @GeneratedValue
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "owner_id", nullable = false)
+    @Column("owner_id")
     private UUID ownerId;
 
     /** Lower-case hex SHA-256 (64 chars). */
-    @Column(name = "hash", nullable = false, length = 64)
+    @Column("hash")
     private String hash;
 
-    @Column(name = "kind", nullable = false, length = 16)
+    @Column("kind")
     private String kind;
 
-    @Column(name = "created_at", nullable = false)
+    @Column("created_at")
     private Instant createdAt;
 }

@@ -1,7 +1,12 @@
 package ak.dev.nibras.app.settings.data.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.data.enums.DeletionStatus;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -14,9 +19,7 @@ import java.util.UUID;
  * exists purely for recovery. The scheduled purge acts on rows whose
  * {@code purgeAfter} has passed.
  */
-@Entity
-@Table(name = "account_deletion_requests",
-       indexes = @Index(name = "idx_deletion_user_status", columnList = "user_id, status"))
+@Table("account_deletion_requests")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -25,28 +28,28 @@ import java.util.UUID;
 public class AccountDeletionRequest {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 24)
+    @Column("status")
     @Builder.Default
     private DeletionStatus status = DeletionStatus.PENDING_DELETION;
 
-    @Column(name = "requested_at", nullable = false, updatable = false)
+    @Column("requested_at")
+    @InsertOnlyProperty
     private LocalDateTime requestedAt;
 
-    @Column(name = "purge_after", nullable = false)
+    @Column("purge_after")
     private LocalDateTime purgeAfter;
 
-    @Column(name = "resolved_at")
+    @Column("resolved_at")
     private LocalDateTime resolvedAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (requestedAt == null) requestedAt = LocalDateTime.now();
         if (purgeAfter == null) purgeAfter = requestedAt.plusDays(30);

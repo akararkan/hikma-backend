@@ -1,7 +1,9 @@
 package ak.dev.nibras.app.settings.presence.entity;
 
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.presence.enums.PresencePolicy;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.util.UUID;
@@ -16,8 +18,7 @@ import java.util.UUID;
  * existing hot-path enforcement immediately honours a full hide; the FRIENDS
  * refinement is applied by {@code PresencePolicyService.lastSeenVisibleTo}.</p>
  */
-@Entity
-@Table(name = "user_presence_policy")
+@Table("user_presence_policy")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -26,18 +27,14 @@ import java.util.UUID;
 public class UserPresencePolicy {
 
     @Id
-    @Column(name = "user_id", updatable = false, nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "online_status_policy", nullable = false, length = 16,
-            columnDefinition = "varchar(16) not null default 'EVERYONE'")
+    @Column("online_status_policy")
     @Builder.Default
     private PresencePolicy onlineStatusPolicy = PresencePolicy.EVERYONE;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "last_seen_policy", nullable = false, length = 16,
-            columnDefinition = "varchar(16) not null default 'EVERYONE'")
+    @Column("last_seen_policy")
     @Builder.Default
     private PresencePolicy lastSeenPolicy = PresencePolicy.EVERYONE;
 

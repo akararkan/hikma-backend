@@ -1,7 +1,12 @@
 package ak.dev.nibras.app.settings.data.entity;
 
+import ak.dev.nibras.app.common.jdbc.AutoId;
+import ak.dev.nibras.app.common.jdbc.BeforeInsert;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.InsertOnlyProperty;
+import org.springframework.data.relational.core.mapping.Table;
 import ak.dev.nibras.app.settings.data.enums.ExportStatus;
-import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
@@ -12,9 +17,7 @@ import java.util.UUID;
  * export can be gigabytes — so the row tracks status while a worker streams the
  * archive to a file.
  */
-@Entity
-@Table(name = "export_jobs",
-       indexes = @Index(name = "idx_export_job_user", columnList = "user_id, created_at"))
+@Table("export_jobs")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -23,38 +26,38 @@ import java.util.UUID;
 public class ExportJob {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    @Column(updatable = false, nullable = false)
+    @AutoId
+    @Column("id")
     private UUID id;
 
-    @Column(name = "user_id", nullable = false)
+    @Column("user_id")
     private UUID userId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 16)
+    @Column("status")
     @Builder.Default
     private ExportStatus status = ExportStatus.PENDING;
 
     /** Absolute path of the generated ZIP on the worker host (temp storage). */
-    @Column(name = "file_path", length = 500)
+    @Column("file_path")
     private String filePath;
 
-    @Column(name = "size_bytes")
+    @Column("size_bytes")
     private Long sizeBytes;
 
-    @Column(name = "error_message", length = 500)
+    @Column("error_message")
     private String errorMessage;
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column("created_at")
+    @InsertOnlyProperty
     private LocalDateTime createdAt;
 
-    @Column(name = "ready_at")
+    @Column("ready_at")
     private LocalDateTime readyAt;
 
-    @Column(name = "expires_at")
+    @Column("expires_at")
     private LocalDateTime expiresAt;
 
-    @PrePersist
+    @BeforeInsert
     void onCreate() {
         if (createdAt == null) createdAt = LocalDateTime.now();
     }

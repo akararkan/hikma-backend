@@ -18,6 +18,11 @@ public class JdbcConfig extends AbstractJdbcConfiguration {
 
     /** Value types persisted as a jsonb document. */
     private static final Class<?>[] JSONB_TYPES = {
+            ak.dev.nibras.app.settings.core.entity.AppearanceSettings.class,
+            ak.dev.nibras.app.settings.core.entity.AccessibilitySettings.class,
+            ak.dev.nibras.app.settings.core.entity.MessageSettings.class,
+            ak.dev.nibras.app.settings.core.entity.MediaSettings.class,
+            ak.dev.nibras.app.settings.privacy.entity.PrivacyPolicyDocument.class,
     };
 
     @Override

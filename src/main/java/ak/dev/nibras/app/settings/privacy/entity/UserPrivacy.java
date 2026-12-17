@@ -1,12 +1,9 @@
 package ak.dev.nibras.app.settings.privacy.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import org.springframework.data.relational.core.mapping.Column;
+import org.springframework.data.annotation.Id;
+import org.springframework.data.relational.core.mapping.Table;
 import lombok.*;
-import org.hibernate.annotations.JdbcTypeCode;
-import org.hibernate.type.SqlTypes;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -20,26 +17,34 @@ import java.util.UUID;
  * a migration per key is not sustainable. A missing key resolves to the code
  * default ({@code PrivacyDefaults}), never null.
  */
-@Entity
-@Table(name = "user_privacy")
+@Table("user_privacy")
 @Getter
 @Setter
 @NoArgsConstructor
-@AllArgsConstructor
-@Builder
 public class UserPrivacy {
 
     @Id
-    @Column(name = "user_id", updatable = false, nullable = false)
+    @Column("user_id")
     private UUID userId;
 
     /** FieldKey.name() → VisibilityLevel.name(). Stored as raw strings for forward-compat. */
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "privacy", columnDefinition = "jsonb")
-    @Builder.Default
-    private Map<String, String> policy = new HashMap<>();
+    @Column("privacy")
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private PrivacyPolicyDocument policy = new PrivacyPolicyDocument();
+
+    public Map<String, String> getPolicy() {
+        if (policy == null) policy = new PrivacyPolicyDocument();
+        return policy.values();
+    }
+
+    public void setPolicy(Map<String, String> policy) {
+        this.policy = new PrivacyPolicyDocument(policy);
+    }
 
     public static UserPrivacy emptyFor(UUID userId) {
-        return UserPrivacy.builder().userId(userId).policy(new HashMap<>()).build();
+        UserPrivacy up = new UserPrivacy();
+        up.setUserId(userId);
+        return up;
     }
 }
