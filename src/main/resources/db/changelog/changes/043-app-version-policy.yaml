@@ -1,0 +1,62 @@
+databaseChangeLog:
+  # App update prompts (docs/update/BRIEF.md Appendix D, mapped to the real schema; docs/update/PHASE0_REPORT.md "Backend").
+  # ADDITIVE ONLY: two new tables, nothing existing is touched. The change set is NOT idempotent by design (CREATE TABLE without IF NOT EXISTS,
+  # exactly as the tested Appendix D text, so the SQL harness src/test/sql/app_update_test.py and its 35 deliberate breaks run on this very text).
+  #
+  #   - app_version_policy: one row per platform (ios, android; the web uses /version.json). Every field's SHAPE is checked here; the MEANING
+  #     (minSupported not above latest, blocked older than latest, nextMin not above latest, ...) is checked by the Java parsePolicy
+  #     (ak.dev.nibras.app.appupdate.AppVersions) before the admin endpoint saves, so the database and the apps can never disagree.
+  #   - app_version_policy_audit: every admin change, who / when / before / after.
+  #   - No starting row: without a row the public endpoint answers 404 and the apps keep what they have. The release manager creates the first row
+  #     with PUT /api/v1/admin/app/version-policy/{platform}.
+  # The server gate (HTTP 426) is a separate switch (app.update.gate-enabled, default false); this change set does not turn anything on.
+  - changeSet:
+      id: 043-app-version-policy
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE TABLE app_version_policy (
+                platform               text        PRIMARY KEY CHECK (platform IN ('ios', 'android')),
+                latest                 text        NOT NULL,
+                recommended            text,
+                min_supported          text        NOT NULL,
+                blocked                text[]      NOT NULL DEFAULT '{}',
+                next_min_version       text,
+                next_min_after_ms      bigint,
+                min_os                 text,
+                rollout_percent        integer     NOT NULL DEFAULT 100,
+                require_version_header boolean     NOT NULL DEFAULT false,
+                notes                  jsonb       NOT NULL DEFAULT '{}'::jsonb,
+                updated_by             text        NOT NULL,
+                updated_at             timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT avp_rollout   CHECK (rollout_percent BETWEEN 0 AND 100),
+                CONSTRAINT avp_blocked   CHECK (cardinality(blocked) <= 50),
+                CONSTRAINT avp_next_pair CHECK ((next_min_version IS NULL) = (next_min_after_ms IS NULL)),
+                CONSTRAINT avp_next_time CHECK (next_min_after_ms IS NULL OR next_min_after_ms >= 0),
+                CONSTRAINT avp_notes     CHECK (jsonb_typeof(notes) = 'object' AND pg_column_size(notes) <= 8192),
+                CONSTRAINT avp_latest    CHECK (latest        ~ '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$'),
+                CONSTRAINT avp_min       CHECK (min_supported ~ '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$'),
+                CONSTRAINT avp_rec       CHECK (recommended   IS NULL OR recommended ~ '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$'),
+                CONSTRAINT avp_next_ver  CHECK (next_min_version IS NULL OR next_min_version ~ '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$'),
+                CONSTRAINT avp_min_os    CHECK (min_os IS NULL OR min_os ~ '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$')
+              );
+
+              -- Every change is kept: who, when, before and after. Nobody edits the policy without a trace.
+              CREATE TABLE app_version_policy_audit (
+                id         bigserial   PRIMARY KEY,
+                platform   text        NOT NULL,
+                changed_at timestamptz NOT NULL DEFAULT now(),
+                changed_by text        NOT NULL,
+                before     jsonb,
+                after      jsonb       NOT NULL
+              );
+              CREATE INDEX avp_audit_platform_time ON app_version_policy_audit (platform, changed_at DESC);
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP TABLE IF EXISTS app_version_policy_audit;
+              DROP TABLE IF EXISTS app_version_policy;

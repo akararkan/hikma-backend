@@ -59,7 +59,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/v1/signup/")
                 // Guest mode: the public read API never authenticates. A stale or invalid token must not turn a public read into a 401;
                 // a request that carries credentials is still answered as a guest request, uncacheable (docs/guest/BRIEF.md section 6).
-                || path.startsWith("/api/v1/public/");
+                || path.startsWith("/api/v1/public/")
+                // App update prompts: the version policy is public (no token, no cookie). A stale token must not turn it into a 401.
+                || path.equals("/api/v1/app/version-policy");
     }
 
     @Override

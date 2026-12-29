@@ -86,3 +86,5 @@ databaseChangeLog:
       file: db/changelog/changes/041-public-reports.yaml
   - include:
       file: db/changelog/changes/042-guest-popular-search-hidden.yaml
+  - include:
+      file: db/changelog/changes/043-app-version-policy.yaml

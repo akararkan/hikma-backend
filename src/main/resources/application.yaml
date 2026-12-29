@@ -345,6 +345,15 @@ app:
     terms-version: "2026-08-01"
     guidelines-version: "2026-08-01"
 
+  # App update prompts (docs/update/BRIEF.md). The policy table and its public endpoint are always on; the 426 gate is a separate switch.
+  update:
+    # HTTP 426 upgrade_required for native apps below the minimum or on the blocked list. OFF until the apps send X-App-Version (about 95% of requests).
+    gate-enabled: ${APP_UPDATE_GATE_ENABLED:false}
+    # Who may change the policy: usernames or emails, comma separated, on top of ROLE_ADMIN (docs/update/PHASE0_REPORT.md). Empty = every ADMIN.
+    release-admins: ${APP_UPDATE_RELEASE_ADMINS:}
+    # Per-IP limit of GET /api/v1/app/version-policy (the apps call it a few times a day).
+    policy-limit-per-minute: 120
+
   # ── Automated text moderation (docs/moderation/MODERATION_ROADMAP.md §20) ────
   # Everything here is a BOOTSTRAP default. Thresholds, hold durations, fallback
   # policy and per-entity enablement are all overridable at runtime from

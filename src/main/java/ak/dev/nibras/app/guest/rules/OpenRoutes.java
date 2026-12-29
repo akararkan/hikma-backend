@@ -22,6 +22,7 @@ public final class OpenRoutes {
             "GET /.well-known/assetlinks.json",
             "GET /api/v1/app/config",
             "GET /api/v1/app/policies/{}",
+            "GET /api/v1/app/version-policy",
             "GET /api/v1/close-friends/is-member",
             "GET /api/v1/feed/i18n",
             "GET /api/v1/hashtags/{}/posts",

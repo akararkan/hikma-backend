@@ -35,6 +35,7 @@ class RbacPolicyScanTest {
     /** Files that may mention ADMIN as a role — each reviewed: moderation, account management, auth plumbing or read-only. */
     private static final Set<String> ADMIN_ALLOWED_PREFIXES = Set.of(
             "ak/dev/nibras/app/admin/",                          // the admin plane: moderation + operations (ADMIN-only controllers)
+            "ak/dev/nibras/app/appupdate/",                      // app version policy: ADMIN-only admin routes (named release admins on top); no content is touched
             "ak/dev/nibras/app/user/enums/Role.java",
             "ak/dev/nibras/app/user/entity/User.java",
             "ak/dev/nibras/app/user/controller/AdminUserController.java",
