@@ -20,8 +20,10 @@ public enum PostRealtimeEventType {
     SAVE_COUNT_UPDATED,
 
     // ── post lifecycle (broadcast on the post's own stream) ───────────
-    /** Post body / visibility / metadata was edited by the author. */
+    /** Post body / visibility / metadata was edited by the author. Carries {postId, version} and no text: a client reloads the post. */
     POST_UPDATED,
     /** Post was soft-deleted by the author. Subscribers should close the view. */
-    POST_DELETED
+    POST_DELETED,
+    /** The author restored a post from "Recently deleted". Viewers may reload it. Carries no text. */
+    POST_RESTORED
 }

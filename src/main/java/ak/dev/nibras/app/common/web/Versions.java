@@ -37,6 +37,19 @@ public final class Versions {
         }
     }
 
+    /**
+     * Posts (docs/post-actions/DESIGN.md): throws 409 {@code VERSION_CONFLICT} when the client's {@code If-Match} version is not the
+     * stored one. A null {@code expected} (no header) is "last write wins"; a null {@code current} is version 0.
+     */
+    public static void requireOrConflict(Long expected, Long current) {
+        if (expected == null) return;
+        long now = current == null ? 0L : current;
+        if (expected != now) {
+            throw new AppException("This item was changed on another device. Reload it and apply your edit again.",
+                    HttpStatus.CONFLICT, "VERSION_CONFLICT", Map.of("expectedVersion", expected, "currentVersion", now));
+        }
+    }
+
     /** Throws 412 when the client's version is not the stored one. */
     public static void require(Long expected, Long current) {
         if (expected == null) return;

@@ -57,7 +57,7 @@ public class ReelSharePageController {
         Preview p = publicPreview(reelId);
         if (p == null) return unavailable();
         return ResponseEntity.ok().contentType(MediaType.TEXT_HTML)
-                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePublic())
+                .cacheControl(CacheControl.maxAge(Duration.ofSeconds(60)).cachePublic())     // short: a deleted reel's preview must not outlive its delete by long
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "default-src 'none'; img-src https: http:; style-src 'unsafe-inline'")
                 .body(render(p));

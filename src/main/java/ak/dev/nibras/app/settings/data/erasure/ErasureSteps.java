@@ -62,12 +62,16 @@ public class ErasureSteps {
      * about them and judged-set rows that used them (the judged set must be rebuilt from synthetic examples; see the doc).
      */
     @Bean
-    AccountErasure.Step searchEraseStep(NamedParameterJdbcTemplate jdbc, QueryLogService logs, PostByAuthorRepository posts) {
+    AccountErasure.Step searchEraseStep(NamedParameterJdbcTemplate jdbc, QueryLogService logs, PostByAuthorRepository posts,
+                                        org.springframework.beans.factory.ObjectProvider<ak.dev.nibras.app.post.actions.PostPurgeQueue> deletedPosts) {
         return new SimpleStep("search.erase", AccountErasure.Phase.ERASE, u -> {
             logs.eraseUser(u);
             Sql sql = new Sql(jdbc, u);
             sql.run("search_documents", "DELETE FROM search_documents WHERE author_id = :u");
             List<UUID> ids = postIdsOf(posts, u);
+            // soft-deleted posts are no longer in the profile feed: their ids come from the purge queue
+            var queue = deletedPosts == null ? null : deletedPosts.getIfAvailable();
+            if (queue != null) for (UUID id : queue.pendingPostsOf(u)) if (!ids.contains(id)) ids.add(id);
             for (int i = 0; i < ids.size(); i += 500) {
                 List<UUID> chunk = ids.subList(i, Math.min(ids.size(), i + 500));
                 sql.run("content_tags", "DELETE FROM content_tags WHERE content_id IN (:ids)", chunk);

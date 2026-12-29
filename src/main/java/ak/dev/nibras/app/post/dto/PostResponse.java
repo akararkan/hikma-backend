@@ -74,8 +74,76 @@ public record PostResponse(
         Boolean limited,
         /** Author only: readers get a folded version. */
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean limitedNote
+        Boolean limitedNote,
+        // Edit / delete own posts (docs/post-actions/DESIGN.md): additive, omitted from the JSON while null
+        /** When the author last changed the words, place or media set; null = never edited. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Instant editedAt,
+        /** Bumped by every edit, delete and restore; send it back as {@code If-Match: "<version>"} to detect a change made elsewhere. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Long version,
+        /** True for the author only (the server still checks on every call). */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean canEdit,
+        /** A saved or shared post that was deleted: only {@code id}, {@code postType}, {@code savedAt} and this flag are sent. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean unavailable
 ) {
+    /** The shape before {@code unavailable}. */
+    public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
+                        String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
+                        Double locationLng, UUID sharedPostId, String shareLink, List<String> mediaUrls, List<String> mediaTypes,
+                        String thumbnailUrl, List<PostMediaDto> media, long reactionCount, long commentCount, long viewCount,
+                        long saveCount, long shareCount, boolean likedByMe, boolean savedByMe, Instant createdAt, Instant updatedAt,
+                        Instant savedAt, String savedCollectionName, Integer topicId,
+                        ak.dev.nibras.app.knowledge.topics.TopicRef topic, PostLayoutDto layout, Boolean commentsOff,
+                        Boolean likeCountHidden, Boolean allowDownload,
+                        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities,
+                        Boolean limited, Boolean limitedNote, Instant editedAt, Long version, Boolean canEdit) {
+        this(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities,
+                limited, limitedNote, editedAt, version, canEdit, null);
+    }
+
+    /**
+     * The card of a post that was deleted: what a saved list or a shared post shows instead of it (id and type only, never text,
+     * media or author). Clients render "This post is no longer available".
+     */
+    public static PostResponse unavailable(UUID id, String postType, Instant savedAt) {
+        return new PostResponse(id, null, null, postType, null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, 0, 0, 0, 0, 0, false, false, null, null, savedAt, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, Boolean.TRUE);
+    }
+
+    /** The shape before the edit fields: no editedAt / version / canEdit. */
+    public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
+                        String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
+                        Double locationLng, UUID sharedPostId, String shareLink, List<String> mediaUrls, List<String> mediaTypes,
+                        String thumbnailUrl, List<PostMediaDto> media, long reactionCount, long commentCount, long viewCount,
+                        long saveCount, long shareCount, boolean likedByMe, boolean savedByMe, Instant createdAt, Instant updatedAt,
+                        Instant savedAt, String savedCollectionName, Integer topicId,
+                        ak.dev.nibras.app.knowledge.topics.TopicRef topic, PostLayoutDto layout, Boolean commentsOff,
+                        Boolean likeCountHidden, Boolean allowDownload,
+                        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities,
+                        Boolean limited, Boolean limitedNote) {
+        this(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities,
+                limited, limitedNote, null, null, null);
+    }
+
+    /** The same post with the edit fields filled in (no-op when there is nothing to add). {@code canEdit} is sent only when true. */
+    public PostResponse withActions(Instant editedAt, Long version, boolean canEdit) {
+        return new PostResponse(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities,
+                limited, limitedNote, editedAt, version, canEdit ? Boolean.TRUE : null);
+    }
+
     /** The shape before text moderation v2 (capabilities last): not limited. */
     public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
                         String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
@@ -98,7 +166,8 @@ public record PostResponse(
         return new PostResponse(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
                 locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
                 commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
-                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities, Boolean.TRUE, toAuthor ? Boolean.TRUE : null);
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities, Boolean.TRUE, toAuthor ? Boolean.TRUE : null,
+                editedAt, version, canEdit);
     }
 
     /** The shape before the capabilities were added (creator settings included). */

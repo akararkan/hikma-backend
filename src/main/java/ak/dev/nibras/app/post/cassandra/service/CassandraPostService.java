@@ -35,6 +35,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -86,8 +87,6 @@ public class CassandraPostService {
      * deny-list still runs, but now inside the gateway, followed by the model.
      */
     private final ContentModerationService contentModeration;
-    /** Bounded shared pool (AsyncConfig) — runs the post-delete cascade off the request thread. */
-    private final ThreadPoolTaskExecutor   taskExecutor;
     private final ReelsByDayRepository     reelsByDayRepo;
     private final FeedTimelineService      feedTimelineService;
     private final PostSearchService        postSearchService;
@@ -100,32 +99,32 @@ public class CassandraPostService {
     /** Feed v2: reposts become friend-shared stories; a removed post retracts all its social context. */
     private final ak.dev.nibras.app.feed.social.FeedSignals feedSignals;
 
-    // Cascade-delete dependencies. Optional via @Autowired(required=false)
-    // semantics is not used here — Spring will fail fast if any of these isn't
-    // wired, which is exactly what we want: a post delete that silently skips
-    // half its cleanup because a bean is missing would be worse than a startup
-    // error.
-    private final CommentByPostRepository    commentByPostRepo;
-    private final CommentReactionRepository  commentReactionRepo;
-    private final CommentCounterRepository   commentCounterRepo;
-    private final ReplyByCommentRepository   replyByCommentRepo;
-    private final ReactionByPostRepository   reactionByPostRepo;
-    private final SaveLookupRepository       saveLookupRepo;
-    private final SaveByUserRepository       saveByUserRepo;
-    private final ViewByPostRepository       viewByPostRepo;
-    private final ShareByPostRepository      shareByPostRepo;
-    private final MediaByPostRepository      mediaByPostRepo;
-    private final PostCounterRepository      postCounterRepo;
-    private final NotificationRepository     notificationRepo;
+    // Edit / delete own posts (docs/post-actions/): the one conditional writer, the Recently-deleted index and purge schedule, the purge
+    // routine (the old cascade lives there now), audit and realtime.
+    private final ak.dev.nibras.app.post.actions.PostLwt postLwt;
+    private final ak.dev.nibras.app.post.cassandra.repository.DeletedPostByAuthorRepository deletedIndex;
+    private final ak.dev.nibras.app.post.actions.PostPurgeQueue purgeQueue;
+    private final ak.dev.nibras.app.post.actions.PostPurgeService purger;
     /** Quarantine workflow: posts wait for their media to be approved (inert unless ENFORCE). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ak.dev.nibras.app.moderation.workflow.PostPublicationGate mediaGate;
-    /** Create flow: per-post settings, cleaned up when the post is deleted. Absent in unit tests. */
+    /** Audit rows (field names only), realtime events (no text) and the cover-ownership check: absent in unit tests that do not need them. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings;
-    /** Realtime (Redis → every instance's post SSE): tells open viewers a post was deleted. Absent in unit tests. */
+    private ak.dev.nibras.app.post.actions.PostActionAudit audit;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ak.dev.nibras.app.post.realtime.PostRealtimePublisher realtimePublisher;
+    private ak.dev.nibras.app.post.actions.PostLifecycleEvents lifecycleEvents;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.actions.OwnedAssets ownedAssets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.actions.PostCoverRefs coverRefs;
+    /** The profile post count is cached for 30 s: a delete or a restore evicts it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.cache.CacheManager cacheManager;
+    /** Days in Recently deleted, and the longest caption an edit accepts (create has no cap; this one stops abuse). */
+    @org.springframework.beans.factory.annotation.Value("${app.post-actions.retention-days:30}")
+    private int retentionDays = 30;
+    @org.springframework.beans.factory.annotation.Value("${app.post-actions.max-text-length:10000}")
+    private int maxTextLength = 10_000;
 
     /**
      * Create a post and persist it across every denormalized table that needs
@@ -371,211 +370,330 @@ public class CassandraPostService {
         return postByIdRepo.findById(postId).orElse(null);
     }
 
+    /** Everything {@link #applyEdit} did, so the caller can finish the request (layout, settings, audit, events). */
+    public record EditResult(PostByIdEntity post, List<String> fields, boolean changed, int removedMediaIndex, int mediaCountBefore) {
+        static EditResult unchanged(PostByIdEntity p) { return new EditResult(p, List.of(), false, -1, 0); }
+    }
+
     /**
-     * Author-only partial update. Each non-null field on {@link EditPostCommand}
-     * overwrites the corresponding column on {@code posts_by_id}. The fast
-     * mirror on {@code posts_by_author} is updated best-effort so the profile
-     * feed reflects the edit on next read; failures there are logged but do
-     * not fail the request.
+     * Author-only partial update of one post (docs/post-actions/DESIGN.md). What it does that the old edit did not:
+     * <ul>
+     *   <li><b>No file swap.</b> The media list can no longer be replaced: only {@code removeMediaId} (one image, never the last)
+     *       and {@code coverUrl} (a picture the author owns) touch the files.</li>
+     *   <li><b>Version and race safety.</b> The write is one lightweight transaction {@code UPDATE ... IF version = ? AND status = ?}
+     *       (see {@link PostLwt}). A delete, a moderation takedown or another edit that got there first makes it lose and retry, never
+     *       resurrect a deleted post. {@link EditPostCommand#expectedVersion()} (the {@code If-Match} header) set and different:
+     *       409 VERSION_CONFLICT. Absent: last write wins, but the version still moves.</li>
+     *   <li><b>Moderation hands-off.</b> A post that is REMOVED, held or REJECTED cannot be edited by its author at all (403).</li>
+     *   <li>An edit is re-moderated like a new post: a blocked edit throws before anything is written, so the old text stays.</li>
+     *   <li>Tags and mentions follow the new text, except for a LIMITED caption (it appears in no tag page and pings nobody).
+     *       Removed mentions leave the other person's tagged list; a newly added one gets one notification; followers get none.</li>
+     * </ul>
      *
-     * <p><b>Edits re-enter moderation</b> (MODERATION_ROADMAP.md §5.5). This path
-     * previously ran no checks at all, which meant blocked text could be
-     * laundered in by posting something benign and immediately PATCHing it.
-     * New text is now scored before it is accepted: a rejection keeps the
-     * original wording and 400s, and a borderline result applies the edit but
-     * flips the post back to {@code PENDING_REVIEW} — the {@code APPROVED →
-     * IN_REVIEW} transition of §5.1.</p>
-     *
-     * <p>The roadmap's "strict" option (keep the old version visible while the
-     * new one clears) is not available here: {@code posts_by_id} holds exactly
-     * one revision of the text and the platform has no post version history, so
-     * there is no older copy to keep serving. Refusing the write outright is the
-     * closest honest equivalent.</p>
-     *
-     * @return the updated row, or {@code null} if the post did not exist
-     * @throws SecurityException when {@code actorId} is not the post's author
+     * @return the result, or {@code null} when the post does not exist or is deleted (the caller answers 404)
      */
-    public PostByIdEntity editPost(UUID postId, UUID actorId, EditPostCommand cmd) {
-        PostByIdEntity existing = postByIdRepo.findById(postId).orElse(null);
-        // An admin-REMOVED post is refused like a deleted one (404): an edit must never move it out of REMOVED — a
-        // borderline re-moderation would otherwise set PENDING_REVIEW, and an approval would then publish it.
-        if (existing == null || DELETED.equals(existing.getStatus()) || REMOVED.equalsIgnoreCase(existing.getStatus())) {
-            return null;
-        }
-        // EDIT is the author's alone — an ADMIN moderates (admin takedown) but never edits (RBAC policy).
-        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireEdit(actorId, existing.getAuthorId());
+    public EditResult applyEdit(UUID postId, UUID actorId, EditPostCommand cmd) {
+        PostByIdEntity first = postByIdRepo.findById(postId).orElse(null);
+        if (first == null || DELETED.equals(first.getStatus())) return null;
+        // EDIT is the author's alone: an ADMIN moderates (takedown) but never edits (RBAC policy). A post in the moderators' hands
+        // (REMOVED / held / REJECTED) is not the author's to change.
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireEdit(actorId, first.getAuthorId());
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(first.getStatus());
 
-        boolean changed = false;
-        String previousText = existing.getTextContent();
-        boolean textChanged = false;
-        // Track which fields actually changed so the log line tells us at a glance
-        // whether the client really sent textContent (vs sending the wrong key
-        // and only updating visibility / media — the bug the FE hit).
-        java.util.List<String> changedFields = new java.util.ArrayList<>(4);
-        if (cmd.textContent() != null
-                && !cmd.textContent().equals(existing.getTextContent())) {
-            existing.setTextContent(cmd.textContent());
-            changed = true;
-            textChanged = true;
-            changedFields.add("textContent");
-        }
         String visibility = cmd.visibility() == null ? null : validVisibility(cmd.visibility());
-        if (visibility != null && !visibility.equals(existing.getVisibility())) {
-            existing.setVisibility(visibility);   changed = true; changedFields.add("visibility");
-        }
-        if (cmd.mediaUrls()   != null) {
-            existing.setMediaUrls(cmd.mediaUrls());     changed = true; changedFields.add("mediaUrls");
-        }
-        if (cmd.mediaTypes()  != null) {
-            existing.setMediaTypes(cmd.mediaTypes());   changed = true; changedFields.add("mediaTypes");
-        }
-        if (cmd.audioTrackUrl()  != null) { existing.setAudioTrackUrl(cmd.audioTrackUrl());   changed = true; changedFields.add("audioTrackUrl"); }
-        if (cmd.audioTrackName() != null) { existing.setAudioTrackName(cmd.audioTrackName()); changed = true; changedFields.add("audioTrackName"); }
-        if (cmd.locationName()   != null) { existing.setLocationName(cmd.locationName());     changed = true; changedFields.add("locationName"); }
-        if (cmd.locationLat()    != null) { existing.setLocationLat(cmd.locationLat());       changed = true; changedFields.add("locationLat"); }
-        if (cmd.locationLng()    != null) { existing.setLocationLng(cmd.locationLng());       changed = true; changedFields.add("locationLng"); }
-        Integer previousTopic = existing.getTopicId();
-        if (Boolean.TRUE.equals(cmd.clearTopic()) || (cmd.topicId() != null && !cmd.topicId().equals(previousTopic))) {
-            Integer next = Boolean.TRUE.equals(cmd.clearTopic()) ? null : usableTopic(cmd.topicId());
-            existing.setTopicId(next);
-            postTopicIndex.remove(previousTopic, existing.getCreatedAt(), postId);
-            postTopicIndex.add(existing);
-            changed = true;
-            changedFields.add("topicId");
-        }
-
-        if (!changed) {
-            log.info("[POST] edit {} no-op (author={}) — request had no recognised fields", postId, actorId);
-            return existing;
-        }
-
-        // §5.5 — re-moderate the edited text. Only when text actually changed:
-        // a visibility-only PATCH has nothing new to score.
-        boolean heldByEdit = false;
-        boolean wasPublished = "PUBLISHED".equalsIgnoreCase(existing.getStatus());
-        // Quarantine workflow: a post already waiting for its media must not be released by a text edit that clears.
-        boolean mediaWaitsPending = mediaGate != null && mediaGate.hasWaits(postId);
-        if (textChanged || cmd.locationName() != null || cmd.audioTrackName() != null) {
-            ModerationOutcome moderation = contentModeration.submitOrThrow(
-                    ModerationSubmission.of(ModeratedEntityType.POST, postId.toString(),
-                                    existing.getAuthorId())
-                            .field("body", existing.getTextContent())
-                            .field("location", existing.getLocationName())
-                            .field("audio_track", existing.getAudioTrackName()));
-            // an edit is checked again: the flag follows the new text (set when it is limited now, cleared when it no longer is)
-            boolean wasLimited = Boolean.TRUE.equals(existing.getLimited());
-            existing.setLimited(moderation.limited() ? Boolean.TRUE : null);
-            if (wasLimited != moderation.limited()) ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
-            if (moderation.held()) {
-                heldByEdit = true;
-                existing.setStatus(moderation.postStatus());
-                log.info("[POST] edit {} re-entered moderation ({})", postId, moderation.status());
-            } else if (!mediaWaitsPending && ("REJECTED".equals(existing.getStatus())
-                    || "PENDING_REVIEW".equals(existing.getStatus()))) {
-                // The edit cleared and the post was previously held — release it.
-                existing.setStatus("PUBLISHED");
+        String newText = cmd.textContent();
+        if (newText != null) {
+            if ("TEXT".equalsIgnoreCase(first.getPostType()) && newText.isBlank()) {
+                throw new ak.dev.nibras.app.common.exception.BadRequestException("A text post cannot be empty.", "TEXT_EMPTY");
+            }
+            if (newText.length() > maxTextLength()) {
+                throw new ak.dev.nibras.app.common.exception.BadRequestException("That text is too long.", "TEXT_TOO_LONG");
             }
         }
+        String cover = cmd.coverUrl() == null ? null : cmd.coverUrl().strip();
+        if (cover != null) {
+            // only OUR own canonical media path of an approved picture the author owns; what is stored is that canonical path
+            String canonical = ownedAssets == null ? null : ownedAssets.canonicalCover(cover, first.getAuthorId(), first).orElse(null);
+            boolean usable = canonical != null;
+            if (usable && mediaGate != null && !mediaGate.unapprovedUrls(List.of(canonical)).isEmpty()) usable = false;
+            if (usable) cover = canonical;
+            if (!usable) throw new ak.dev.nibras.app.common.exception.BadRequestException("The cover must be one of your own pictures.", "COVER_INVALID");
+        }
+        boolean topicChange = Boolean.TRUE.equals(cmd.clearTopic()) || (cmd.topicId() != null && !cmd.topicId().equals(first.getTopicId()));
+        Integer nextTopic = !topicChange ? null : Boolean.TRUE.equals(cmd.clearTopic()) ? null : usableTopic(cmd.topicId());
 
-        // Quarantine workflow (ENFORCE): an edit that adds or swaps media is held exactly like a new post — the post is
-        // hidden again while any of its CURRENT media is unapproved, and re-published (edit side effects only) when the
-        // last one clears. Inert unless the workflow is enforcing.
-        List<UUID> editWaiting = List.of();
-        boolean mediaHeldByEdit = false;
-        boolean touchWaits = false;
-        if (mediaGate != null && cmd.mediaUrls() != null) {
-            editWaiting = mediaGate.unapprovedUrls(cmd.mediaUrls());
-            mediaHeldByEdit = !editWaiting.isEmpty();
-            touchWaits = mediaHeldByEdit || mediaWaitsPending;
-            if (mediaHeldByEdit && "PUBLISHED".equalsIgnoreCase(existing.getStatus())) {
-                existing.setStatus("PENDING_REVIEW");
-                log.info("[POST] edit {} added unapproved media {} — post hidden until it is approved", postId, editWaiting);
-            }
+        // §5.5 re-moderation of the new words, once (a retry below must not submit them twice). A block throws here: nothing written.
+        boolean textDiffers = newText != null && !newText.equals(first.getTextContent());
+        boolean locationDiffers = cmd.locationName() != null && !cmd.locationName().equals(first.getLocationName());
+        ModerationOutcome moderation = null;
+        if (textDiffers || locationDiffers) {
+            moderation = contentModeration.submitOrThrow(
+                    ModerationSubmission.of(ModeratedEntityType.POST, postId.toString(), first.getAuthorId())
+                            .field("body", textDiffers ? newText : first.getTextContent())
+                            .field("location", locationDiffers ? cmd.locationName() : first.getLocationName())
+                            .field("audio_track", first.getAudioTrackName()));
         }
 
-        existing.setUpdatedAt(Instant.now());
-        postByIdRepo.save(existing);
+        PostByIdEntity cur = first;
+        for (int attempt = 0; ; attempt++) {
+            long curVersion = version(cur);
+            if (cmd.expectedVersion() != null && cmd.expectedVersion() != curVersion) {
+                throw versionConflict(cmd.expectedVersion(), curVersion);
+            }
+            java.util.Map<String, Object> set = new java.util.LinkedHashMap<>();
+            List<String> fields = new ArrayList<>(4);
+            boolean content = false;
+            int removedIndex = -1;
+            String removedRef = null;
+            String removedType = null;
+            int countBefore = cur.getMediaUrls() == null ? 0 : cur.getMediaUrls().size();
+
+            if (textDiffers && !newText.equals(cur.getTextContent())) { set.put("text_content", newText); fields.add("text"); content = true; }
+            if (visibility != null && !visibility.equals(cur.getVisibility())) { set.put("visibility", visibility); fields.add("visibility"); }
+            if (Boolean.TRUE.equals(cmd.clearLocation())) {
+                if (cur.getLocationName() != null || cur.getLocationLat() != null || cur.getLocationLng() != null) {
+                    set.put("location_name", null); set.put("location_lat", null); set.put("location_lng", null);
+                    fields.add("location"); content = true;
+                }
+            } else if (cmd.locationName() != null || cmd.locationLat() != null || cmd.locationLng() != null) {
+                boolean differs = false;
+                if (cmd.locationName() != null && !cmd.locationName().equals(cur.getLocationName())) { set.put("location_name", cmd.locationName()); differs = true; }
+                if (cmd.locationLat() != null && !cmd.locationLat().equals(cur.getLocationLat())) { set.put("location_lat", cmd.locationLat()); differs = true; }
+                if (cmd.locationLng() != null && !cmd.locationLng().equals(cur.getLocationLng())) { set.put("location_lng", cmd.locationLng()); differs = true; }
+                if (differs) { fields.add("location"); content = true; }
+            }
+            if (topicChange && !java.util.Objects.equals(nextTopic, cur.getTopicId())) { set.put("topic_id", nextTopic); fields.add("topic"); }
+            if (cmd.removeMediaId() != null) {
+                List<String> urls = cur.getMediaUrls();
+                int idx = urls == null ? -1 : mediaIndex(cur, cmd.removeMediaId());
+                if (idx < 0) throw new ak.dev.nibras.app.common.exception.BadRequestException("This post has no such photo.", "MEDIA_NOT_FOUND");
+                if (urls.size() <= 1) {
+                    throw new ak.dev.nibras.app.common.exception.BadRequestException(
+                            "A post needs at least one photo. Delete the post instead.", "CANNOT_REMOVE_LAST_MEDIA");
+                }
+                List<String> nu = new ArrayList<>(urls); nu.remove(idx);
+                List<String> nt = cur.getMediaTypes() == null ? null : new ArrayList<>(cur.getMediaTypes());
+                if (nt != null && idx < nt.size()) removedType = nt.remove(idx);
+                List<String> ni = cur.getMediaIds() == null ? null : new ArrayList<>(cur.getMediaIds());
+                if (ni != null && idx < ni.size()) removedRef = ni.remove(idx);
+                if (removedRef == null || removedRef.isBlank()) removedRef = urls.get(idx);
+                set.put("media_urls", nu);
+                if (nt != null) set.put("media_types", nt);
+                if (ni != null) set.put("media_ids", ni);
+                if ("VIDEO".equalsIgnoreCase(removedType)) set.put("thumbnail_url", null);     // the poster belonged to the removed video
+                removedIndex = idx;
+                fields.add("media"); content = true;
+            }
+            if (cover != null && !cover.equals(cur.getThumbnailUrl())) { set.put("thumbnail_url", cover); fields.add("cover"); content = true; }
+            if (moderation != null) {
+                if (moderation.limited() != Boolean.TRUE.equals(cur.getLimited())) set.put("limited", moderation.limited() ? Boolean.TRUE : null);
+                if (moderation.held()) set.put("status", moderation.postStatus());
+            }
+
+            if (set.isEmpty()) {
+                log.info("[POST] edit {} no-op (author={})", postId, actorId);
+                return EditResult.unchanged(cur);
+            }
+            Instant now = Instant.now();
+            set.put("updated_at", now);
+            set.put("version", curVersion + 1);
+            if (content) set.put("edited_at", now);
+
+            if (postLwt.update(postId, cur.getVersion(), cur.getStatus(), set)) {
+                String previousText = cur.getTextContent();
+                String previousCover = cur.getThumbnailUrl();
+                boolean wasLimited = Boolean.TRUE.equals(cur.getLimited());
+                boolean wasPublished = servable(cur.getStatus());
+                Integer previousTopic = cur.getTopicId();
+                ak.dev.nibras.app.post.actions.PostLwt.applyTo(cur, set);
+                if (set.containsKey("thumbnail_url") && fields.contains("cover")) trackCover(cur, previousCover);
+                afterEdit(cur, previousText, wasLimited, wasPublished, previousTopic, topicChange, textDiffers, removedRef, content);
+                log.info("[POST] edited {} (author={}, fields={}, v{})", postId, actorId, fields, version(cur));
+                return new EditResult(cur, fields, true, removedIndex, countBefore);
+            }
+            // lost the race: re-read and decide again (a delete or takedown that won ends the edit)
+            if (attempt >= 3) throw versionConflict(cmd.expectedVersion(), version(cur));
+            cur = postByIdRepo.findById(postId).orElse(null);
+            if (cur == null || DELETED.equals(cur.getStatus())) return null;
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+        }
+    }
+
+    /** Remembers which picture is this post's custom cover, so "Delete forever" can remove its file (and only when nobody else uses it). */
+    private void trackCover(PostByIdEntity post, String previousCover) {
+        if (coverRefs == null) return;
+        try {
+            List<String> own = post.getMediaIds() == null ? List.of() : post.getMediaIds();
+            if (previousCover != null) {
+                ak.dev.nibras.app.moderation.safety.MediaHoldService.assetOfUrl(previousCover).ifPresent(a -> coverRefs.release(post.getId(), a));
+            }
+            ak.dev.nibras.app.moderation.safety.MediaHoldService.assetOfUrl(post.getThumbnailUrl())
+                    .filter(a -> !own.contains(a.toString()))
+                    .ifPresent(a -> coverRefs.register(post.getId(), a));
+        } catch (Exception e) {
+            log.warn("[POST] cover reference of {} not recorded ({})", post.getId(), e.getClass().getSimpleName());
+        }
+    }
+
+    /** The old entry point, kept for callers that only change a caption (the reel PATCH): applies, audits and announces. */
+    public PostByIdEntity editPost(UUID postId, UUID actorId, EditPostCommand cmd) {
+        EditResult r = applyEdit(postId, actorId, cmd);
+        if (r == null) return null;
+        if (r.changed()) announceEdit(r.post(), actorId, r.fields());
+        return r.post();
+    }
+
+    /**
+     * Counts a change that does not go through {@link #applyEdit} (layout, comments-off and other settings) as a new version, in a
+     * lightweight transaction on the version and status, so a client holding the old version gets a 409 and a delete or takedown that
+     * won stops the change. Does not touch {@code edited_at}: such a change never shows the "edited" label.
+     *
+     * @return the row after the change; null when the post is deleted or gone
+     */
+    public PostByIdEntity bumpVersion(UUID postId, Long expectedVersion) {
+        PostByIdEntity cur = postByIdRepo.findById(postId).orElse(null);
+        for (int attempt = 0; ; attempt++) {
+            if (cur == null || DELETED.equals(cur.getStatus())) return null;
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+            long v = version(cur);
+            if (expectedVersion != null && expectedVersion != v) throw versionConflict(expectedVersion, v);
+            java.util.Map<String, Object> set = new java.util.LinkedHashMap<>();
+            set.put("updated_at", Instant.now());
+            set.put("version", v + 1);
+            if (postLwt.update(postId, cur.getVersion(), cur.getStatus(), set)) {
+                ak.dev.nibras.app.post.actions.PostLwt.applyTo(cur, set);
+                ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+                return cur;
+            }
+            if (attempt >= 3) throw versionConflict(expectedVersion, v);
+            cur = postByIdRepo.findById(postId).orElse(null);
+        }
+    }
+
+    /** One audit row (field NAMES only) and one POST_UPDATED {postId, version} (no text) for a finished edit. Best-effort. */
+    public void announceEdit(PostByIdEntity post, UUID actorId, java.util.Collection<String> fieldNames) {
+        if (audit != null) audit.record(post.getId(), actorId, ak.dev.nibras.app.post.actions.PostActionAudit.EDIT, fieldNames);
+        if (lifecycleEvents != null && servable(post.getStatus())) lifecycleEvents.updated(post.getId(), post.getAuthorId(), version(post));
+    }
+
+    /** Everything that follows a committed edit (all best-effort: the row is already written). */
+    private void afterEdit(PostByIdEntity post, String previousText, boolean wasLimited, boolean wasPublished,
+                           Integer previousTopic, boolean topicChange, boolean textChanged, String removedRef, boolean content) {
+        UUID postId = post.getId();
+        // a delete that landed after the edit's write: do not re-add the tag rows, counters and feed row of a deleted post (review L4)
+        try {
+            PostByIdEntity live = postByIdRepo.findById(postId).orElse(null);
+            if (live == null || DELETED.equals(live.getStatus())) {
+                ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+                return;
+            }
+        } catch (Exception e) { log.debug("[POST] status re-check of {} skipped ({})", postId, e.getClass().getSimpleName()); }
+        boolean nowLimited = Boolean.TRUE.equals(post.getLimited());
+        boolean held = !servable(post.getStatus());
         // Any saved edit can change what a guest may see (audience, caption, held status, media): always refresh the projection.
         ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
-        if (touchWaits) {
-            mediaGate.replaceWaits(postId, editWaiting, wasPublished);
+        if (topicChange) {
+            try {
+                postTopicIndex.remove(previousTopic, post.getCreatedAt(), postId);
+                postTopicIndex.add(post);
+            } catch (Exception e) { log.warn("[POST] topic index of {} not updated ({})", postId, e.getClass().getSimpleName()); }
         }
-
-        // Best-effort mirror onto the profile-feed denorm row. We don't have
-        // a primary-key-aware updateRow on posts_by_author — re-save with the
-        // (author, created_at, post) tuple intact.
+        // Best-effort mirror onto the profile-feed denorm row.
         try {
             postByAuthorRepo.save(PostByAuthorEntity.builder()
-                    .authorId(existing.getAuthorId())
-                    .createdAt(existing.getCreatedAt())
+                    .authorId(post.getAuthorId())
+                    .createdAt(post.getCreatedAt())
                     .postId(postId)
-                    .postType(existing.getPostType())
-                    .visibility(existing.getVisibility())
-                    .textPreview(Boolean.TRUE.equals(existing.getLimited()) ? null : preview(existing.getTextContent()))
-                    .mediaUrl(existing.getMediaUrls() == null || existing.getMediaUrls().isEmpty()
-                              ? null : existing.getMediaUrls().get(0))
+                    .postType(post.getPostType())
+                    .visibility(post.getVisibility())
+                    .textPreview(nowLimited ? null : preview(post.getTextContent()))
+                    .mediaUrl(coverMedia(post))
                     .build());
         } catch (Exception e) {
-            log.warn("[POST] profile-feed mirror update failed for {}: {}", postId, e.getMessage());
+            log.warn("[POST] profile-feed mirror update failed for {} ({})", postId, e.getClass().getSimpleName());
+        }
+        // A reel's cover and "edited" time also live in its viewer row.
+        if ("REEL".equalsIgnoreCase(post.getPostType()) && content && reelMeta != null) {
+            try {
+                reelMeta.ifAvailable(m -> {
+                    if (post.getThumbnailUrl() != null) m.updateSettings(postId, post.getAuthorId(), post.getThumbnailUrl(), null, null, null, null, null);
+                    m.markEdited(postId, post.getAuthorId(), post.getEditedAt() == null ? Instant.now() : post.getEditedAt());
+                });
+            } catch (Exception e) { log.debug("[POST] reel row of {} not updated ({})", postId, e.getClass().getSimpleName()); }
+        }
+        // The removed photo's files go (dedup-safe), after the row no longer points at them.
+        if (removedRef != null) {
+            try {
+                UUID asset = null;
+                try { asset = UUID.fromString(removedRef); } catch (IllegalArgumentException ignored) { /* a legacy URL */ }
+                if (asset != null) mediaIngest.deleteAsset(asset);
+                else mediaIngest.deleteByStorageKey(keyFromProxyUrl(removedRef));
+            } catch (Exception e) { log.warn("[POST] removed photo of {} not queued for deletion ({})", postId, e.getClass().getSimpleName()); }
         }
 
-        // Publication side effects must not run for text that has not cleared —
-        // the same rule createPost enforces. This one matters more than it looks:
-        // the tag/mention reindex writes the new 280-char preview into
-        // posts_by_hashtag, content_by_tag and mentions_by_user, and fires a
-        // USER_MENTIONED notification whose BODY IS that preview. None of those
-        // surfaces re-checks post status, and a delivered notification cannot be
-        // recalled — so a held edit would leak its own text to exactly the person
-        // it names.
-        if (heldByEdit) {
-            // Withdraw the pre-edit tag/mention rows so the post leaves the public
-            // tag feeds while it waits. Guarded on wasPublished because clearing
-            // decrements tag counters: a second edit while still held would
-            // double-decrement rows that were already withdrawn.
-            if (textChanged && wasPublished) {
-                try {
-                    hashtagService.clearEntitiesForPost(postId, previousText, existing.getCreatedAt());
-                } catch (Exception e) {
-                    log.warn("[POST] tag withdrawal failed for held edit {}: {}", postId, e.getMessage());
-                }
+        // Publication side effects must not run for text that has not cleared, and a LIMITED caption writes its text into no tag
+        // page or mention inbox (create passes null for it; the old edit re-indexed it regardless: fixed here).
+        if (held) {
+            if (wasPublished && !wasLimited && textChanged) {
+                try { hashtagService.clearEntitiesForPost(postId, previousText, post.getCreatedAt()); }
+                catch (Exception e) { log.warn("[POST] tag withdrawal failed for held edit {} ({})", postId, e.getClass().getSimpleName()); }
             }
-            log.info("[POST] edit {} held ({}), publication deferred", postId, existing.getStatus());
-            return existing;
-        }
-        if (mediaHeldByEdit) {
-            // Same withdrawal as a held text edit: the post leaves search and the tag feeds until its media is approved.
             if (wasPublished) {
-                try {
-                    hashtagService.clearEntitiesForPost(postId, previousText, existing.getCreatedAt());
-                } catch (Exception e) {
-                    log.warn("[POST] tag withdrawal failed for media-held edit {}: {}", postId, e.getMessage());
-                }
-                try { postSearchService.deleteAsync(postId); } catch (Exception e) {
-                    log.warn("[POST] de-index failed for media-held edit {}: {}", postId, e.getMessage());
-                }
+                try { postSearchService.deleteAsync(postId); }
+                catch (Exception e) { log.warn("[POST] de-index failed for held edit {} ({})", postId, e.getClass().getSimpleName()); }
             }
-            log.info("[POST] edit {} held for media approval, publication deferred", postId);
-            return existing;
+            log.info("[POST] edit {} held ({}), publication deferred", postId, post.getStatus());
+            return;
         }
-
-        // Best-effort search re-index — async.
-        postSearchService.indexAsync(existing);
-
-        // Re-extract hashtags so a #foo→#bar edit doesn't leave the old tag
-        // attached to the post in either the post-side hashtag feed or the
-        // unified content_by_tag feed.
-        if (textChanged) {
-            String mediaUrl = existing.getMediaUrls() == null || existing.getMediaUrls().isEmpty()
-                    ? null : existing.getMediaUrls().get(0);
-            hashtagService.reindexEntitiesForPost(
-                    postId, existing.getAuthorId(), existing.getPostType(),
-                    previousText, existing.getTextContent(),
-                    existing.getCreatedAt(), mediaUrl);
+        try { postSearchService.indexAsync(post); }
+        catch (Exception e) { log.warn("[POST] search index failed for edited {} ({})", postId, e.getClass().getSimpleName()); }
+        try {
+            if (nowLimited) {
+                if (!wasLimited) hashtagService.clearEntitiesForPost(postId, previousText, post.getCreatedAt());   // newly limited: out of the tag pages
+            } else if (wasLimited) {
+                hashtagService.indexEntitiesForPost(postId, post.getAuthorId(), post.getPostType(),
+                        post.getTextContent(), post.getCreatedAt(), coverMedia(post));                              // no longer limited: appears now
+            } else if (textChanged) {
+                hashtagService.reindexEntitiesForPost(postId, post.getAuthorId(), post.getPostType(),
+                        previousText, post.getTextContent(), post.getCreatedAt(), coverMedia(post));
+            }
+        } catch (Exception e) {
+            log.warn("[POST] tag re-index failed for {} ({})", postId, e.getClass().getSimpleName());
         }
-
-        log.info("[POST] edited {} (author={}, fields={})", postId, actorId, changedFields);
-        return existing;
     }
+
+    private static boolean servable(String status) {
+        return status == null || "PUBLISHED".equalsIgnoreCase(status) || "ARCHIVED".equalsIgnoreCase(status);
+    }
+
+    private static long version(PostByIdEntity p) { return p.getVersion() == null ? 0L : p.getVersion(); }
+
+    private static ak.dev.nibras.app.common.exception.AppException versionConflict(Long expected, long current) {
+        return new ak.dev.nibras.app.common.exception.AppException(
+                "This post changed on another device. Reload it and edit again.",
+                org.springframework.http.HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                java.util.Map.of("expectedVersion", expected == null ? current : expected, "currentVersion", current));
+    }
+
+    /** Where a photo (by media id or URL) sits in a post's media list; -1 when it is not there. */
+    public int mediaIndexOf(PostByIdEntity p, String idOrUrl) { return mediaIndex(p, idOrUrl); }
+
+    private static int mediaIndex(PostByIdEntity p, String idOrUrl) {
+        List<String> ids = p.getMediaIds(), urls = p.getMediaUrls();
+        if (urls == null) return -1;
+        for (int i = 0; i < urls.size(); i++) if (ids != null && i < ids.size() && idOrUrl.equals(ids.get(i))) return i;
+        for (int i = 0; i < urls.size(); i++) if (idOrUrl.equals(urls.get(i))) return i;
+        return -1;
+    }
+
+    private static String coverMedia(PostByIdEntity p) {
+        return "REEL".equalsIgnoreCase(p.getPostType())
+                ? firstVideoUrl(p.getMediaUrls(), p.getMediaTypes())
+                : (p.getMediaUrls() == null || p.getMediaUrls().isEmpty() ? null : p.getMediaUrls().get(0));
+    }
+
+    private int maxTextLength() { return maxTextLength > 0 ? maxTextLength : 10_000; }
+    private int retentionDays() { return retentionDays > 0 ? retentionDays : 30; }
 
     /**
      * Re-runs only the side effects an <em>edit</em> needs when its moderation
@@ -601,206 +719,244 @@ public class CassandraPostService {
         }
     }
 
-    /**
-     * Hard-delete a post and every denormalized copy. Caller must check
-     * ownership (only the author can delete their own post — the controller
-     * enforces this via the JWT principal). Returns {@code true} if the
-     * post existed and was removed.
-     *
-     * <p>Cascade order — each step is best-effort and logged on failure so a
-     * single misbehaving table can't strand the rest of the cleanup:
-     * <ol>
-     *   <li>Per-comment fan-out: comment_reactions + comment_counters + replies
-     *       (driven by a partition scan of comments_by_post)</li>
-     *   <li>comments_by_post partition delete</li>
-     *   <li>Per-save user-fan-out cleanup: drain saves_by_post_user to find
-     *       the (user_id, created_at) tuples and wipe saves_by_user</li>
-     *   <li>saves_by_post_user partition delete</li>
-     *   <li>reactions_by_post / views_by_post / shares_by_post / media_by_post
-     *       partition deletes</li>
-     *   <li>post_counters row delete</li>
-     *   <li>posts_by_author profile-feed row; the posts_by_id canonical row is
-     *       kept with status {@code DELETED} (soft delete — see below)</li>
-     *   <li>Elasticsearch index entry, hashtag fan-out, Postgres notifications</li>
-     * </ol>
-     * The user-partitioned tables {@code reactions_by_user} and the per-author
-     * feed_by_user rows aren't swept here — they're partitioned by user, so a
-     * server-side cleanup would need to walk every user. They expire naturally
-     * (feed via TTL; reactions_by_user is fine to leave a dangling row because
-     * read paths join through posts_by_id and skip any parent that is not
-     * PUBLISHED).</p>
-     */
-    public boolean deletePost(UUID postId) {
-        PostByIdEntity canonical = postByIdRepo.findById(postId).orElse(null);
-        if (canonical == null) return false;
+    public enum DeleteOutcome { DELETED, ALREADY_DELETED }
 
-        // Make the post disappear IMMEDIATELY: canonical row, profile-feed
-        // row, and the search index. Everything else (comment/save fan-outs,
-        // partition sweeps) is O(comments + saves) driver round-trips — that
-        // cascade runs on the async executor so a viral post can't pin the
-        // DELETE request thread for seconds.
-        if (canonical.getAuthorId() != null && canonical.getCreatedAt() != null) {
-            try {
-                postByAuthorRepo.deleteRow(canonical.getAuthorId(),
-                                           canonical.getCreatedAt(),
-                                           postId);
-            } catch (Exception e) {
-                log.warn("[POST] profile-feed cleanup failed for {}: {}", postId, e.getMessage());
+    /**
+     * The author deletes a post: it is HIDDEN, not destroyed (docs/post-actions/DESIGN.md). Status DELETED with {@code deleted_at},
+     * {@code purge_after} (+30 days) and {@code status_before_delete}, written in one lightweight transaction, so an edit racing it
+     * cannot resurrect the post. The post leaves the profile grid, the reels list, search, tag and mention pages, topic index and
+     * guest pages at once, and appears in the author's "Recently deleted". Its comments, reactions, saves, counters and files STAY
+     * (every read path treats a DELETED post as missing) until {@link ak.dev.nibras.app.post.actions.PostPurgeJob} or
+     * "Delete forever" purges them.
+     *
+     * <p>Idempotent: deleting a post that is already deleted is {@link DeleteOutcome#ALREADY_DELETED}. A post in the moderators'
+     * hands (REMOVED / held / REJECTED) cannot be deleted by its author: that would destroy the evidence (403).</p>
+     *
+     * @throws ak.dev.nibras.app.common.exception.ResourceNotFoundException the post does not exist
+     * @throws ak.dev.nibras.app.common.exception.ForbiddenException        {@code actorId} is not the author, or moderators hold the post
+     */
+    public DeleteOutcome deletePost(UUID postId, UUID actorId) {
+        PostByIdEntity cur = postByIdRepo.findById(postId)
+                .orElseThrow(() -> new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId));
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireDelete(actorId, cur.getAuthorId());
+        if (DELETED.equals(cur.getStatus())) return DeleteOutcome.ALREADY_DELETED;
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+        boolean done = softDelete(cur, true);
+        if (done && audit != null) audit.record(postId, actorId, ak.dev.nibras.app.post.actions.PostActionAudit.DELETE, List.of());
+        return done ? DeleteOutcome.DELETED : DeleteOutcome.ALREADY_DELETED;
+    }
+
+    /**
+     * SYSTEM hard delete, with no actor: a cancelled upload (publish-job cancel) and nothing else. The post is hidden exactly as
+     * above, then purged at once in the background; it never enters "Recently deleted". Not reachable from any route.
+     */
+    public boolean purgeNow(UUID postId) {
+        PostByIdEntity cur = postByIdRepo.findById(postId).orElse(null);
+        if (cur == null) return false;
+        if (!DELETED.equals(cur.getStatus())) softDelete(cur, false);
+        // the queue row is what makes the daily job finish a purge whose background run fails
+        if (cur.getAuthorId() != null) purgeQueue.schedule(postId, cur.getAuthorId(), Instant.now());
+        purger.purgeAsync(postId, false);
+        return true;
+    }
+
+    /** The LWT flip plus the "disappear everywhere" steps. false: somebody else deleted it first. */
+    private boolean softDelete(PostByIdEntity first, boolean toTrash) {
+        UUID postId = first.getId();
+        PostByIdEntity cur = first;
+        Instant now = Instant.now();
+        if (toTrash && cur.getAuthorId() != null && !DELETED.equals(cur.getStatus())) {
+            // BEFORE the status flips: a deleted post must never be left without its purge-queue row (review M6). If this fails the
+            // delete fails and nothing is hidden; if the flip below then loses a race, the stray row is dropped by the job (claim).
+            purgeQueue.schedule(postId, cur.getAuthorId(), now.plus(java.time.Duration.ofDays(retentionDays())));
+        }
+        for (int attempt = 0; ; attempt++) {
+            if (DELETED.equals(cur.getStatus())) return false;
+            if (toTrash) ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+            java.util.Map<String, Object> set = new java.util.LinkedHashMap<>();
+            set.put("status", DELETED);
+            set.put("status_before_delete", cur.getStatus() == null ? "PUBLISHED" : cur.getStatus());
+            set.put("deleted_at", now);
+            set.put("purge_after", now.plus(java.time.Duration.ofDays(retentionDays())));
+            set.put("updated_at", now);
+            set.put("version", version(cur) + 1);
+            if (postLwt.update(postId, cur.getVersion(), cur.getStatus(), set)) {
+                ak.dev.nibras.app.post.actions.PostLwt.applyTo(cur, set);
+                break;
+            }
+            if (attempt >= 3) throw versionConflict(null, version(cur));
+            cur = postByIdRepo.findById(postId).orElse(null);
+            if (cur == null) return false;
+        }
+        hideEverywhere(cur, toTrash);
+        log.info("[POST] soft-deleted {} (author={}); its comments, reactions, saves and files stay until the purge", postId, cur.getAuthorId());
+        return true;
+    }
+
+    private void hideEverywhere(PostByIdEntity c, boolean toTrash) {
+        UUID postId = c.getId();
+        if (c.getAuthorId() != null && c.getCreatedAt() != null) {
+            try { postByAuthorRepo.deleteRow(c.getAuthorId(), c.getCreatedAt(), postId); }
+            catch (Exception e) { log.warn("[POST] profile-feed cleanup failed for {} ({})", postId, e.getClass().getSimpleName()); }
+            if ("REEL".equalsIgnoreCase(c.getPostType())) {
+                try { reelsByDayRepo.deleteRow(dayBucket(c.getCreatedAt()), c.getCreatedAt(), postId); }
+                catch (Exception e) { log.warn("[POST] reels list cleanup failed for {} ({})", postId, e.getClass().getSimpleName()); }
             }
         }
-        // Soft delete: the record stays — status DELETED, hidden from every
-        // read path except the admin point read — so reports, moderation history
-        // and legal holds that point at this post still resolve. Its comments,
-        // reactions, saves and media are removed below, as before.
-        canonical.setStatus(DELETED);
-        canonical.setUpdatedAt(java.time.Instant.now());
-        postByIdRepo.save(canonical);
+        if (toTrash && c.getAuthorId() != null) {
+            try {
+                deletedIndex.save(ak.dev.nibras.app.post.cassandra.entity.DeletedPostByAuthorEntity.builder()
+                        .authorId(c.getAuthorId()).deletedAt(c.getDeletedAt()).postId(postId)
+                        .postType(c.getPostType()).thumbnailUrl(trashThumbnail(c)).purgeAfter(c.getPurgeAfter()).build());
+            } catch (Exception e) {
+                // the post is hidden either way; without these rows it is simply not listed and the owner cannot restore it
+                log.error("[POST] recently-deleted rows of {} not written ({})", postId, e.getClass().getSimpleName());
+            }
+        }
         ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
-        postTopicIndex.remove(canonical.getTopicId(), canonical.getCreatedAt(), postId);
+        try { postTopicIndex.remove(c.getTopicId(), c.getCreatedAt(), postId); }
+        catch (Exception e) { log.warn("[POST] topic index cleanup failed for {} ({})", postId, e.getClass().getSimpleName()); }
         feedSignals.postRemoved(postId);
         try { postSearchService.deleteAsync(postId); }
-        catch (Exception e) { log.warn("[POST] ES delete failed for {}: {}", postId, e.getMessage()); }
-        // Create flow: the creator's per-post choices and any cached watermarked download copies go with the post.
-        if (postSettings != null) {
-            try { postSettings.delete(postId); }
-            catch (Exception e) { log.debug("[POST] settings cleanup skipped for {}: {}", postId, e.getMessage()); }
-        }
+        catch (Exception e) { log.warn("[POST] search delete failed for {} ({})", postId, e.getClass().getSimpleName()); }
+        // Tag pages, tag counters and mention lists: gone while it is deleted, back on a restore (counts move once each way).
+        try { hashtagService.clearEntitiesForPost(postId, c.getTextContent(), c.getCreatedAt()); }
+        catch (Exception e) { log.warn("[POST] tag cleanup failed for {} ({})", postId, e.getClass().getSimpleName()); }
 
-        // Reels: the reel_meta row outlives a delete made through the posts endpoint, and its owner can no longer
-        // unpin it (the reel is unavailable), so a kept pin would hold one of their pin slots for good.
-        if ("REEL".equalsIgnoreCase(canonical.getPostType()) && reelMeta != null) {
+        // Reels: a deleted reel cannot be unpinned by its owner any more, so a kept pin would hold one of their pin slots.
+        if ("REEL".equalsIgnoreCase(c.getPostType()) && reelMeta != null) {
             try {
                 reelMeta.ifAvailable(m -> m.one(postId).filter(meta -> meta.pinnedAt() != null)
                         .ifPresent(meta -> m.setPinned(postId, meta.authorId(), false)));
             } catch (Exception e) {
-                log.debug("[POST] reel unpin skipped for {}: {}", postId, e.getMessage());
+                log.debug("[POST] reel unpin skipped for {} ({})", postId, e.getClass().getSimpleName());
             }
         }
-        // Realtime: open viewers (the reel pager drops the reel) learn of the delete. Best-effort — never fails it.
-        if (realtimePublisher != null) {
+        evictUserStats(c.getAuthorId());
+        if (lifecycleEvents != null) lifecycleEvents.deleted(postId, c.getAuthorId(), version(c));
+    }
+
+    /** The thumbnail shown in "Recently deleted": the poster, else the first picture. No text. */
+    private static String trashThumbnail(PostByIdEntity c) {
+        if (c.getThumbnailUrl() != null) return c.getThumbnailUrl();
+        return c.getMediaUrls() == null || c.getMediaUrls().isEmpty() ? null : c.getMediaUrls().get(0);
+    }
+
+    private static String dayBucket(Instant createdAt) {
+        return createdAt.atZone(ZoneOffset.UTC).toLocalDate().toString();
+    }
+
+    private void evictUserStats(UUID authorId) {
+        if (cacheManager == null || authorId == null) return;
+        try {
+            org.springframework.cache.Cache c = cacheManager.getCache("user-stats");
+            if (c != null) c.evict(authorId);
+        } catch (Exception e) { log.debug("[POST] user-stats cache not evicted ({})", e.getClass().getSimpleName()); }
+    }
+
+    /**
+     * Restore from "Recently deleted": the status the post had before the delete, same date and place (it keeps its
+     * {@code created_at}; followers' feed rows were never removed and no new fan-out or notification is sent). Idempotent: a post
+     * that is already live is returned as it is. A post that was purged (or deleted before this feature, whose comments are gone),
+     * or that its author deleted forever, is gone: 404.
+     */
+    public PostByIdEntity restorePost(UUID postId, UUID actorId) {
+        PostByIdEntity cur = postByIdRepo.findById(postId)
+                .orElseThrow(() -> new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId));
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireRestore(actorId, cur.getAuthorId());
+        if (!DELETED.equals(cur.getStatus())) {
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+            return cur;                                                   // already live: nothing to do
+        }
+        for (int attempt = 0; ; attempt++) {
+            if (cur.getStatusBeforeDelete() == null || Boolean.TRUE.equals(cur.getModeratorHold())) {
+                throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
+            }
+            Instant now = Instant.now();
+            java.util.Map<String, Object> set = new java.util.LinkedHashMap<>();
+            set.put("status", cur.getStatusBeforeDelete());
+            set.put("status_before_delete", null);
+            set.put("deleted_at", null);
+            set.put("purge_after", null);
+            set.put("updated_at", now);
+            set.put("version", version(cur) + 1);
+            Instant deletedAt = cur.getDeletedAt();
+            if (postLwt.update(postId, cur.getVersion(), DELETED, set)) {
+                ak.dev.nibras.app.post.actions.PostLwt.applyTo(cur, set);
+                afterRestore(cur, deletedAt);
+                if (audit != null) audit.record(postId, actorId, ak.dev.nibras.app.post.actions.PostActionAudit.RESTORE, List.of());
+                log.info("[POST] restored {} (author={})", postId, actorId);
+                return cur;
+            }
+            if (attempt >= 3) throw versionConflict(null, version(cur));
+            cur = postByIdRepo.findById(postId).orElse(null);
+            if (cur == null) throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
+            if (!DELETED.equals(cur.getStatus())) return cur;             // a double tap: the other request restored it
+        }
+    }
+
+    private void afterRestore(PostByIdEntity c, Instant deletedAt) {
+        UUID postId = c.getId();
+        boolean limited = Boolean.TRUE.equals(c.getLimited());
+        String cover = coverMedia(c);
+        try {
+            postByAuthorRepo.save(PostByAuthorEntity.builder().authorId(c.getAuthorId()).createdAt(c.getCreatedAt()).postId(postId)
+                    .postType(c.getPostType()).visibility(c.getVisibility())
+                    .textPreview(limited ? null : preview(c.getTextContent())).mediaUrl(cover).build());
+            if ("REEL".equalsIgnoreCase(c.getPostType())) {
+                reelsByDayRepo.save(ReelsByDayEntity.builder().dayBucket(dayBucket(c.getCreatedAt())).createdAt(c.getCreatedAt())
+                        .postId(postId).authorId(c.getAuthorId()).textPreview(limited ? null : preview(c.getTextContent())).mediaUrl(cover).build());
+            }
+        } catch (Exception e) {
+            log.warn("[POST] feed rows of restored {} not re-written ({})", postId, e.getClass().getSimpleName());
+        }
+        try { postTopicIndex.add(c); } catch (Exception e) { log.warn("[POST] topic index of restored {} failed ({})", postId, e.getClass().getSimpleName()); }
+        try { postSearchService.indexAsync(c); }
+        catch (Exception e) { log.warn("[POST] search index of restored {} failed ({})", postId, e.getClass().getSimpleName()); }
+        if (!limited) {
             try {
-                realtimePublisher.publish(postId, ak.dev.nibras.app.post.realtime.PostRealtimeEvent.builder()
-                        .eventType(ak.dev.nibras.app.post.realtime.PostRealtimeEventType.POST_DELETED)
-                        .postId(postId)
-                        .actorId(canonical.getAuthorId())
-                        .build());
-            } catch (Exception e) {
-                log.debug("[POST] POST_DELETED broadcast failed for {}: {}", postId, e.getMessage());
-            }
+                // old and new text are the same: nothing is cleared, the tag rows and counters come back once, and nobody is pinged again
+                hashtagService.reindexEntitiesForPost(postId, c.getAuthorId(), c.getPostType(), c.getTextContent(), c.getTextContent(), c.getCreatedAt(), cover);
+            } catch (Exception e) { log.warn("[POST] tags of restored {} not re-indexed ({})", postId, e.getClass().getSimpleName()); }
         }
-
-        final PostByIdEntity snapshot = canonical;
-        taskExecutor.execute(() -> cascadeDelete(postId, snapshot));
-
-        log.info("[POST] soft-deleted {} (author={}); cascade running async",
-                postId, canonical.getAuthorId());
-        return true;
+        try {
+            if (c.getAuthorId() != null && deletedAt != null) deletedIndex.deleteRow(c.getAuthorId(), deletedAt, postId);
+            purgeQueue.cancel(postId);
+        } catch (Exception e) { log.warn("[POST] recently-deleted rows of {} not removed ({})", postId, e.getClass().getSimpleName()); }
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+        evictUserStats(c.getAuthorId());
+        if (lifecycleEvents != null) lifecycleEvents.restored(postId, c.getAuthorId(), version(c));
     }
 
-    /**
-     * Background sweep of every child table of a deleted post. Best-effort
-     * per step — a failing sub-delete is logged and skipped, since read paths
-     * join through posts_by_id (already gone) and tolerate orphans.
-     */
-    private void cascadeDelete(UUID postId, PostByIdEntity canonical) {
-        // 1. Comments — walk the partition once so we can fan out to each
-        //    comment's child tables before wiping the parent partition.
-        try {
-            List<CommentByPostEntity> comments = commentByPostRepo.findAllForPost(postId);
-            for (CommentByPostEntity c : comments) {
-                UUID commentId = c.getCommentId();
-                if (commentId == null) continue;
-                try { commentReactionRepo.deleteAllForComment(commentId); }
-                catch (Exception e) { log.warn("[POST] comment reactions cleanup failed comment={}: {}", commentId, e.getMessage()); }
-                try { replyByCommentRepo.deleteAllUnder(commentId); }
-                catch (Exception e) { log.warn("[POST] replies cleanup failed comment={}: {}", commentId, e.getMessage()); }
-                try { commentCounterRepo.deleteByCommentId(commentId); }
-                catch (Exception e) { log.warn("[POST] comment counter cleanup failed comment={}: {}", commentId, e.getMessage()); }
-            }
-        } catch (Exception e) {
-            log.warn("[POST] comment scan failed for {}: {}", postId, e.getMessage());
+    /** "Delete forever": only for a post already in Recently deleted; see {@link ak.dev.nibras.app.post.actions.PostPurgeService#deleteForever}. */
+    public void deleteForever(UUID postId, UUID actorId) {
+        PostByIdEntity cur = postByIdRepo.findById(postId)
+                .orElseThrow(() -> new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId));
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requirePurge(actorId, cur.getAuthorId());
+        if (!DELETED.equals(cur.getStatus())) {
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(cur.getStatus());
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);   // a live post is not in the list
         }
-        try { commentByPostRepo.deleteAllForPost(postId); }
-        catch (Exception e) { log.warn("[POST] comments partition delete failed for {}: {}", postId, e.getMessage()); }
-
-        // 2. Save fan-out — drain the per-post save list so we can clean the
-        //    matching saves_by_user rows for everyone who saved this post.
-        try {
-            List<SaveLookupEntity> saves = saveLookupRepo.findAllByPostId(postId);
-            for (SaveLookupEntity s : saves) {
-                if (s.getUserId() == null || s.getCreatedAt() == null) continue;
-                try { saveByUserRepo.delete(s.getUserId(), s.getCreatedAt(), postId); }
-                catch (Exception e) { log.warn("[POST] saves_by_user cleanup failed user={}: {}", s.getUserId(), e.getMessage()); }
-            }
-        } catch (Exception e) {
-            log.warn("[POST] save fan-out scan failed for {}: {}", postId, e.getMessage());
-        }
-        try { saveLookupRepo.deleteAllForPost(postId); }
-        catch (Exception e) { log.warn("[POST] save-lookup partition delete failed for {}: {}", postId, e.getMessage()); }
-
-        // 3. Reactions / views / shares / media — partition-level deletes.
-        try { reactionByPostRepo.deleteAllForPost(postId); }
-        catch (Exception e) { log.warn("[POST] reactions partition delete failed for {}: {}", postId, e.getMessage()); }
-        try { viewByPostRepo.deleteAllForPost(postId); }
-        catch (Exception e) { log.warn("[POST] views partition delete failed for {}: {}", postId, e.getMessage()); }
-        try { shareByPostRepo.deleteAllForPost(postId); }
-        catch (Exception e) { log.warn("[POST] shares partition delete failed for {}: {}", postId, e.getMessage()); }
-        try { mediaByPostRepo.deleteAllFor(postId); }
-        catch (Exception e) { log.warn("[POST] media partition delete failed for {}: {}", postId, e.getMessage()); }
-
-        // 3b. Stored media objects — pipeline assets delete all their renditions
-        //     via the media.delete queue; legacy rows derive the object key from
-        //     the proxy URL. (Fixes the pre-pipeline leak where a deleted post's
-        //     R2 objects were never removed.)
-        try { deleteStoredMedia(canonical); }
-        catch (Exception e) { log.warn("[POST] stored media delete failed for {}: {}", postId, e.getMessage()); }
-
-        // 4. post_counters row.
-        try { postCounterRepo.deleteByPostId(postId); }
-        catch (Exception e) { log.warn("[POST] post counter delete failed for {}: {}", postId, e.getMessage()); }
-
-        // 5. Hashtag fan-out + notifications. (Canonical row, profile-feed
-        //    row and the ES entry were already removed synchronously.)
-        try {
-            hashtagService.clearEntitiesForPost(
-                    postId, canonical.getTextContent(), canonical.getCreatedAt());
-        } catch (Exception e) {
-            log.warn("[POST] hashtag cleanup failed for {}: {}", postId, e.getMessage());
-        }
-
-        try { notificationRepo.deleteAllByResourceId(postId); }
-        catch (Exception e) { log.warn("[POST] notification cleanup failed for {}: {}", postId, e.getMessage()); }
-
-        log.info("[POST] cascade complete for {} (author={})", postId, canonical.getAuthorId());
+        if (cur.getStatusBeforeDelete() == null) return;                    // purged already (or hidden for the moderators): idempotent
+        purger.deleteForever(cur, Instant.now());
     }
 
-    /**
-     * Queue deletion of every stored object this post owned: assets by id
-     * (renditions + rows), legacy entries by the key derived from their proxy
-     * URL. The thumbnail rides along for legacy posts; pipeline posters live
-     * under their asset and go with it.
-     */
-    private void deleteStoredMedia(PostByIdEntity canonical) {
-        List<String> urls = canonical.getMediaUrls();
-        List<String> ids = canonical.getMediaIds();
-        if (urls != null) {
-            for (int i = 0; i < urls.size(); i++) {
-                String rawId = ids != null && i < ids.size() ? ids.get(i) : null;
-                if (rawId != null && !rawId.isBlank()) {
-                    try {
-                        mediaIngest.deleteAsset(UUID.fromString(rawId));
-                        continue;
-                    } catch (IllegalArgumentException ignored) {
-                        // fall through to key-derived delete
-                    }
-                }
-                mediaIngest.deleteByStorageKey(keyFromProxyUrl(urls.get(i)));
-            }
+    /** One page of Recently deleted; {@code next} is the cursor of the following page, null at the end. */
+    public record DeletedPage(List<PostByIdEntity> items, Instant next) { }
+
+    /** The owner's Recently deleted, newest deletion first. Rows whose post is no longer a restorable DELETED one are skipped. */
+    public DeletedPage recentlyDeleted(UUID authorId, Instant cursor, int pageSize) {
+        List<ak.dev.nibras.app.post.cassandra.entity.DeletedPostByAuthorEntity> rows = cursor == null
+                ? deletedIndex.firstPage(authorId, pageSize) : deletedIndex.nextPage(authorId, cursor, pageSize);
+        List<PostByIdEntity> out = new ArrayList<>(rows.size());
+        for (var row : rows) {
+            PostByIdEntity p = postByIdRepo.findById(row.getPostId()).orElse(null);
+            if (p == null || !DELETED.equals(p.getStatus()) || p.getStatusBeforeDelete() == null
+                    || Boolean.TRUE.equals(p.getModeratorHold()) || !authorId.equals(p.getAuthorId())) continue;
+            out.add(p);
         }
-        // Legacy poster thumbnails were separate posts/media objects.
-        if ((ids == null || ids.isEmpty()) && canonical.getThumbnailUrl() != null) {
-            mediaIngest.deleteByStorageKey(keyFromProxyUrl(canonical.getThumbnailUrl()));
-        }
+        Instant next = rows.size() >= pageSize && !rows.isEmpty() ? rows.get(rows.size() - 1).getDeletedAt() : null;
+        return new DeletedPage(out, next);
     }
 
     /** {@code …/api/v1/media/{key}} → {@code key}; null for foreign URLs. */
@@ -861,30 +1017,42 @@ public class CassandraPostService {
     ) {}
 
     /**
-     * Partial-update payload for {@link #editPost}. Every field is nullable;
-     * a {@code null} field is left untouched on the existing post.
+     * What an edit may change (docs/post-actions/DESIGN.md). Every field is nullable; a {@code null} field is left untouched.
+     * There is deliberately NO media list here: a post's photos and video can never be replaced, only one photo removed
+     * ({@link #removeMediaId}) or the cover picked ({@link #coverUrl}, a picture the author owns).
      *
-     * <p>{@link #textContent} accepts the JSON keys {@code textContent},
-     * {@code text}, {@code content}, or {@code body} — frontends differ on
-     * naming and Jackson would otherwise silently drop a mismatch and leave
-     * the post text unchanged. Same idea for {@link #mediaUrls} accepting
-     * {@code media}/{@code images}.</p>
+     * <p>{@link #textContent} accepts the JSON keys {@code textContent}, {@code text}, {@code content}, {@code body} and
+     * {@code caption}; the strict per-type check of what a client may send lives in {@code PostEditPolicy}.</p>
      */
     public record EditPostCommand(
-            @com.fasterxml.jackson.annotation.JsonAlias({"text", "content", "body"})
+            @com.fasterxml.jackson.annotation.JsonAlias({"text", "content", "body", "caption"})
             String textContent,
             String visibility,
-            String audioTrackUrl,
-            String audioTrackName,
             String locationName,
             Double locationLat,
             Double locationLng,
-            @com.fasterxml.jackson.annotation.JsonAlias({"media", "images"})
-            List<String> mediaUrls,
-            List<String> mediaTypes,
+            /** {@code true}: remove the place from the post. */
+            Boolean clearLocation,
             /** Move the post to another topic. */
             Integer topicId,
             /** {@code true}: take the post out of its topic. */
-            Boolean clearTopic
-    ) {}
+            Boolean clearTopic,
+            /** One photo of a post with several: its media id (or, for an old post without ids, its URL). Never the last one. */
+            String removeMediaId,
+            /** The cover picture (video, reel): an image the author owns. */
+            String coverUrl,
+            /** The {@code If-Match} version the client edited; null = last write wins. */
+            Long expectedVersion
+    ) {
+        /** A caption-only edit (the reel PATCH). */
+        public static EditPostCommand caption(String text) {
+            return new EditPostCommand(text, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        /** The same command carrying the client's {@code If-Match} version. */
+        public EditPostCommand withExpectedVersion(Long v) {
+            return new EditPostCommand(textContent, visibility, locationName, locationLat, locationLng, clearLocation,
+                    topicId, clearTopic, removeMediaId, coverUrl, v);
+        }
+    }
 }

@@ -64,6 +64,14 @@ public interface CommentByPostRepository extends CassandraRepository<CommentByPo
                   @Param("commentId") UUID commentId,
                   @Param("text") String text);
 
+    /** Edit / delete own posts: the time of the author's last edit (the "Edited" label). */
+    @Query("UPDATE comments_by_post SET edited_at = :at " +
+           "WHERE post_id = :postId AND created_at = :createdAt AND comment_id = :commentId")
+    void setEditedAt(@Param("postId") UUID postId,
+                     @Param("createdAt") Instant createdAt,
+                     @Param("commentId") UUID commentId,
+                     @Param("at") Instant at);
+
     /**
      * Flips the automated-moderation flag without touching the body. A NULL
      * status is the cleared state — the hydrator reads null as "predates

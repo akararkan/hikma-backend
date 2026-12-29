@@ -196,7 +196,7 @@ class AccountErasureIT {
         ChatMediaLifecycle chat = mock(ChatMediaLifecycle.class);
 
         ErasureSteps cfg = new ErasureSteps();
-        List<AccountErasure.Step> steps = List.of(cfg.searchDeindexStep(jdbc), cfg.chatLiveStep(chat), cfg.searchEraseStep(jdbc, logs, posts),
+        List<AccountErasure.Step> steps = List.of(cfg.searchDeindexStep(jdbc), cfg.chatLiveStep(chat), cfg.searchEraseStep(jdbc, logs, posts, null),
                 cfg.feedEraseStep(jdbc), cfg.mediaEraseStep(jdbc, deletes), cfg.moderationEraseStep(jdbc), cfg.chatEraseStep(jdbc, chat));
         AccountErasureOrchestrator o = orchestrator(steps);
 

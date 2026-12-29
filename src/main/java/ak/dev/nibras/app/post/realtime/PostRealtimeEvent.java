@@ -55,6 +55,9 @@ public class PostRealtimeEvent {
     private String textContent;
     /** Text moderation v2: the text was limited; a live client folds it. Null otherwise (omitted from the JSON). */
     private Boolean limited;
+    /** POST_UPDATED / POST_RESTORED: the post's new version, so a client can tell its own copy is stale. No text travels with it. */
+    private Long version;
+
     private String mediaUrl;
     private String mediaType;
     private String mediaThumbnailUrl;

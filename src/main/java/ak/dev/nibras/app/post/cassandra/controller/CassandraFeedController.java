@@ -100,6 +100,8 @@ public class CassandraFeedController {
     private final ak.dev.nibras.app.admin.analytics.AnalyticsEventService analyticsEvents;
     /** Per-user write throttling; fail-open if Redis is down. */
     private final RateLimiter              rateLimiter;
+    /** Edit / delete own posts (docs/post-actions/): the strict PATCH, the idempotent soft delete. */
+    private final ak.dev.nibras.app.post.actions.PostActionsService postActions;
 
     /** Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md): a non-follower gets 404 for a private account's post. */
     private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
@@ -134,13 +136,28 @@ public class CassandraFeedController {
         return ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null);
     }
 
-    /** 404 when the post belongs to a private account the viewer may not see. A missing post passes (callers 404 it). */
+    /**
+     * 404 when the post belongs to a private account the viewer may not see, or is DELETED (its comments, replies, shares and links stay in
+     * the database for the 30 days of "Recently deleted" but must read as missing), or is held / removed by moderators (only its author
+     * and admins read those). A missing post passes (callers 404 it).
+     */
     private void requirePrivacyVisible(UUID postId) {
         PostByIdEntity post = postService.getById(postId);
         UUID viewer = currentViewer();
-        if (post != null && (!privateAccounts.canSee(viewer, post.getAuthorId()) || !inAudience(viewer, post))) {
+        if (post != null && (!readableStatus(post, viewer)
+                || !privateAccounts.canSee(viewer, post.getAuthorId()) || !inAudience(viewer, post))) {
             throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
         }
+    }
+
+    /** DELETED reads as missing for everybody; another non-published status is for the author and admins only (as the point read). */
+    private static boolean readableStatus(PostByIdEntity post, UUID viewer) {
+        String status = post.getStatus();
+        if (status == null || "PUBLISHED".equalsIgnoreCase(status)) return true;
+        if (CassandraPostService.DELETED.equals(status)) return false;
+        if (viewer != null && viewer.equals(post.getAuthorId())) return true;
+        var u = ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null);
+        return u != null && u.getRole() == ak.dev.nibras.app.user.enums.Role.ADMIN;
     }
     private final ak.dev.nibras.app.post.cassandra.service.PostMediaResolver mediaResolver;
 
@@ -379,47 +396,25 @@ public class CassandraFeedController {
     }
 
     /**
-     * Partial-update a post. Author-only.
+     * Edit a post. Author-only, strict (docs/post-actions/DESIGN.md).
      *
-     * <p>Every field on the body is optional — null leaves the existing
-     * value untouched. Broadcasts {@code POST_UPDATED} on the post's
-     * realtime channel so open viewers reconcile without a refetch.</p>
+     * <p>The body holds ONLY the fields the post's type allows ({@code caption|text}, {@code tags}, {@code mentions},
+     * {@code location}, {@code visibility}, {@code commentsOff}, {@code layout}, {@code removeMediaId}, {@code coverUrl}); a locked or
+     * unknown field answers {@code 400 FIELD_NOT_EDITABLE} with the field names and changes nothing. The photo or video file never
+     * changes. Optional header {@code If-Match: "<version>"}: a different version answers {@code 409 VERSION_CONFLICT}; without it the
+     * last write wins. A user id in the body is ignored. {@code 429} past 30 edits a minute. Answers the post with its new
+     * {@code version} (also as the {@code ETag}) and {@code editedAt}; followers are not notified, newly mentioned people are, once.</p>
      */
     @PatchMapping("/{id}")
     public ResponseEntity<PostResponse> editPost(@PathVariable UUID id,
-                                                 @RequestBody CassandraPostService.EditPostCommand body,
+                                                 @RequestBody com.fasterxml.jackson.databind.JsonNode body,
+                                                 @RequestHeader(value = "If-Match", required = false) String ifMatch,
                                                  @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
-        try {
-            PostByIdEntity updated = postService.editPost(id, user.getId(), body);
-            if (updated == null) return ResponseEntity.notFound().build();
-
-            // Realtime: notify every open viewer that the post body changed —
-            // but only when the post is actually servable. The realtime plane
-            // PUSHES, so it bypasses every read-path gate: broadcasting the body
-            // of a post that moderation is holding would ship un-cleared text
-            // straight into open clients while all REST reads correctly hide it.
-            // Skipping (rather than sending a null body) leaves viewers showing
-            // the previously approved text, which is not a leak; the applier
-            // re-broadcasts when the verdict clears.
-            boolean servable = updated.getStatus() == null
-                    || "PUBLISHED".equalsIgnoreCase(updated.getStatus());
-            if (servable) {
-                try {
-                    postRealtimeService.broadcast(id,
-                            ak.dev.nibras.app.post.realtime.PostRealtimeEvent.builder()
-                                    .eventType(ak.dev.nibras.app.post.realtime.PostRealtimeEventType.POST_UPDATED)
-                                    .postId(id)
-                                    .actorId(user.getId())
-                                    .textContent(updated.getTextContent())
-                                    .build());
-                } catch (Exception ignore) { /* realtime is best-effort */ }
-            }
-
-            return ResponseEntity.ok(hydrator.hydrate(updated));
-        } catch (SecurityException e) {
-            throw new ForbiddenException(PostMessages.ACCESS_FORBIDDEN_MSG);
-        }
+        PostResponse out = postActions.edit(user.getId(), id, body, ifMatch);
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok();
+        if (out != null && out.version() != null) ok.eTag(ak.dev.nibras.app.common.web.Versions.etag(out.version()));
+        return ok.body(out);
     }
 
     /**
@@ -429,7 +424,7 @@ public class CassandraFeedController {
     private void requireLivePost(UUID postId) {
         PostByIdEntity post = postService.getById(postId);
         UUID viewer = currentViewer();
-        if (post == null || CassandraPostService.DELETED.equals(post.getStatus())
+        if (post == null || CassandraPostService.DELETED.equals(post.getStatus()) || "REMOVED".equalsIgnoreCase(post.getStatus())
                 || !privateAccounts.canSee(viewer, post.getAuthorId())
                 || !inAudience(viewer, post)) {
             throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
@@ -437,21 +432,17 @@ public class CassandraFeedController {
     }
 
     /**
-     * Delete a post — only the author may delete their own post. The post is
-     * soft-deleted: it disappears for everyone, but its record stays (see
-     * {@link CassandraPostService#deletePost}).
+     * Delete a post — only the author may delete their own post (docs/post-actions/DESIGN.md). The post is soft-deleted: it
+     * disappears for everyone at once and lives 30 days in "Recently deleted" (restore, or delete forever). Idempotent: a post the
+     * author already deleted answers 204 again; an unknown one 404; somebody else's 403 (nothing changes); one a moderator removed or
+     * holds 403 (the author cannot destroy the evidence). 429 past 30 deletes a minute.
      */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deletePost(@PathVariable UUID id,
                                            @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
-        PostByIdEntity existing = postService.getById(id);
-        if (existing == null || CassandraPostService.DELETED.equals(existing.getStatus())) {
-            return ResponseEntity.notFound().build();
-        }
         // DELETE is the author's; an ADMIN removes content through POST /api/v1/admin/content/posts/{id}/remove (reason + audit).
-        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireDelete(user.getId(), existing.getAuthorId());
-        postService.deletePost(id);
+        postActions.delete(user.getId(), id);
         return ResponseEntity.noContent().build();
     }
 
@@ -482,7 +473,8 @@ public class CassandraFeedController {
 
         // A private account's post streams only to its owner and approved followers (after the token fallback,
         // so an EventSource-authenticated follower is recognised).
-        if (streamed != null && (!privateAccounts.canSee(viewerId, streamed.getAuthorId()) || !inAudience(viewerId, streamed))) {
+        if (streamed != null && (!readableStatus(streamed, viewerId)
+                || !privateAccounts.canSee(viewerId, streamed.getAuthorId()) || !inAudience(viewerId, streamed))) {
             throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", id);
         }
 

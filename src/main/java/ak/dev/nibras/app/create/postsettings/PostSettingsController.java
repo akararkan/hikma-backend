@@ -28,9 +28,11 @@ public class PostSettingsController {
     private final CassandraPostService posts;
     private final PostSettingsService settings;
     private final ObjectProvider<ReelDownloadService> downloads;
+    private final ak.dev.nibras.app.post.actions.PostActionsService actions;
 
-    public PostSettingsController(CassandraPostService posts, PostSettingsService settings, ObjectProvider<ReelDownloadService> downloads) {
-        this.posts = posts; this.settings = settings; this.downloads = downloads;
+    public PostSettingsController(CassandraPostService posts, PostSettingsService settings, ObjectProvider<ReelDownloadService> downloads,
+                                  ak.dev.nibras.app.post.actions.PostActionsService actions) {
+        this.posts = posts; this.settings = settings; this.downloads = downloads; this.actions = actions;
     }
 
     // ── download (only when the creator allows it) ───────────────────────────
@@ -68,11 +70,11 @@ public class PostSettingsController {
 
     @PatchMapping("/{id}/settings")
     @PreAuthorize("isAuthenticated()")
-    public PostSettingsService.Settings patch(@PathVariable UUID id, @RequestBody SettingsPatch body) {
-        PostByIdEntity post = owned(id);
+    public PostSettingsService.Settings patch(@PathVariable UUID id, @RequestBody SettingsPatch body,
+                                              @org.springframework.web.bind.annotation.RequestHeader(value = "If-Match", required = false) String ifMatch) {
         if (body == null) throw new ak.dev.nibras.app.common.exception.BadRequestException("Send the settings to change.", "SETTINGS_INVALID");
-        boolean reel = "REEL".equalsIgnoreCase(post.getPostType());
-        return settings.apply(id, post.getAuthorId(), reel, body.commentsOff(), body.hideLikeCount(), body.allowDownload());
+        // same guards as PATCH /posts/{id}: owner only, moderator lock, rate limit, If-Match, audit row and a new version
+        return actions.editSettings(viewer(), id, body.commentsOff(), body.hideLikeCount(), body.allowDownload(), ifMatch);
     }
 
     private PostByIdEntity owned(UUID id) {

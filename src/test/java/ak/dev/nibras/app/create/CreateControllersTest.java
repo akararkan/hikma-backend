@@ -85,7 +85,7 @@ class CreateControllersTest {
                 () -> new DraftController(mock(DraftService.class), new CreateProperties()).get(id),
                 () -> new DraftController(mock(DraftService.class), new CreateProperties()).list(null, null, 20),
                 () -> new CreatePreferencesController(mock(CreatePreferencesService.class)).get(),
-                () -> new PostLayoutController(mock(ak.dev.nibras.app.create.layout.PostLayoutService.class)).patch(id, null),
+                () -> new PostLayoutController(mock(ak.dev.nibras.app.post.actions.PostActionsService.class)).patch(id, null, null),
                 () -> new MediaProbeController(mock(MediaProbeService.class), new CreateProperties(), mock(RateLimiter.class)).probeDeclared(null));
         for (int i = 0; i < calls.size(); i++) {
             int n = i;

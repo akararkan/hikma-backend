@@ -311,7 +311,7 @@ public class CassandraCommentService {
             throw new BadRequestException(PostMessages.COMMENT_TOO_LONG_MSG.formatted(MAX_EDIT_LENGTH),
                     PostMessages.COMMENT_TOO_LONG);
         }
-        requireLivePost(meta.getPostId());
+        requireMutableThread(meta.getPostId());
 
         ModerationOutcome moderation = contentModeration.submitOrThrow(
                 ModerationSubmission.of(ModeratedEntityType.POST_COMMENT, commentId.toString(), authorId)
@@ -321,21 +321,25 @@ public class CassandraCommentService {
         // Pre-edit text so the mention scan only pings NEWLY added handles.
         String oldText;
         String marker = heldMarker(moderation);
+        java.time.Instant editedAt = java.time.Instant.now();
         if (Boolean.TRUE.equals(meta.getReply())) {
             oldText = replyRepo.findRow(meta.getParentId(), meta.getCreatedAt(), commentId)
                     .map(ReplyByCommentEntity::getTextContent).orElse(null);
             replyRepo.editText(meta.getParentId(), meta.getCreatedAt(), commentId, newText);
+            replyRepo.setEditedAt(meta.getParentId(), meta.getCreatedAt(), commentId, editedAt);
             replyRepo.setModerationStatus(meta.getParentId(), meta.getCreatedAt(), commentId, marker);
             replyRepo.setLimited(meta.getParentId(), meta.getCreatedAt(), commentId, limitedFlag(moderation));
         } else {
             oldText = commentRepo.findRow(meta.getPostId(), meta.getCreatedAt(), commentId)
                     .map(CommentByPostEntity::getTextContent).orElse(null);
             commentRepo.editText(meta.getPostId(), meta.getCreatedAt(), commentId, newText);
+            commentRepo.setEditedAt(meta.getPostId(), meta.getCreatedAt(), commentId, editedAt);
             commentRepo.setModerationStatus(meta.getPostId(), meta.getCreatedAt(), commentId, marker);
             commentRepo.setLimited(meta.getPostId(), meta.getCreatedAt(), commentId, limitedFlag(moderation));
         }
         meta.setModerationStatus(marker);
         meta.setLimited(limitedFlag(moderation));
+        meta.setEditedAt(editedAt);
         lookupRepo.save(meta);
 
         if (moderation.held()) {
@@ -406,9 +410,9 @@ public class CassandraCommentService {
         if (!meta.getAuthorId().equals(authorId)) {
             throw new SecurityException(PostMessages.NOT_AUTHOR_MSG);
         }
-        // A deleted post's thread is swept by its own cascade; decrementing its (already deleted) counters here would
-        // re-create them below zero.
-        requireLivePost(meta.getPostId());
+        // Under a deleted post the thread is frozen (it comes back whole on a restore); under a post a moderator removed it is
+        // evidence: the author cannot delete their comment there.
+        requireMutableThread(meta.getPostId());
 
         if (Boolean.TRUE.equals(meta.getReply())) {
             replyRepo.hardDelete(meta.getParentId(), meta.getCreatedAt(), commentId);
@@ -460,6 +464,21 @@ public class CassandraCommentService {
     private CommentLookupEntity requireLookup(UUID commentId) {
         return lookupRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException(PostMessages.COMMENT_NOT_FOUND_MSG.formatted(commentId)));
+    }
+
+    /**
+     * Edit / delete of a comment or reply: 404 when its post is gone or soft-deleted (the thread is frozen and comes back on a
+     * restore), and refused (403 POST_LOCKED_BY_MODERATION) while a moderator removed or holds the post (evidence stays).
+     */
+    private void requireMutableThread(UUID postId) {
+        if (postId == null) return;
+        PostByIdEntity post = postRepo.findById(postId).orElse(null);
+        if (post == null || CassandraPostService.DELETED.equals(post.getStatus())) {
+            throw new ResourceNotFoundException("Post", "id", postId);
+        }
+        if ("REMOVED".equalsIgnoreCase(post.getStatus())) {
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(post.getStatus());
+        }
     }
 
     /** 404 when the comment's post is gone or soft-deleted: its thread takes no more writes. One point read. */

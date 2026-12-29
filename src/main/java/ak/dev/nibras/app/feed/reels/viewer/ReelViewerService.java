@@ -448,11 +448,26 @@ public class ReelViewerService {
     // ═════════════════════════════════════════════════════════════════════════
 
     public ReelCard patch(UUID viewer, UUID reelId, ReelPatch req) {
+        return patch(viewer, reelId, req, null);
+    }
+
+    /**
+     * Edit a reel. The caption and the cover go through the SAME service as a post edit (docs/post-actions/): moderation again,
+     * a version that moves ({@code expectedVersion} = the {@code If-Match} header: a different one is 409), an audit row, a
+     * POST_UPDATED event, and a cover that must be a picture the author owns. A reel that moderators hold or removed cannot be
+     * edited by its creator at all. 30 edits a minute per account (shared with post edits).
+     */
+    public ReelCard patch(UUID viewer, UUID reelId, ReelPatch req, Long expectedVersion) {
         UUID creator = requireOwner(viewer, reelId);
+        rateLimiter.check("post-edit", viewer, 30, Duration.ofMinutes(1));
+        PostByIdEntity live = postService.getById(reelId);
+        if (live != null) ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(live.getStatus());
         if (req == null) return get(viewer, reelId);
-        if (req.caption() != null) {
-            postService.editPost(reelId, viewer, new CassandraPostService.EditPostCommand(req.caption(), null, null, null,
-                    null, null, null, null, null, null, null));
+        String cover = req.coverUrl() == null ? null : req.coverUrl().strip();
+        boolean coverGiven = cover != null && !cover.isEmpty();
+        if (req.caption() != null || coverGiven) {
+            postService.editPost(reelId, viewer, new CassandraPostService.EditPostCommand(req.caption(), null, null, null, null, null,
+                    null, null, null, coverGiven ? cover : null, expectedVersion));
             meta.markEdited(reelId, creator, Instant.now());     // publishedAt is never touched (spec §4.1)
         }
         String policy = null;
@@ -474,17 +489,11 @@ public class ReelViewerService {
                     .map(w -> w.length() > 64 ? w.substring(0, 64) : w).distinct()
                     .limit(props.getComments().getMaxRestrictedWords()).toList();
         }
-        String cover = req.coverUrl() == null ? null : req.coverUrl().strip();
-        if (cover != null && !cover.isEmpty() && !(cover.startsWith("https://") || cover.startsWith("http://") || cover.startsWith("/"))) {
-            throw new ReelViewerException(HttpStatus.BAD_REQUEST, "COVER_INVALID", "The cover must be an uploaded image.");
-        }
         boolean settingsChanged = policy != null || share != null || remix != null || download != null || words != null
-                || req.hideLikeCounts() != null || (cover != null && !cover.isEmpty());
+                || req.hideLikeCounts() != null;
         if (settingsChanged) {
-            meta.updateSettings(reelId, creator, cover == null || cover.isEmpty() ? null : cover, req.hideLikeCounts(),
-                    policy, share, remix, download, words);
+            meta.updateSettings(reelId, creator, null, req.hideLikeCounts(), policy, share, remix, download, words);   // the cover was handled by the edit above
             if (Boolean.FALSE.equals(download)) safe(() -> downloadRevoked(reelId));
-            if (cover != null && !cover.isEmpty()) meta.markEdited(reelId, creator, Instant.now());
         }
         return get(viewer, reelId);
     }
@@ -520,13 +529,20 @@ public class ReelViewerService {
         meta.setArchived(reelId, creator, on);
     }
 
-    /** Delete everywhere at once: the post deletion removes it from feeds, search and tags; viewer rows go too. */
+    /**
+     * Delete a reel: the same soft delete as any post (docs/post-actions/): it disappears from feeds, search, tags and the reels list at
+     * once, lives 30 days in Recently deleted and is restored whole (its viewer rows, translations and settings are kept until the
+     * purge). Idempotent: deleting a reel that is already deleted is a success again. A reel that moderators hold or removed is not the
+     * creator's to delete (403).
+     */
     public void delete(UUID viewer, UUID reelId) {
-        requireOwner(viewer, reelId);
-        postService.deletePost(reelId);
-        safe(() -> downloadRevoked(reelId));                  // watermarked copies go with the reel
-        safe(() -> jdbc.update("DELETE FROM reel_translations WHERE reel_id = :r", new MapSqlParameterSource("r", reelId)));
-        safe(() -> meta.delete(reelId));
+        if (viewer == null) throw new ReelViewerException(HttpStatus.UNAUTHORIZED, "AUTH_REQUIRED", "Sign in to continue.");
+        rateLimiter.check("post-delete", viewer, 30, Duration.ofMinutes(1));
+        PostByIdEntity p = postService.getById(reelId);
+        if (p == null || !"REEL".equalsIgnoreCase(p.getPostType())) throw ReelViewerException.unavailable();
+        if (!viewer.equals(p.getAuthorId())) throw ReelViewerException.notOwner();
+        postService.deletePost(reelId, viewer);
+        safe(() -> downloadRevoked(reelId));                  // watermarked copies stop being served while it is deleted
     }
 
     public Insights insights(UUID viewer, UUID reelId) {

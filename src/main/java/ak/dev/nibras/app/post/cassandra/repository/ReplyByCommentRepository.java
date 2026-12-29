@@ -31,6 +31,14 @@ public interface ReplyByCommentRepository extends CassandraRepository<ReplyByCom
                                                      @Param("createdAt") Instant createdAt,
                                                      @Param("replyId") UUID replyId);
 
+    /** Edit / delete own posts: the time of the author's last edit (the "Edited" label). */
+    @Query("UPDATE replies_by_comment SET edited_at = :at " +
+           "WHERE parent_id = :parentId AND created_at = :createdAt AND reply_id = :replyId")
+    void setEditedAt(@Param("parentId") UUID parentId,
+                     @Param("createdAt") Instant createdAt,
+                     @Param("replyId") UUID replyId,
+                     @Param("at") Instant at);
+
     @Query("UPDATE replies_by_comment SET text_content = :text, is_edited = true " +
            "WHERE parent_id = :parentId AND created_at = :createdAt AND reply_id = :replyId")
     void editText(@Param("parentId") UUID parentId,

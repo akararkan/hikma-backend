@@ -44,4 +44,6 @@ public class CommentLookupEntity {
     @Column("moderation_status") private String moderationStatus;
     /** Text moderation v2: the text is "limited" (delivered, but kept out of previews, search and guests). NULL = not limited, also for every older row. */
     @Column("limited") private Boolean limited;
+    /** Edit / delete own posts: when the author last edited the text (NULL = never). */
+    @Column("edited_at") private Instant editedAt;
 }

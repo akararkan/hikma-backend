@@ -232,7 +232,7 @@ class ReelViewerServiceTest {
         assertThatThrownBy(() -> svc.patch(viewer, reel, new ReelPatch("x", null, null, null, null)))
                 .hasFieldOrPropertyWithValue("errorCode", "NOT_REEL_OWNER");
         assertThatThrownBy(() -> svc.delete(viewer, reel)).hasFieldOrPropertyWithValue("errorCode", "NOT_REEL_OWNER");
-        verify(posts, never()).deletePost(any());
+        verify(posts, never()).deletePost(any(), any());
     }
 
     @Test
@@ -291,5 +291,62 @@ class ReelViewerServiceTest {
         visible();
         assertThatThrownBy(() -> svc.patch(creator, reel, new ReelPatch(null, null, null, new PermissionsPatch("SOMETIMES", null, null), null)))
                 .hasFieldOrPropertyWithValue("errorCode", "PERMISSION_INVALID");
+    }
+
+    // ── edit / delete own posts: the reel goes through the same rules as any post ──────────────────────────────────
+
+    @Test
+    void aCaptionAndACoverTravelInOneEditWithTheIfMatchVersion() {
+        visible();
+        svc.patch(creator, reel, new ReelPatch("new caption", "/api/v1/media/c/mine.webp", null, null, null), 7L);
+        var cmd = org.mockito.ArgumentCaptor.forClass(CassandraPostService.EditPostCommand.class);
+        verify(posts, times(1)).editPost(eq(reel), eq(creator), cmd.capture());
+        assertThat(cmd.getValue().textContent()).isEqualTo("new caption");
+        assertThat(cmd.getValue().coverUrl()).isEqualTo("/api/v1/media/c/mine.webp");
+        assertThat(cmd.getValue().expectedVersion()).isEqualTo(7L);
+        // the cover is validated (an asset the creator owns) inside the post edit, never by a bare https:// prefix here
+        verify(meta, never()).updateSettings(eq(reel), eq(creator), eq("/api/v1/media/c/mine.webp"), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aReelModeratorsHoldCannotBeEditedByItsCreator() {
+        PostByIdEntity held = posts.getById(reel);
+        held.setStatus("PENDING_REVIEW");
+        assertThatThrownBy(() -> svc.patch(creator, reel, new ReelPatch("x", null, null, null, null)))
+                .isInstanceOf(ak.dev.nibras.app.common.exception.ForbiddenException.class);
+        verify(posts, never()).editPost(any(), any(), any());
+    }
+
+    @Test
+    void editsAreRateLimitedPerAccount() {
+        visible();
+        svc.patch(creator, reel, new ReelPatch("x", null, null, null, null));
+        verify(limiter).check(eq("post-edit"), eq(creator), eq(30), any(Duration.class));
+    }
+
+    @Test
+    void deletingAReelIsTheSoftDeleteAndRepeatsAreFine() {
+        when(posts.deletePost(reel, creator)).thenReturn(CassandraPostService.DeleteOutcome.DELETED)
+                .thenReturn(CassandraPostService.DeleteOutcome.ALREADY_DELETED);
+        svc.delete(creator, reel);
+        PostByIdEntity gone = posts.getById(reel);
+        gone.setStatus("DELETED");
+        svc.delete(creator, reel);                                     // the creator of an already deleted reel: no 404
+        verify(posts, times(2)).deletePost(reel, creator);
+        verify(meta, never()).delete(any());                           // reel_meta stays until the purge, so a restore loses nothing
+        verify(limiter, times(2)).check(eq("post-delete"), eq(creator), eq(30), any(Duration.class));
+    }
+
+    @Test
+    void aStrangerOrAGuestCannotDeleteAReel() {
+        assertThatThrownBy(() -> svc.delete(viewer, reel)).hasFieldOrPropertyWithValue("errorCode", "NOT_REEL_OWNER");
+        assertThatThrownBy(() -> svc.delete(null, reel)).hasFieldOrPropertyWithValue("errorCode", "AUTH_REQUIRED");
+        verify(posts, never()).deletePost(any(), any());
+    }
+
+    @Test
+    void anUnknownReelAnswersUnavailable() {
+        UUID unknown = UUID.randomUUID();
+        assertThatThrownBy(() -> svc.delete(creator, unknown)).hasFieldOrPropertyWithValue("errorCode", "REEL_UNAVAILABLE");
     }
 }

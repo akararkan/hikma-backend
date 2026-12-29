@@ -607,16 +607,16 @@ class PublishJobServiceIT {
         JobView c = service.cancel(me, v.id());
         assertThat(c.state()).isEqualTo("CANCELLED");
         assertThat(c.finishedAt()).isNotNull();
-        verify(posts).deletePost(target);
+        verify(posts).purgeNow(target);
         assertThat(service.cancel(me, v.id()).state()).isEqualTo("CANCELLED");          // cancelling again is harmless
-        verify(posts, times(1)).deletePost(target);
+        verify(posts, times(1)).purgeNow(target);
     }
 
     @Test
     void cancellingBeforeAnythingWasCreatedTouchesNoTarget() {
         JobView v = create(me, "key-can-00002", image(1000));
         assertThat(service.cancel(me, v.id()).state()).isEqualTo("CANCELLED");
-        verify(posts, never()).deletePost(any());
+        verify(posts, never()).purgeNow(any());
         verify(targets, never()).create(any(), anyList());
     }
 

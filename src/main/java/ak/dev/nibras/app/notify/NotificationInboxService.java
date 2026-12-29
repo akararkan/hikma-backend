@@ -41,6 +41,11 @@ public class NotificationInboxService {
     private final NotificationService legacy;
     private final UserRepository users;
     private final NotificationRedisPublisher publisher;
+    /** Edit / delete own posts: resolves at read time whether the post a row points at is still there (optional so older wiring still builds). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.cassandra.repository.PostByIdRepository postRows;
+
+    static final String UNAVAILABLE_TEXT = "This post is no longer available.";
 
     // ── DTOs ────────────────────────────────────────────────────────────────
 
@@ -57,7 +62,22 @@ public class NotificationInboxService {
             // ── v2 ──
             String typeKey, String priority, String text, List<ActorView> actors, long actorCount,
             boolean seen, LocalDateTime seenAt, String route, String targetType, UUID targetId,
-            String thumbnailUrl, Actionable actionable) {}
+            String thumbnailUrl, Actionable actionable,
+            // additive: true when the post this row points at was deleted or removed (the text snippet is then never sent)
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Boolean unavailable) {
+        public Item(UUID id, NotificationType type, NotificationCategory category, String title, String body,
+                    UUID actorId, String actorUsername, String actorFullName, String actorProfileImage,
+                    long aggregateCount, UUID lastActorId, String lastActorUsername,
+                    UUID resourceId, String resourceType, String deepLink,
+                    boolean isRead, LocalDateTime readAt, LocalDateTime createdAt,
+                    String typeKey, String priority, String text, List<ActorView> actors, long actorCount,
+                    boolean seen, LocalDateTime seenAt, String route, String targetType, UUID targetId,
+                    String thumbnailUrl, Actionable actionable) {
+            this(id, type, category, title, body, actorId, actorUsername, actorFullName, actorProfileImage, aggregateCount, lastActorId,
+                    lastActorUsername, resourceId, resourceType, deepLink, isRead, readAt, createdAt, typeKey, priority, text, actors,
+                    actorCount, seen, seenAt, route, targetType, targetId, thumbnailUrl, actionable, null);
+        }
+    }
 
     public record Page(List<Item> items, String nextCursor, long unseen, long unread) {}
     public record Counts(long unseen, long unread) {}
@@ -109,9 +129,47 @@ public class NotificationInboxService {
         Map<UUID, User> byId = users.findActiveByIdIn(userIds).stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
         Set<UUID> seenIds = seenStore.seenAmong(me, rows.stream().map(NotificationEntity::getNotificationId).toList());
 
+        Set<UUID> gone = unavailablePosts(rows);
         List<Item> out = new ArrayList<>(rows.size());
-        for (NotificationEntity r : rows) out.add(toItem(r, byId, trails.getOrDefault(r.getNotificationId(), List.of()), seenIds, lang));
+        for (NotificationEntity r : rows) {
+            Item it = toItem(r, byId, trails.getOrDefault(r.getNotificationId(), List.of()), seenIds, lang);
+            out.add(r.getResourceId() != null && gone.contains(r.getResourceId()) ? unavailable(it) : it);
+        }
         return out;
+    }
+
+    /**
+     * Which of the posts / reels these rows point at are deleted, removed or gone, looked up now (one read per post of the page) so a
+     * deletion shows at once without rewriting any row. A lookup that fails marks nothing (the row is shown as before).
+     */
+    private Set<UUID> unavailablePosts(List<NotificationEntity> rows) {
+        if (postRows == null) return Set.of();
+        Set<UUID> ids = new LinkedHashSet<>();
+        for (NotificationEntity r : rows) {
+            if (r.getResourceId() != null && ("Post".equals(r.getResourceType()) || "Reel".equals(r.getResourceType()))) ids.add(r.getResourceId());
+        }
+        if (ids.isEmpty()) return Set.of();
+        Set<UUID> gone = new HashSet<>();
+        try {
+            Map<UUID, ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity> found = new HashMap<>();
+            for (var p : postRows.findAllById(ids)) found.put(p.getId(), p);
+            for (UUID id : ids) {
+                var p = found.get(id);
+                if (p == null || "DELETED".equalsIgnoreCase(p.getStatus()) || "REMOVED".equalsIgnoreCase(p.getStatus())) gone.add(id);
+            }
+        } catch (Exception e) {
+            log.debug("[NOTIF] post availability lookup skipped: {}", e.getClass().getSimpleName());
+            return Set.of();
+        }
+        return gone;
+    }
+
+    /** The row of a post that is gone: same actors and time, but no snippet, no thumbnail and a generic line. */
+    static Item unavailable(Item i) {
+        return new Item(i.id(), i.type(), i.category(), i.title(), UNAVAILABLE_TEXT, i.actorId(), i.actorUsername(), i.actorFullName(),
+                i.actorProfileImage(), i.aggregateCount(), i.lastActorId(), i.lastActorUsername(), i.resourceId(), i.resourceType(),
+                i.deepLink(), i.isRead(), i.readAt(), i.createdAt(), i.typeKey(), i.priority(), UNAVAILABLE_TEXT, i.actors(), i.actorCount(),
+                i.seen(), i.seenAt(), i.route(), i.targetType(), i.targetId(), null, null, Boolean.TRUE);
     }
 
     private Item toItem(NotificationEntity r, Map<UUID, User> byId, List<UUID> trailIds, Set<UUID> seenIds, String lang) {

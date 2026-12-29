@@ -45,6 +45,18 @@ public class CassandraMediaService {
         }
     }
 
+    /**
+     * {@link #requireAuthor} plus: a deleted post is gone (404) and one in the moderators' hands (REMOVED / held / REJECTED) is not the
+     * author's to change (403). Used by the one album change that is still allowed, removing a single item.
+     */
+    public void requireEditable(UUID postId, UUID actorId) {
+        requireAuthor(postId, actorId);
+        PostByIdEntity post = postByIdRepo.findById(postId)
+                .orElseThrow(() -> new ResourceNotFoundException("Post", "id", postId));
+        if ("DELETED".equals(post.getStatus())) throw new ResourceNotFoundException("Post", "id", postId);
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireNotLockedByModeration(post.getStatus());
+    }
+
     public MediaByPostEntity addMedia(UUID postId, int sortOrder, String mediaType,
                                        String url, String thumbnailUrl, String s3Key,
                                        Integer durationSeconds, Long fileSizeBytes,
@@ -63,7 +75,12 @@ public class CassandraMediaService {
         return repo.listFor(postId);
     }
 
+    /** Removes ONE album item, never the last (a post keeps at least one). */
     public void removeMedia(UUID postId, Integer sortOrder, UUID mediaId) {
+        if (repo.listFor(postId).size() <= 1) {
+            throw new ak.dev.nibras.app.common.exception.BadRequestException(
+                    "A post needs at least one photo. Delete the post instead.", "CANNOT_REMOVE_LAST_MEDIA");
+        }
         repo.delete(postId, sortOrder, mediaId);
     }
 

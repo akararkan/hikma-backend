@@ -34,6 +34,8 @@ public class ReplyByCommentEntity {
     @Column("media_url")    private String mediaUrl;
     @Column("is_deleted")   private Boolean deleted;
     @Column("is_edited")    private Boolean edited;
+    /** Edit / delete own posts: when the author last edited the text (NULL = never). */
+    @Column("edited_at")    private java.time.Instant editedAt;
 
     /** See {@link CommentByPostEntity#getModerationStatus()} — NULL reads as approved. */
     @Column("moderation_status") private String moderationStatus;

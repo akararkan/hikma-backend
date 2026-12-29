@@ -34,6 +34,8 @@ public class CommentByPostEntity {
     @Column("media_type")   private String mediaType;
     @Column("is_deleted")   private Boolean deleted;
     @Column("is_edited")    private Boolean edited;
+    /** Edit / delete own posts: when the author last edited the text (NULL = never). */
+    @Column("edited_at")    private java.time.Instant editedAt;
 
     /**
      * Automated-moderation state — {@code PENDING}/{@code IN_REVIEW}/{@code REJECTED}

@@ -96,3 +96,7 @@ databaseChangeLog:
       file: db/changelog/changes/046-text-moderation-wave-b.yaml
   - include:
       file: db/changelog/changes/047-text-moderation-review-fixes.yaml
+  - include:
+      file: db/changelog/changes/048-post-actions.yaml
+  - include:
+      file: db/changelog/changes/049-post-actions-review-fixes.yaml

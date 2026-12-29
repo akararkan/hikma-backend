@@ -1,0 +1,30 @@
+databaseChangeLog:
+  # Edit / delete own posts, review fixes (docs/post-actions/PHASE1_BACKEND.md "Review fixes"). ADDITIVE ONLY; 048 is not touched.
+  #   - post_purge_queue.checked_at: when the daily job last looked at a row, so rows postponed by an open report rotate to the back of
+  #     the queue instead of starving the rows behind them.
+  #   - post_cover_refs: which post chose which owned picture as its cover, so "Delete forever" removes a custom cover file but never one
+  #     that another post also uses. No text, ids only.
+  - changeSet:
+      id: 049-post-actions-review-fixes
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              ALTER TABLE post_purge_queue ADD COLUMN IF NOT EXISTS checked_at timestamptz;
+
+              CREATE TABLE IF NOT EXISTS post_cover_refs (
+                  post_id     uuid         NOT NULL,
+                  asset_id    uuid         NOT NULL,
+                  created_at  timestamptz  NOT NULL DEFAULT now(),
+                  PRIMARY KEY (post_id, asset_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_cover_refs_asset ON post_cover_refs (asset_id);
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP INDEX IF EXISTS idx_post_cover_refs_asset;
+              DROP TABLE IF EXISTS post_cover_refs;
+              ALTER TABLE post_purge_queue DROP COLUMN IF EXISTS checked_at;

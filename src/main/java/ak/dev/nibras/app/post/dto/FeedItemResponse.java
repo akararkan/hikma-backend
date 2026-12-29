@@ -63,8 +63,41 @@ public record FeedItemResponse(
         /** The like count is hidden from everyone but the author (the count above is then 0; likes still work). */
         Boolean likeCountHidden,
         /** The creator allows downloads of this post's video. */
-        Boolean allowDownload
+        Boolean allowDownload,
+        // ── Edit / delete own posts (docs/post-actions/DESIGN.md): additive; omitted from the JSON while null ──────────
+        /** When the author last changed the words, place or media set; null = never edited. */
+        Instant editedAt,
+        /** Bumped by every edit / delete / restore: the {@code If-Match} value of an edit. */
+        Long version,
+        /** True for the author only (the server still checks on every call). */
+        Boolean canEdit
 ) {
+
+    /** The shape before the edit fields (24 components): none of them set. */
+    public FeedItemResponse(UUID id, UUID authorId, AuthorSummary author,
+                            String entityType, String postType,
+                            String textPreview, String mediaUrl, String videoUrl,
+                            long reactionCount, long commentCount, long viewCount,
+                            long saveCount, long shareCount,
+                            boolean likedByMe, boolean savedByMe, Instant createdAt,
+                            String source, Double rankScore, String videoHlsUrl,
+                            PostLayoutDto layout, java.util.List<PostMediaDto> media,
+                            Boolean commentsOff, Boolean likeCountHidden, Boolean allowDownload) {
+        this(id, authorId, author, entityType, postType, textPreview, mediaUrl, videoUrl,
+             reactionCount, commentCount, viewCount, saveCount, shareCount,
+             likedByMe, savedByMe, createdAt, source, rankScore, videoHlsUrl,
+             layout, media, commentsOff, likeCountHidden, allowDownload, null, null, null);
+    }
+
+    /** Copy with the edit fields attached; {@code canEdit} is sent only when true. */
+    public FeedItemResponse withActions(Instant editedAt, Long version, boolean canEdit) {
+        return new FeedItemResponse(id, authorId, author, entityType, postType,
+                textPreview, mediaUrl, videoUrl,
+                reactionCount, commentCount, viewCount, saveCount, shareCount,
+                likedByMe, savedByMe, createdAt,
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload,
+                editedAt, version, canEdit ? Boolean.TRUE : null);
+    }
 
     /**
      * Legacy-shape constructor — every pre-ranking construction site
@@ -103,7 +136,7 @@ public record FeedItemResponse(
                 textPreview, mediaUrl, videoUrl,
                 reactionCount, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload, editedAt, version, canEdit);
     }
 
     /** Copy with the adaptive playback URL attached (null-safe no-op). */
@@ -113,7 +146,7 @@ public record FeedItemResponse(
                 textPreview, mediaUrl, videoUrl,
                 reactionCount, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, hlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
+                source, rankScore, hlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload, editedAt, version, canEdit);
     }
 
     /** Copy with the create-flow layout, per-item media fields and the creator's settings attached. */
@@ -123,7 +156,7 @@ public record FeedItemResponse(
                 textPreview, mediaUrl, videoUrl,
                 reactionCount, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload, editedAt, version, canEdit);
     }
 
     /** Copy for a viewer who may not see the like count: the count is 0 and {@code likeCountHidden} says why. */
@@ -132,6 +165,6 @@ public record FeedItemResponse(
                 textPreview, mediaUrl, videoUrl,
                 0L, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, videoHlsUrl, layout, media, commentsOff, Boolean.TRUE, allowDownload);
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, Boolean.TRUE, allowDownload, editedAt, version, canEdit);
     }
 }

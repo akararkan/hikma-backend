@@ -135,7 +135,10 @@ public class PostHydrator {
             if (live == null) { out.add(it); continue; }
             var s = settings.getOrDefault(live.getId(), ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings.DEFAULT);
             boolean hide = s.hideLikeCount() && (viewerId == null || !viewerId.equals(live.getAuthorId()));
-            FeedItemResponse e = it.withExtras(layoutOf(live), buildMedia(live, variants), s.commentsOff(), hide, s.allowDownload());
+            FeedItemResponse e = it.withExtras(layoutOf(live), buildMedia(live, variants), s.commentsOff(), hide, s.allowDownload())
+                    // edit / delete own posts: the "Edited" label, the If-Match version and the owner flag
+                    .withActions(live.getEditedAt(), live.getVersion() == null ? 0L : live.getVersion(),
+                            viewerId != null && viewerId.equals(live.getAuthorId()));
             out.add(hide ? e.withLikeCountHidden() : e);
         }
         return out;
@@ -200,6 +203,11 @@ public class PostHydrator {
         List<PostResponse> out = new ArrayList<>(rows.size());
         for (SaveByUserEntity r : rows) {
             PostByIdEntity p = postsById.get(r.getPostId());
+            // a post its author deleted (it is restorable for 30 days): the saved list keeps the slot as an "unavailable" card
+            if (p != null && CassandraPostService.DELETED.equals(p.getStatus())) {
+                out.add(PostResponse.unavailable(p.getId(), p.getPostType(), r.getCreatedAt()));
+                continue;
+            }
             if (p == null || !isServable(p) || hidden.contains(p.getAuthorId()) || unseen.contains(p.getId())) continue;
             out.add(buildPostResponse(
                     p,
@@ -532,7 +540,8 @@ public class PostHydrator {
                 c.getDeleted(),
                 c.getEdited(),
                 c.getCreatedAt())
-                .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId()));
+                .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId()))
+                .withEditedAt(c.getEditedAt());
     }
 
     @Transactional(readOnly = true)
@@ -562,7 +571,8 @@ public class PostHydrator {
                     c.getDeleted(),
                     c.getEdited(),
                     c.getCreatedAt())
-                    .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId())));
+                    .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId()))
+                    .withEditedAt(c.getEditedAt()));
         }
         return out;
     }
@@ -586,7 +596,8 @@ public class PostHydrator {
                 r.getDeleted(),
                 r.getEdited(),
                 r.getCreatedAt())
-                .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId()));
+                .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId()))
+                .withEditedAt(r.getEditedAt());
     }
 
     @Transactional(readOnly = true)
@@ -615,7 +626,8 @@ public class PostHydrator {
                     r.getDeleted(),
                     r.getEdited(),
                     r.getCreatedAt())
-                    .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId())));
+                    .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId()))
+                    .withEditedAt(r.getEditedAt()));
         }
         return out;
     }
@@ -682,7 +694,10 @@ public class PostHydrator {
                 settings.commentsOff(), hideLikes, settings.allowDownload(),
                 ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(
                         ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), p.getAuthorId()))
-                .withLimited(Boolean.TRUE.equals(p.getLimited()), viewerId != null && viewerId.equals(p.getAuthorId()));
+                .withLimited(Boolean.TRUE.equals(p.getLimited()), viewerId != null && viewerId.equals(p.getAuthorId()))
+                // edit / delete own posts: "Edited" label, the If-Match version, and the owner flag (the server still checks every call)
+                .withActions(p.getEditedAt(), p.getVersion() == null ? 0L : p.getVersion(),
+                        viewerId != null && viewerId.equals(p.getAuthorId()));
     }
 
     /** Create-flow layout (docs/create/CREATE_FLOW.md section 7.1); null for posts created before it. */

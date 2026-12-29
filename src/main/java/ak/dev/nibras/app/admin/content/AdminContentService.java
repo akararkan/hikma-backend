@@ -75,6 +75,10 @@ public class AdminContentService {
     private final AdminAuditor adminAuditor;
     private final NotificationService notificationService;
 
+    /** The one conditional writer of posts_by_id (a removal of a deleted post must not overwrite a purge that claimed the row). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.actions.PostLwt postLwt;
+
     public record AdminPostRow(UUID id, UUID authorId, String postType, String status,
                                String visibility, String textContent, List<String> mediaUrls,
                                Instant createdAt, Instant updatedAt,
@@ -127,6 +131,10 @@ public class AdminContentService {
         if ("REMOVED".equalsIgnoreCase(post.getStatus())) {
             return; // idempotent
         }
+        if ("DELETED".equalsIgnoreCase(post.getStatus())) {
+            takeDownDeletedPost(post, reason, reportId);
+            return;
+        }
         post.setStatus("REMOVED");
         post.setUpdatedAt(Instant.now());
         postByIdRepo.save(post);
@@ -149,11 +157,52 @@ public class AdminContentService {
                         + (reason != null && !reason.isBlank() ? " (" + reason + ")" : "") + ".");
     }
 
+    /**
+     * A moderator removal of a post its author already deleted (review H3): the post becomes REMOVED and stays, as evidence, so the
+     * author can no longer bring it back from Recently deleted and the purge job leaves it alone. Done in a lightweight transaction on
+     * the row's version, so it cannot overwrite a purge that claimed the row in the meantime. A post that is already being purged
+     * ({@code status_before_delete} cleared) has nothing left to keep and is left as it is.
+     */
+    private void takeDownDeletedPost(PostByIdEntity first, String reason, UUID reportId) {
+        UUID postId = first.getId();
+        if (postLwt == null) throw new IllegalStateException("post lwt not wired");
+        PostByIdEntity cur = first;
+        for (int attempt = 0; ; attempt++) {
+            if (!"DELETED".equalsIgnoreCase(cur.getStatus())) {
+                if ("REMOVED".equalsIgnoreCase(cur.getStatus())) return;                  // somebody else removed it first
+                throw new BadRequestException("This post changed while you were removing it. Try again.", "POST_CHANGED");
+            }
+            if (cur.getStatusBeforeDelete() == null) {
+                log.info("[ADMIN-CONTENT] post {} is already being purged; nothing to keep", postId);
+                return;
+            }
+            java.util.Map<String, Object> set = new java.util.LinkedHashMap<>();
+            set.put("status", "REMOVED");
+            set.put("status_before_delete", null);
+            set.put("updated_at", Instant.now());
+            set.put("version", (cur.getVersion() == null ? 0L : cur.getVersion()) + 1);
+            if (postLwt.update(postId, cur.getVersion(), "DELETED", set)) break;
+            if (attempt >= 3) throw new BadRequestException("This post changed while you were removing it. Try again.", "POST_CHANGED");
+            cur = requirePost(postId);
+        }
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+        moderationRecorder.decision("POST", postId.toString(), "ADMIN_POST_REMOVE", reason, reportId,
+                "type=" + first.getPostType() + ",authorDeleted=true");
+        adminAuditor.record(AuditOperation.UPDATE, "Post", postId, "ADMIN_POST_REMOVE", reason);
+        notifyAuthor(first.getAuthorId(), AdminContentMessages.NOTIF_POST_REMOVED_TITLE,
+                "A post of yours was removed for a policy violation"
+                        + (reason != null && !reason.isBlank() ? " (" + reason + ")" : "") + ".");
+    }
+
     public void restorePost(UUID postId) {
         PostByIdEntity post = requirePost(postId);
         if (!"REMOVED".equalsIgnoreCase(post.getStatus())) {
             throw new BadRequestException(AdminContentMessages.POST_NOT_REMOVED_MSG,
                     AdminContentMessages.POST_NOT_REMOVED);
+        }
+        if (post.getDeletedAt() != null) {
+            // the author had deleted it before the takedown: lifting the takedown must not bring back what its author deleted
+            throw new BadRequestException("The author deleted this post before it was removed, so it cannot be restored.", "POST_AUTHOR_DELETED");
         }
         post.setStatus("PUBLISHED");
         post.setUpdatedAt(Instant.now());

@@ -90,11 +90,21 @@ public class PostSettingsService {
                 .addValue("c", commentsOff).addValue("h", hideLikeCount).addValue("d", allowDownload));
         ReelMetaStore rm = reelMeta.getIfAvailable();
         if (reel && rm != null) {
-            rm.updateSettings(postId, authorId, null, hideLikeCount,
-                    commentsOff == null ? null : commentsOff ? "OFF" : "EVERYONE", null, null, allowDownload, null);
+            // turning comments back on only undoes an OFF: a reel limited to followers must not be opened to everyone by a "false"
+            String policy = commentsOff == null ? null : commentsOff ? "OFF" : (wasOff(rm, postId) ? "EVERYONE" : null);
+            rm.updateSettings(postId, authorId, null, hideLikeCount, policy, null, null, allowDownload, null);
         }
         if (Boolean.FALSE.equals(allowDownload)) revokeDownloads(postId);
         return get(postId);
+    }
+
+    private static boolean wasOff(ReelMetaStore rm, UUID postId) {
+        try {
+            ReelMetaStore.Meta m = rm.bulk(List.of(postId)).get(postId);
+            return m != null && m.commentsOff();
+        } catch (RuntimeException e) {
+            return true;       // cannot tell: keep the old behaviour (comments back on)
+        }
     }
 
     public void delete(UUID postId) {

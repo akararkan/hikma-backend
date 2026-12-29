@@ -474,6 +474,7 @@ PATCH,/api/v1/me/collections/{name},SaveCollectionController:53,authenticated (4
 GET,/api/v1/me/collections/{name}/items,SaveCollectionController:73,authenticated (401 in handler),
 PUT,/api/v1/me/collections/{name}/items/{postId},SaveCollectionController:67,authenticated (401 in handler),save
 DELETE,/api/v1/me/contacts,ContactController:60,authenticated (401 in handler),
+DELETE,/api/v1/me/posts/deleted/{id},PostTrashController:53,authenticated (401 in handler),
 PUT,/api/v1/me/contacts/consent,ContactController:36,authenticated (401 in handler),
 PUT,/api/v1/me/contacts/edges,ContactController:49,authenticated (401 in handler),
 POST,/api/v1/me/contacts/lookup,ContactController:54,authenticated (401 in handler),
@@ -482,6 +483,7 @@ GET,/api/v1/me/contacts/status,ContactController:31,authenticated (401 in handle
 GET,/api/v1/me/interests,InterestsController:25,authenticated (401 in handler),
 PUT,/api/v1/me/interests,InterestsController:30,authenticated (401 in handler),
 GET,/api/v1/me/onboarding,OnboardingController:32,authenticated (401 in handler),
+GET,/api/v1/me/posts/deleted,PostTrashController:43,authenticated (401 in handler),
 PUT,/api/v1/me/onboarding,OnboardingController:41,authenticated (401 in handler),
 GET,/api/v1/me/privacy/activity-sharing,FeedController:186,authenticated (401 in handler),
 PUT,/api/v1/me/privacy/activity-sharing,FeedController:189,authenticated (401 in handler),
@@ -595,9 +597,10 @@ POST,/api/v1/posts/suggestions/recompute,CassandraFeedController:693,authenticat
 POST,/api/v1/posts/suggestions/{candidateId}/dismiss,CassandraFeedController:718,authenticated (401 in handler),
 GET,/api/v1/posts/users/{userId}/reactions,CassandraFeedController:750,PUBLIC (no check),
 GET,/api/v1/posts/users/{userId}/saves,CassandraFeedController:987,PUBLIC (no check),
-DELETE,/api/v1/posts/{id},CassandraFeedController:444,authenticated (401 in handler),
+DELETE,/api/v1/posts/{id},CassandraFeedController:440,authenticated (401 in handler),
 GET,/api/v1/posts/{id},CassandraFeedController:355,PUBLIC (viewer optional),
-PATCH,/api/v1/posts/{id},CassandraFeedController:388,authenticated (401 in handler),
+PATCH,/api/v1/posts/{id},CassandraFeedController:408,authenticated (401 in handler),
+POST,/api/v1/posts/{id}/restore,PostTrashController:32,authenticated (401 in handler),
 POST,/api/v1/posts/{id}/comment,FeedController:286,authenticated (401 in handler),comment
 GET,/api/v1/posts/{id}/download,PostSettingsController:46,authenticated,
 POST,/api/v1/posts/{id}/download,PostSettingsController:39,authenticated,

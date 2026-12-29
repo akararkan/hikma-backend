@@ -41,9 +41,8 @@ public class CassandraMediaController {
                                       @RequestBody AddMediaRequest req,
                                       @AuthenticationPrincipal User user) {
         requireAuthenticatedAuthor(postId, user);
-        return mediaService.addMedia(postId, req.sortOrder(), req.mediaType(), req.url(),
-                req.thumbnailUrl(), req.s3Key(), req.durationSeconds(),
-                req.fileSizeBytes(), req.mimeType(), req.altText());
+        // A post's photos and video never change after publishing (docs/post-actions/): this call used to accept ANY url, i.e. swap a file.
+        throw mediaLocked();
     }
 
     @GetMapping
@@ -60,6 +59,7 @@ public class CassandraMediaController {
                                        @RequestParam Integer sortOrder,
                                        @AuthenticationPrincipal User user) {
         requireAuthenticatedAuthor(postId, user);
+        mediaService.requireEditable(postId, user.getId());
         mediaService.removeMedia(postId, sortOrder, mediaId);
         return ResponseEntity.noContent().build();
     }
@@ -70,8 +70,13 @@ public class CassandraMediaController {
                                               @RequestBody List<MediaByPostEntity> newOrder,
                                               @AuthenticationPrincipal User user) {
         requireAuthenticatedAuthor(postId, user);
-        mediaService.replaceAll(postId, newOrder);
-        return mediaService.listFor(postId);
+        // replace / reorder is the same file swap by another door: refused. Use PATCH /posts/{id} with removeMediaId to drop one photo.
+        throw mediaLocked();
+    }
+
+    private static ak.dev.nibras.app.common.exception.BadRequestException mediaLocked() {
+        return new ak.dev.nibras.app.common.exception.BadRequestException(
+                "The photos and video of a post cannot be changed.", "FIELD_NOT_EDITABLE", java.util.Map.of("fields", java.util.List.of("media")));
     }
 
     private void requireAuthenticatedAuthor(UUID postId, User user) {

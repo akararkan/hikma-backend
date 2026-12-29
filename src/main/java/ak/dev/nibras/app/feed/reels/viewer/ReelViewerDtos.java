@@ -83,21 +83,33 @@ public final class ReelViewerDtos {
                               List<String> tags, List<Mention> mentions, Sound sound, Media media,
                               CountsVisible countsVisible, Viewer viewer, Permissions permissions, Social social,
                               FeaturedComment featuredComment, RepostedBy repostedBy, OwnerStatus ownerStatus,
-                              RemixOf remixOf, ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities) {
+                              RemixOf remixOf, ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities,
+                              // edit / delete own posts: additive, omitted from the JSON while null
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Long version,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Boolean canEdit) {
+        /** The shape before the edit fields. */
+        public ReelItemExt(UUID id, Author author, Instant publishedAt, Instant editedAt, String caption,
+                           List<String> tags, List<Mention> mentions, Sound sound, Media media,
+                           CountsVisible countsVisible, Viewer viewer, Permissions permissions, Social social,
+                           FeaturedComment featuredComment, RepostedBy repostedBy, OwnerStatus ownerStatus, RemixOf remixOf,
+                           ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities) {
+            this(id, author, publishedAt, editedAt, caption, tags, mentions, sound, media, countsVisible, viewer, permissions,
+                    social, featuredComment, repostedBy, ownerStatus, remixOf, capabilities, null, null);
+        }
         /** The shape before RBAC capabilities were added. */
         public ReelItemExt(UUID id, Author author, Instant publishedAt, Instant editedAt, String caption,
                            List<String> tags, List<Mention> mentions, Sound sound, Media media,
                            CountsVisible countsVisible, Viewer viewer, Permissions permissions, Social social,
                            FeaturedComment featuredComment, RepostedBy repostedBy, OwnerStatus ownerStatus, RemixOf remixOf) {
             this(id, author, publishedAt, editedAt, caption, tags, mentions, sound, media, countsVisible, viewer, permissions,
-                    social, featuredComment, repostedBy, ownerStatus, remixOf, null);
+                    social, featuredComment, repostedBy, ownerStatus, remixOf, null, null, null);
         }
         public ReelItemExt(UUID id, Author author, Instant publishedAt, Instant editedAt, String caption,
                            List<String> tags, List<Mention> mentions, Sound sound, Media media,
                            CountsVisible countsVisible, Viewer viewer, Permissions permissions, Social social,
                            FeaturedComment featuredComment, RepostedBy repostedBy, OwnerStatus ownerStatus) {
             this(id, author, publishedAt, editedAt, caption, tags, mentions, sound, media, countsVisible, viewer, permissions,
-                    social, featuredComment, repostedBy, ownerStatus, null, null);
+                    social, featuredComment, repostedBy, ownerStatus, null, null, null, null);
         }
     }
 

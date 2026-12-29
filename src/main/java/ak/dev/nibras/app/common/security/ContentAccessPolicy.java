@@ -72,6 +72,49 @@ public final class ContentAccessPolicy {
         }
     }
 
+    // ── RESTORE / PURGE (author; post actions) ────────────────────────────
+
+    /** RESTORE a soft-deleted post of one's own: the author only, never an ADMIN (an admin REMOVES / restores through moderation). */
+    public static boolean canRestore(UUID actorId, UUID ownerId) {
+        return isOwner(actorId, ownerId);
+    }
+
+    public static void requireRestore(UUID actorId, UUID ownerId) {
+        if (!canRestore(actorId, ownerId)) {
+            throw new ForbiddenException(RbacMessages.CONTENT_RESTORE_FORBIDDEN_MSG, RbacMessages.CONTENT_RESTORE_FORBIDDEN);
+        }
+    }
+
+    /** "Delete forever" now: the author only. */
+    public static boolean canPurge(UUID actorId, UUID ownerId) {
+        return isOwner(actorId, ownerId);
+    }
+
+    public static void requirePurge(UUID actorId, UUID ownerId) {
+        if (!canPurge(actorId, ownerId)) {
+            throw new ForbiddenException(RbacMessages.CONTENT_PURGE_FORBIDDEN_MSG, RbacMessages.CONTENT_PURGE_FORBIDDEN);
+        }
+    }
+
+    /**
+     * A post whose status is REMOVED (moderator takedown), PENDING_REVIEW (held) or REJECTED is in the moderators' hands:
+     * its author may not edit, delete, restore or purge it (that would destroy the evidence). A null status is a legacy
+     * published row.
+     */
+    public static boolean isLockedByModeration(String status) {
+        if (status == null) return false;
+        return switch (status.toUpperCase(java.util.Locale.ROOT)) {
+            case "REMOVED", "PENDING_REVIEW", "REJECTED" -> true;
+            default -> false;
+        };
+    }
+
+    public static void requireNotLockedByModeration(String status) {
+        if (isLockedByModeration(status)) {
+            throw new ForbiddenException(RbacMessages.POST_LOCKED_BY_MODERATION_MSG, RbacMessages.POST_LOCKED_BY_MODERATION);
+        }
+    }
+
     // ── MODERATE (ADMIN) ──────────────────────────────────────────────────
 
     public static boolean isAdmin(User actor) {

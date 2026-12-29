@@ -278,10 +278,12 @@ public class ReelItemEnricher {
                 boolean available = src != null && "PUBLISHED".equalsIgnoreCase(src.getStatus()) && sa != null && sa.active();
                 remixOf = new RemixOf(m.remixOfReelId(), m.remixOfAuthorId(), sa == null || !sa.active() ? null : sa.handle(), available);
             }
-            ReelItemExt ext = new ReelItemExt(id, author, publishedAt, m.editedAt(), text, tags, mentionList, sound, media,
+            ReelItemExt ext = new ReelItemExt(id, author, publishedAt, m.editedAt() != null ? m.editedAt() : p.getEditedAt(), text, tags, mentionList, sound, media,
                     new CountsVisible(likesVisible, false), v, perms, social, featuredDto, rb, status, remixOf,
                     ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(
-                            ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), authorId));
+                            ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), authorId),
+                    // edit / delete own posts: the If-Match version, and the owner flag (the server still checks every call)
+                    p.getVersion() == null ? 0L : p.getVersion(), own ? Boolean.TRUE : null);
             List<String> capLangs = media.captionTracks() == null ? List.of() : media.captionTracks().stream().map(CaptionTrack::language).toList();
             out.add(c.withViewer(counts, capLangs, c.likedByMe(), c.savedByMe(), ext));
         }

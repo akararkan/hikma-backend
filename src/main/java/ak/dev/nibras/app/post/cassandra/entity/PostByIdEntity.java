@@ -45,6 +45,16 @@ public class PostByIdEntity {
     @Column("layout_json")   private String  layoutJson;
     /** Text moderation v2 (docs/moderation/): the caption is "limited" (shown, but kept out of previews, search and guests). NULL = not limited (also every older row). */
     @Column("limited")       private Boolean limited;
+    /** Post actions: bumped by every edit / delete / restore (LWT guard). NULL = 0 (every older row). */
+    @Column("version")       private Long    version;
+    /** Post actions: when the author last changed the words, place or media set. NULL = never edited. */
+    @Column("edited_at")     private Instant editedAt;
+    /** Post actions: soft delete (status DELETED). Set with {@code purge_after} and {@code status_before_delete}. */
+    @Column("deleted_at")    private Instant deletedAt;
+    @Column("purge_after")   private Instant purgeAfter;
+    @Column("status_before_delete") private String statusBeforeDelete;
+    /** Post actions: the author chose "Delete forever" while a report was open; a hidden copy stays for the moderators. */
+    @Column("moderator_hold") private Boolean moderatorHold;
     @Column("created_at")    private Instant createdAt;
     @Column("updated_at")    private Instant updatedAt;
 }

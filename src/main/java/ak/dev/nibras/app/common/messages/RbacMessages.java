@@ -15,6 +15,17 @@ public final class RbacMessages {
     public static final String CONTENT_DELETE_FORBIDDEN = "CONTENT_DELETE_FORBIDDEN";
     public static final String CONTENT_DELETE_FORBIDDEN_MSG = "Only the author can delete this.";
 
+    public static final String CONTENT_RESTORE_FORBIDDEN = "CONTENT_RESTORE_FORBIDDEN";
+    public static final String CONTENT_RESTORE_FORBIDDEN_MSG = "Only the author can restore this.";
+
+    public static final String CONTENT_PURGE_FORBIDDEN = "CONTENT_PURGE_FORBIDDEN";
+    public static final String CONTENT_PURGE_FORBIDDEN_MSG = "Only the author can delete this for good.";
+
+    /** The post is held, rejected or was taken down by a moderator: its author cannot change or remove it. */
+    public static final String POST_LOCKED_BY_MODERATION = "POST_LOCKED_BY_MODERATION";
+    public static final String POST_LOCKED_BY_MODERATION_MSG =
+            "This post is under review or was removed by a moderator, so it cannot be changed or deleted.";
+
     public static final String MODERATION_ADMIN_ONLY = "MODERATION_ADMIN_ONLY";
     public static final String MODERATION_ADMIN_ONLY_MSG = "Only an administrator can take this action.";
 

@@ -1,0 +1,50 @@
+databaseChangeLog:
+  # Edit / delete own posts (docs/post-actions/). ADDITIVE ONLY: two new tables, no existing table is touched.
+  #   - post_action_audit: one row per edit / delete / restore / purge of a post: post id, user id, action, the FIELD NAMES changed and the
+  #     time. There is NO text column on purpose (captions, comments and messages are never stored or logged outside the post itself).
+  #   - post_purge_queue: the schedule of the daily purge job. The post itself lives in Cassandra (posts_by_id with deleted_at / purge_after);
+  #     this row says when its rows go, which stored files still have to be removed (retried until they are gone) and whether a hidden
+  #     copy must stay for the moderators (an open report). The row is deleted when the purge is finished.
+  # Safe to run twice (IF NOT EXISTS); the rollback drops both tables.
+  - changeSet:
+      id: 048-post-actions
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE TABLE IF NOT EXISTS post_action_audit (
+                  id          bigserial    PRIMARY KEY,
+                  post_id     uuid         NOT NULL,
+                  user_id     uuid,
+                  action      varchar(24)  NOT NULL,
+                  fields      text[],
+                  created_at  timestamptz  NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_action_audit_post ON post_action_audit (post_id, created_at);
+              CREATE INDEX IF NOT EXISTS idx_post_action_audit_user ON post_action_audit (user_id, created_at);
+
+              CREATE TABLE IF NOT EXISTS post_purge_queue (
+                  post_id         uuid         PRIMARY KEY,
+                  author_id       uuid         NOT NULL,
+                  purge_after     timestamptz  NOT NULL,
+                  state           varchar(16)  NOT NULL DEFAULT 'PENDING',
+                  moderator_hold  boolean      NOT NULL DEFAULT false,
+                  hold_until      timestamptz,
+                  media_refs      text[],
+                  attempts        integer      NOT NULL DEFAULT 0,
+                  created_at      timestamptz  NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_purge_due ON post_purge_queue (purge_after) WHERE state = 'PENDING';
+              CREATE INDEX IF NOT EXISTS idx_post_purge_files ON post_purge_queue (state) WHERE state = 'FILES_PENDING';
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP INDEX IF EXISTS idx_post_purge_files;
+              DROP INDEX IF EXISTS idx_post_purge_due;
+              DROP TABLE IF EXISTS post_purge_queue;
+              DROP INDEX IF EXISTS idx_post_action_audit_user;
+              DROP INDEX IF EXISTS idx_post_action_audit_post;
+              DROP TABLE IF EXISTS post_action_audit;

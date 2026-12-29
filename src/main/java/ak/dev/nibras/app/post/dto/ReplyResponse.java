@@ -23,8 +23,25 @@ public record ReplyResponse(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Boolean limited,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean limitedNote
+        Boolean limitedNote,
+        /** Edit / delete own posts: when the author last edited this reply; omitted while null. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Instant editedAt
 ) {
+    /** The shape before {@code editedAt}. */
+    public ReplyResponse(UUID id, UUID parentId, UUID postId, UUID authorId, AuthorSummary author, String textContent, String mediaUrl,
+                         long reactionCount, boolean likedByMe, Boolean deleted, Boolean edited, Instant createdAt,
+                         Boolean limited, Boolean limitedNote) {
+        this(id, parentId, postId, authorId, author, textContent, mediaUrl, reactionCount, likedByMe, deleted, edited, createdAt,
+                limited, limitedNote, null);
+    }
+
+    public ReplyResponse withEditedAt(Instant at) {
+        if (at == null) return this;
+        return new ReplyResponse(id, parentId, postId, authorId, author, textContent, mediaUrl, reactionCount, likedByMe, deleted, edited,
+                createdAt, limited, limitedNote, at);
+    }
+
     /** The shape before text moderation v2: not limited. */
     public ReplyResponse(UUID id, UUID parentId, UUID postId, UUID authorId, AuthorSummary author, String textContent, String mediaUrl,
                          long reactionCount, boolean likedByMe, Boolean deleted, Boolean edited, Instant createdAt) {
@@ -35,6 +52,6 @@ public record ReplyResponse(
     public ReplyResponse withLimited(boolean isLimited, boolean toAuthor) {
         if (!isLimited) return this;
         return new ReplyResponse(id, parentId, postId, authorId, author, textContent, mediaUrl, reactionCount, likedByMe, deleted, edited, createdAt,
-                Boolean.TRUE, toAuthor ? Boolean.TRUE : null);
+                Boolean.TRUE, toAuthor ? Boolean.TRUE : null, editedAt);
     }
 }

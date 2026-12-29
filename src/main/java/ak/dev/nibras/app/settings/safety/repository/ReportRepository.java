@@ -50,6 +50,19 @@ public interface ReportRepository extends JdbcRepo<Report, UUID> {
     long countByState(ReportState state);
 
     /**
+     * Edit / delete own posts: is a report about this target still open (submitted, being triaged or appealed)? While one is, a
+     * post its author deleted forever keeps a hidden copy for the moderators.
+     */
+    default boolean hasOpenReport(ak.dev.nibras.app.settings.safety.enums.ReportTargetType type, UUID targetId) {
+        return type != null && targetId != null
+                && countOpenByTargetArr(type.name(), targetId,
+                        Sql.names(List.of(ReportState.SUBMITTED, ReportState.TRIAGED, ReportState.APPEALED))) > 0;
+    }
+
+    @Query("SELECT COUNT(*) FROM reports WHERE target_type = :type AND target_id = :id AND state = ANY(:states)")
+    long countOpenByTargetArr(@Param("type") String type, @Param("id") UUID id, @Param("states") String[] states);
+
+    /**
      * The grouped triage queue — one row per (targetType, targetId, reason)
      * group with reporter count and age, oldest-first.
      */

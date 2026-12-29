@@ -25,8 +25,25 @@ public record CommentResponse(
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         Boolean limited,
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-        Boolean limitedNote
+        Boolean limitedNote,
+        /** Edit / delete own posts: when the author last edited this comment (the "Edited" label); omitted while null. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Instant editedAt
 ) {
+    /** The shape before {@code editedAt}. */
+    public CommentResponse(UUID id, UUID postId, UUID authorId, AuthorSummary author, String textContent, String mediaUrl, String mediaType,
+                           long reactionCount, long replyCount, boolean likedByMe, Boolean deleted, Boolean edited, Instant createdAt,
+                           Boolean limited, Boolean limitedNote) {
+        this(id, postId, authorId, author, textContent, mediaUrl, mediaType, reactionCount, replyCount, likedByMe, deleted, edited, createdAt,
+                limited, limitedNote, null);
+    }
+
+    public CommentResponse withEditedAt(Instant at) {
+        if (at == null) return this;
+        return new CommentResponse(id, postId, authorId, author, textContent, mediaUrl, mediaType, reactionCount, replyCount, likedByMe, deleted, edited,
+                createdAt, limited, limitedNote, at);
+    }
+
     /** The shape before text moderation v2: not limited. */
     public CommentResponse(UUID id, UUID postId, UUID authorId, AuthorSummary author, String textContent, String mediaUrl, String mediaType,
                            long reactionCount, long replyCount, boolean likedByMe, Boolean deleted, Boolean edited, Instant createdAt) {
@@ -37,6 +54,6 @@ public record CommentResponse(
     public CommentResponse withLimited(boolean isLimited, boolean toAuthor) {
         if (!isLimited) return this;
         return new CommentResponse(id, postId, authorId, author, textContent, mediaUrl, mediaType, reactionCount, replyCount, likedByMe, deleted, edited,
-                createdAt, Boolean.TRUE, toAuthor ? Boolean.TRUE : null);
+                createdAt, Boolean.TRUE, toAuthor ? Boolean.TRUE : null, editedAt);
     }
 }

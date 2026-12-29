@@ -633,7 +633,7 @@ public class PublishJobService {
         try {
             if (("POST".equals(w.kind) || "REEL".equals(w.kind))) {
                 CassandraPostService p = posts.getIfAvailable();
-                if (p != null) p.deletePost(w.targetId);
+                if (p != null) p.purgeNow(w.targetId);   // a cancelled upload is a hard purge, never "Recently deleted"
             } else if ("STORY".equals(w.kind)) {
                 CassandraStoryService s = stories.getIfAvailable();
                 if (s != null) s.deleteStory(w.targetId, w.userId);

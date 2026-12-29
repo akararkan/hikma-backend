@@ -158,8 +158,9 @@ public class ReelViewerController {
     public Insights insights(@PathVariable UUID id, @AuthenticationPrincipal User user) { return viewer.insights(me(user), id); }
 
     @PatchMapping("/{id}")
-    public ReelCard patch(@PathVariable UUID id, @RequestBody ReelPatch body, @AuthenticationPrincipal User user) {
-        return viewer.patch(me(user), id, body);
+    public ReelCard patch(@PathVariable UUID id, @RequestBody ReelPatch body,
+                          @RequestHeader(value = "If-Match", required = false) String ifMatch, @AuthenticationPrincipal User user) {
+        return viewer.patch(me(user), id, body, ak.dev.nibras.app.common.web.Versions.parseIfMatch(ifMatch));
     }
 
     @PutMapping("/{id}/pin")

@@ -13,14 +13,15 @@ import java.util.UUID;
 @RequestMapping("/api/v1/posts")
 public class PostLayoutController {
 
-    private final PostLayoutService layouts;
+    private final ak.dev.nibras.app.post.actions.PostActionsService actions;
 
-    public PostLayoutController(PostLayoutService layouts) { this.layouts = layouts; }
+    public PostLayoutController(ak.dev.nibras.app.post.actions.PostActionsService actions) { this.actions = actions; }
 
     @PatchMapping("/{id}/layout")
     @PreAuthorize("isAuthenticated()")
-    public PostResponse patch(@PathVariable UUID id, @RequestBody PostLayoutService.LayoutPatch body) {
+    public PostResponse patch(@PathVariable UUID id, @RequestBody PostLayoutService.LayoutPatch body,
+                              @org.springframework.web.bind.annotation.RequestHeader(value = "If-Match", required = false) String ifMatch) {
         UUID me = SecurityUtils.getCurrentUserId().orElseThrow(() -> new UnauthorizedException("Sign in to continue.", "AUTH_REQUIRED"));
-        return layouts.edit(me, id, body);
+        return actions.editLayout(me, id, body, ifMatch);
     }
 }
