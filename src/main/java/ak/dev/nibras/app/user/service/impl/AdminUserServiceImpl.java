@@ -8,6 +8,7 @@ import ak.dev.nibras.app.common.exception.ConflictException;
 import ak.dev.nibras.app.common.exception.DuplicateResourceException;
 import ak.dev.nibras.app.common.exception.ForbiddenException;
 import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
+import ak.dev.nibras.app.common.messages.RbacMessages;
 import ak.dev.nibras.app.common.messages.UserMessages;
 import ak.dev.nibras.app.common.util.Pages;
 import ak.dev.nibras.app.security.SecurityUtils;
@@ -114,6 +115,11 @@ import java.util.stream.Collectors;
 @Transactional
 public class AdminUserServiceImpl implements AdminUserService {
 
+    /** Guest mode: tells the CDN and the guest projection that this changed (fire-and-forget, never throws). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.guest.events.GuestVisibilityChangedPublisher guestPurge;
+
+
     private static final String RESOURCE = "User";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String TEMP_ALPHABET =
@@ -121,6 +127,8 @@ public class AdminUserServiceImpl implements AdminUserService {
 
     private final UserRepository userRepository;
     private final UserMapper     userMapper;
+    /** CH1: ends live locations / removes chat files on account events (its own dependencies are lazy). */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle chatMediaLifecycle;
     private final UserProvisioningService provisioningService;
     private final UserStatsService userStatsService;
     private final StorageUsageService storageUsageService;
@@ -146,7 +154,7 @@ public class AdminUserServiceImpl implements AdminUserService {
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final AdminAuditor adminAuditor;
 
-    @Value("${irc.base-url:http://localhost:5173}")
+    @Value("${nibras.base-url:${irc.base-url:http://localhost:5173}}")
     private String frontendBaseUrl;
 
     // ═════════════════════════════════════════════════════════════════════
@@ -388,11 +396,17 @@ public class AdminUserServiceImpl implements AdminUserService {
     public UserResponse changeRole(UUID targetUserId, AdminChangeRoleRequest req) {
         if (req == null || req.role() == null)
             throw new BadRequestException(UserMessages.ROLE_REQUIRED_MSG, UserMessages.INVALID_INPUT);
+        final Role newRole;
+        try {
+            newRole = Role.parseStrict(req.role());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(RbacMessages.ROLE_INVALID_MSG, RbacMessages.ROLE_INVALID);
+        }
         requireNotSelf(targetUserId, "change your own role");
 
         User target = requireUser(targetUserId);
         Role previous = target.getRole();
-        if (previous == req.role()) {
+        if (previous == newRole) {
             log.info("Admin role change for user [{}] is a no-op (already {})", target.getId(), previous);
             return userMapper.toResponse(target);
         }
@@ -401,16 +415,16 @@ public class AdminUserServiceImpl implements AdminUserService {
             throw new ConflictException(UserMessages.LAST_ADMIN_MSG, UserMessages.LAST_ADMIN);
         }
 
-        target.setRole(req.role());
+        target.setRole(newRole);
         String note = "Role %s → %s%s".formatted(
-                previous, req.role(),
+                previous, newRole,
                 req.reason() != null && !req.reason().isBlank() ? " (" + req.reason() + ")" : "");
         target.audit(AuditAction.UPDATE, note);
         userRepository.save(target);
 
         adminAuditor.record(AuditOperation.UPDATE, RESOURCE, targetUserId,
                 "ADMIN_USER_ROLE_CHANGE", note);
-        log.info("Admin changed role for user [{}]: {} → {}", target.getId(), previous, req.role());
+        log.info("Admin changed role for user [{}]: {} → {}", target.getId(), previous, newRole);
         return userMapper.toResponse(target);
     }
 
@@ -418,13 +432,18 @@ public class AdminUserServiceImpl implements AdminUserService {
     public void disable(UUID userId, String reason) {
         requireNotSelf(userId, "disable yourself");
         User user = requireUser(userId);
+        if (user.getRole() == Role.ADMIN && userRepository.countByRoleAndDeletedAtIsNull(Role.ADMIN) <= 1) {
+            throw new ConflictException(UserMessages.LAST_ADMIN_MSG, UserMessages.LAST_ADMIN);
+        }
         if (!user.isEnabled() && user.getDeletedAt() == null) {
             return; // idempotent
         }
         user.setEnabled(false);
         user.audit(AuditAction.UPDATE, note("Account disabled by admin", reason));
         userRepository.save(user);
+        ak.dev.nibras.app.guest.events.GuestPurge.user(guestPurge, userId);
         revokeAllSessionsInternal(userId);
+        chatMediaLifecycle.onAccountDisabled(userId);   // CH1: live locations stop
         adminAuditor.record(AuditOperation.UPDATE, RESOURCE, userId, "ADMIN_USER_DISABLE", reason);
         notifyQuietly(userId, UserMessages.NOTIF_ACCOUNT_DISABLED_TITLE,
                 UserMessages.NOTIF_ACCOUNT_DISABLED_BODY);
@@ -436,6 +455,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setEnabled(true);
         user.audit(AuditAction.UPDATE, "Account re-enabled by admin");
         userRepository.save(user);
+        ak.dev.nibras.app.guest.events.GuestPurge.user(guestPurge, userId);
         adminAuditor.record(AuditOperation.UPDATE, RESOURCE, userId, "ADMIN_USER_ENABLE");
         notifyQuietly(userId, UserMessages.NOTIF_ACCOUNT_ENABLED_TITLE,
                 UserMessages.NOTIF_ACCOUNT_ENABLED_BODY);
@@ -448,6 +468,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setAccountNonLocked(false);
         user.audit(AuditAction.UPDATE, note("Account locked by admin", reason));
         userRepository.save(user);
+        ak.dev.nibras.app.guest.events.GuestPurge.user(guestPurge, userId);
         revokeAllSessionsInternal(userId);
         adminAuditor.record(AuditOperation.UPDATE, RESOURCE, userId, "ADMIN_USER_LOCK", reason);
     }
@@ -458,6 +479,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setAccountNonLocked(true);
         user.audit(AuditAction.UPDATE, "Account unlocked by admin");
         userRepository.save(user);
+        ak.dev.nibras.app.guest.events.GuestPurge.user(guestPurge, userId);
         adminAuditor.record(AuditOperation.UPDATE, RESOURCE, userId, "ADMIN_USER_UNLOCK");
     }
 
@@ -674,7 +696,7 @@ public class AdminUserServiceImpl implements AdminUserService {
         }
         invite.setUsedAt(LocalDateTime.now());
         inviteRepository.save(invite);
-        return userMapper.toResponse(user);
+        return userMapper.toResponse(user, true);
     }
 
     @Override
@@ -785,7 +807,7 @@ public class AdminUserServiceImpl implements AdminUserService {
                             throw new BadRequestException(UserMessages.ROLE_REQUIRED_FOR_CHANGE_ROLE_MSG,
                                     UserMessages.INVALID_INPUT);
                         }
-                        changeRole(id, new AdminChangeRoleRequest(request.role(), request.reason()));
+                        changeRole(id, new AdminChangeRoleRequest(request.role().name(), request.reason()));
                     }
                     default -> throw new BadRequestException(
                             UserMessages.INVALID_BULK_ACTION_MSG,
@@ -835,6 +857,7 @@ public class AdminUserServiceImpl implements AdminUserService {
     private AdminUserRow toRow(User u, Map<UUID, String> avatars) {
         String status;
         if (u.getDeletedAt() != null) status = "DELETED";
+        else if (u.isSuspended()) status = "SUSPENDED";
         else if (!u.isAccountNonLocked()) status = "LOCKED";
         else if (!u.isEnabled()) status = "DISABLED";
         else status = "ACTIVE";

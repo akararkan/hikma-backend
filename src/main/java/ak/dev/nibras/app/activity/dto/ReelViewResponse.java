@@ -15,9 +15,15 @@ public class ReelViewResponse {
 
     private ReelSummary reel;
 
+    /** False when the reel is gone or the viewer may no longer see it; {@code reel} then carries only its id. */
+    private Boolean available;
+
     private LocalDateTime watchedAt;
     private String timeAgo;
     private String formattedDate;
+
+    /** One cursor page of the watch history. {@code nextCursor} is opaque; null on the last page. */
+    public record CursorPage(java.util.List<ReelViewResponse> items, String nextCursor) { }
 
     @Data
     @Builder

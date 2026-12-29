@@ -1,0 +1,296 @@
+databaseChangeLog:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Personalized feed v2 (Nibras_Personalized_Feed_Algorithm_Enhanced.md §23).
+  # All tables are additive. Raw events (social_activity, feed_impressions,
+  # reel_views) are kept apart from aggregated ranking statistics
+  # (user_topic_scores, user_relationship_scores, reel_test_pools).
+  # ───────────────────────────────────────────────────────────────────────────
+
+  # ── Actor-side privacy: who may see my likes / comments / shares as social context
+  - changeSet:
+      id: 008-user-privacy-settings
+      author: nibras
+      comment: >
+        Activity-sharing controls (spec §3.4). share_activity_with decides who may
+        see this person's engagement as "your friend liked this" context. NOBODY
+        means their actions never create social context for any viewer.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_privacy_settings (
+                user_id            uuid PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+                share_activity_with varchar(16) NOT NULL DEFAULT 'FOLLOWERS',
+                share_likes        boolean NOT NULL DEFAULT true,
+                share_comments     boolean NOT NULL DEFAULT true,
+                share_shares       boolean NOT NULL DEFAULT true,
+                updated_at         timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                CONSTRAINT ck_ups_share_with CHECK (share_activity_with IN ('EVERYONE','FOLLOWERS','MUTUALS','NOBODY'))
+              );
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_privacy_settings;
+
+  # ── Eligible actor actions that can become social context
+  - changeSet:
+      id: 008-social-activity
+      author: nibras
+      comment: >
+        One row per eligible engagement action. revoked_at is set (never deleted)
+        when the actor un-likes or deletes a comment, so the delivery-time re-check
+        sees the retraction. The unique key makes the indexer idempotent.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS social_activity (
+                id               uuid PRIMARY KEY,
+                actor_id         uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                post_id          uuid NOT NULL,
+                post_author_id   uuid,
+                entity_type      varchar(16) NOT NULL DEFAULT 'POST',
+                action_type      varchar(16) NOT NULL,
+                reaction_type    varchar(24),
+                comment_id       uuid,
+                has_caption      boolean NOT NULL DEFAULT false,
+                visibility_scope varchar(24) NOT NULL DEFAULT 'PUBLIC',
+                topic_id         integer,
+                topic_class      varchar(40),
+                is_suppressed    boolean NOT NULL DEFAULT false,
+                created_at       timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                revoked_at       timestamp(6),
+                CONSTRAINT ck_sa_action CHECK (action_type IN ('LIKE','REACTION','COMMENT','REPLY','SHARE','ANSWER'))
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_social_activity_action
+                ON social_activity (actor_id, post_id, action_type, COALESCE(comment_id, '00000000-0000-0000-0000-000000000000'::uuid));
+              CREATE INDEX IF NOT EXISTS idx_social_activity_actor_time
+                ON social_activity (actor_id, created_at DESC) WHERE revoked_at IS NULL;
+              CREATE INDEX IF NOT EXISTS idx_social_activity_post_time
+                ON social_activity (post_id, created_at DESC) WHERE revoked_at IS NULL;
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS social_activity;
+
+  # ── Viewer → actor relationship strength (refreshed asynchronously)
+  - changeSet:
+      id: 008-user-relationship-scores
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_relationship_scores (
+                viewer_id  uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                actor_id   uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                tier       varchar(16) NOT NULL,
+                strength   double precision NOT NULL,
+                updated_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (viewer_id, actor_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_urs_viewer_strength
+                ON user_relationship_scores (viewer_id, strength DESC);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_relationship_scores;
+
+  # ── Explicit negative feedback + mute-friend-activity
+  - changeSet:
+      id: 008-feed-feedback
+      author: nibras
+      comment: >
+        Hide / Not Interested / Show fewer like this (spec §4.4, §7). scope says how
+        far the signal reaches: the single POST, its AUTHOR, or its TOPIC.
+        feed_muted_actors holds "mute friend activity from <name>": that person stops
+        being a social-context actor for this viewer; their own posts stay if followed.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS feed_feedback (
+                id          uuid PRIMARY KEY,
+                user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                post_id     uuid,
+                author_id   uuid,
+                topic_id    integer,
+                kind        varchar(24) NOT NULL,
+                scope       varchar(12) NOT NULL DEFAULT 'POST',
+                reason      varchar(24),
+                surface     varchar(24),
+                created_at  timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                undone_at   timestamp(6),
+                CONSTRAINT ck_ff_kind CHECK (kind IN ('HIDE','NOT_INTERESTED','SHOW_FEWER','REPORT','MORE_LIKE_THIS')),
+                CONSTRAINT ck_ff_scope CHECK (scope IN ('POST','AUTHOR','TOPIC'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_ff_user_time ON feed_feedback (user_id, created_at DESC) WHERE undone_at IS NULL;
+              CREATE INDEX IF NOT EXISTS idx_ff_user_post ON feed_feedback (user_id, post_id) WHERE undone_at IS NULL;
+              CREATE TABLE IF NOT EXISTS feed_muted_actors (
+                viewer_id  uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                actor_id   uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                created_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (viewer_id, actor_id)
+              );
+      rollback:
+        - sql:
+            sql: |
+              DROP TABLE IF EXISTS feed_muted_actors;
+              DROP TABLE IF EXISTS feed_feedback;
+
+  # ── Qualified impressions (idempotent by event_id) + delivered-story log
+  - changeSet:
+      id: 008-feed-impressions-and-story-log
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS feed_impressions (
+                event_id      varchar(64) PRIMARY KEY,
+                user_id       uuid NOT NULL,
+                post_id       uuid NOT NULL,
+                request_id    varchar(64),
+                surface       varchar(24),
+                position      integer,
+                visible_ms    integer NOT NULL DEFAULT 0,
+                visible_pct   smallint NOT NULL DEFAULT 0,
+                qualified     boolean NOT NULL DEFAULT false,
+                created_at    timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_fi_user_time ON feed_impressions (user_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_fi_post ON feed_impressions (post_id) WHERE qualified;
+              CREATE TABLE IF NOT EXISTS feed_story_log (
+                id           uuid PRIMARY KEY,
+                request_id   varchar(64) NOT NULL,
+                session_id   varchar(64),
+                user_id      uuid NOT NULL,
+                post_id      uuid NOT NULL,
+                surface      varchar(24) NOT NULL DEFAULT 'FOR_YOU',
+                story_type   varchar(24) NOT NULL,
+                reason_codes varchar(200),
+                rank         integer NOT NULL,
+                score        double precision,
+                model_version varchar(24) NOT NULL DEFAULT 'rules-v1',
+                delivered_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_fsl_user_time ON feed_story_log (user_id, delivered_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_fsl_request ON feed_story_log (request_id);
+      rollback:
+        - sql:
+            sql: |
+              DROP TABLE IF EXISTS feed_story_log;
+              DROP TABLE IF EXISTS feed_impressions;
+
+  # ── Learned interests (long-term topic vector, creator affinity lives in Cassandra)
+  - changeSet:
+      id: 008-user-topic-scores
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_topic_scores (
+                user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                topic_id   integer NOT NULL,
+                long_term  double precision NOT NULL DEFAULT 0,
+                short_term double precision NOT NULL DEFAULT 0,
+                updated_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (user_id, topic_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_uts_user_long ON user_topic_scores (user_id, long_term DESC);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_topic_scores;
+
+  # ── Comment-quality cache (spec §5.3)
+  - changeSet:
+      id: 008-comment-quality
+      author: nibras
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE IF NOT EXISTS comment_quality (
+                comment_id  uuid PRIMARY KEY,
+                post_id     uuid NOT NULL,
+                score       double precision NOT NULL,
+                computed_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_cq_post ON comment_quality (post_id, score DESC);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS comment_quality;
+
+  # ── Reels: watch events + staged test-pool state
+  - changeSet:
+      id: 008-reels-engine
+      author: nibras
+      comment: >
+        reel_views is the raw, idempotent watch log (event_id). reel_test_pools holds
+        the staged-ramp state per Reel (spec §14.6) together with the running
+        counters the promotion gates read.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_views (
+                event_id     varchar(64) PRIMARY KEY,
+                user_id      uuid NOT NULL,
+                reel_id      uuid NOT NULL,
+                creator_id   uuid,
+                session_id   varchar(64),
+                batch_id     varchar(64),
+                watch_ms     integer NOT NULL DEFAULT 0,
+                duration_ms  integer NOT NULL DEFAULT 0,
+                loops        integer NOT NULL DEFAULT 0,
+                exit_reason  varchar(24),
+                muted        boolean,
+                qualified    boolean NOT NULL DEFAULT false,
+                fast_skip    boolean NOT NULL DEFAULT false,
+                completed    boolean NOT NULL DEFAULT false,
+                created_at   timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_rv_reel ON reel_views (reel_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_rv_user_time ON reel_views (user_id, created_at DESC);
+              CREATE TABLE IF NOT EXISTS reel_test_pools (
+                reel_id               uuid PRIMARY KEY,
+                creator_id            uuid,
+                stage                 smallint NOT NULL DEFAULT 1,
+                duration_bucket       varchar(12),
+                language              varchar(8),
+                topic_id              integer,
+                qualified_impressions bigint NOT NULL DEFAULT 0,
+                qualified_views       bigint NOT NULL DEFAULT 0,
+                completions           bigint NOT NULL DEFAULT 0,
+                shares                bigint NOT NULL DEFAULT 0,
+                saves                 bigint NOT NULL DEFAULT 0,
+                follows               bigint NOT NULL DEFAULT 0,
+                hides                 bigint NOT NULL DEFAULT 0,
+                reports               bigint NOT NULL DEFAULT 0,
+                fast_skips            bigint NOT NULL DEFAULT 0,
+                completion_lcb        double precision NOT NULL DEFAULT 0,
+                share_rate            double precision NOT NULL DEFAULT 0,
+                hide_rate             double precision NOT NULL DEFAULT 0,
+                entered_stage_at      timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                advanced_at           timestamp(6),
+                held_reason           varchar(40),
+                created_at            timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_rtp_stage ON reel_test_pools (stage, entered_stage_at);
+              CREATE INDEX IF NOT EXISTS idx_rtp_creator ON reel_test_pools (creator_id, created_at DESC);
+      rollback:
+        - sql:
+            sql: |
+              DROP TABLE IF EXISTS reel_test_pools;
+              DROP TABLE IF EXISTS reel_views;

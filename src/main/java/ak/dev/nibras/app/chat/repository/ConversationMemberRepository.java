@@ -144,6 +144,28 @@ public interface ConversationMemberRepository
         """)
     int advanceOwnMarker(@Param("cid") UUID conversationId, @Param("uid") UUID userId, @Param("mid") long messageId);
 
+    /**
+     * The READ marker as one atomic statement (docs/chat/BRIEF.md §15): only moves forward, never past the
+     * conversation's last message (a client cannot claim to have read the future), implies delivered, and touches
+     * only these columns, so a concurrent unread bump, mute or removal is never overwritten. Returns 1 when it moved.
+     */
+    @Modifying
+    @Query("""
+        UPDATE conversation_members m
+           SET last_read_message_id      = LEAST(:mid, COALESCE(c.last_message_id, 0)),
+               last_delivered_message_id = GREATEST(m.last_delivered_message_id, LEAST(:mid, COALESCE(c.last_message_id, 0))),
+               unread_count              = CASE WHEN :mid >= COALESCE(c.last_message_id, 0) THEN 0 ELSE m.unread_count END
+          FROM conversations c
+         WHERE c.id = m.conversation_id AND m.conversation_id = :cid AND m.user_id = :uid
+           AND m.last_read_message_id < LEAST(:mid, COALESCE(c.last_message_id, 0))
+        """)
+    int advanceReadMarker(@Param("cid") UUID conversationId, @Param("uid") UUID userId, @Param("mid") long messageId);
+
+    /** Opening a chat clears "marked unread" — this column only. */
+    @Modifying
+    @Query("UPDATE conversation_members SET marked_unread = false WHERE conversation_id = :cid AND user_id = :uid AND marked_unread")
+    int clearMarkedUnread(@Param("cid") UUID conversationId, @Param("uid") UUID userId);
+
     /** Advance a member's DELIVERED marker (device received the message). Only moves forward. */
     @Modifying
     @Query("""

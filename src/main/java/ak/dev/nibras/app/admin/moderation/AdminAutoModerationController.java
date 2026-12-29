@@ -58,7 +58,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/moderation/review")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: moderation queue is MODERATOR RW
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: moderation queue is MODERATOR RW
 public class AdminAutoModerationController {
 
     private final ModerationCaseRepository caseRepository;
@@ -255,7 +255,7 @@ public class AdminAutoModerationController {
     // ── metrics (§12.5) ─────────────────────────────────────────────────
 
     @GetMapping("/metrics")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','ANALYST')")   // §6 matrix: observability is ANALYST RO
+    @PreAuthorize("hasRole('ADMIN')")   // §6 matrix: observability is ANALYST RO
     public ResponseEntity<Map<String, Object>> metrics(
             @RequestParam(defaultValue = "24") int windowHours) {
         return ResponseEntity.ok(metricsService.overview(windowHours));

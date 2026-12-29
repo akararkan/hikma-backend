@@ -21,8 +21,16 @@ public enum MessageType {
     POLL,
     /** Geo point / live location — payload in the {@code location} column. */
     LOCATION,
+    /**
+     * A live-location share (docs/chat/CHAT_MEDIA_LOCATION.md): the message is the visible handle of a
+     * {@code live_location_sessions} row; the latest position lives in Redis, never in the message.
+     * A legacy {@code LOCATION} message with {@code location.live=true} is treated the same way.
+     */
+    LIVE_LOCATION,
     /** Shared contact card — payload in the {@code contact} column. */
     CONTACT,
+    /** A shared post / reel / story / profile card, stored by REFERENCE and re-checked per viewer at read time. */
+    SHARE,
     /** Telegram-style circular video message (media kind {@code VIDEO_NOTE}). */
     VIDEO_NOTE,
     SYSTEM

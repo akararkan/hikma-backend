@@ -40,5 +40,22 @@ public record ConversationResponse(
         ParticipantSummary peer,
         Long peerLastReadMessageId,
         Long peerLastDeliveredMessageId,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        // ── BF1 (additive): mentions and jump targets of the caller ──
+        /** Muted except @mentions of me (and replies to me). */
+        boolean mentionsOnly,
+        /** Unread @mentions of me (groups; 0 elsewhere). */
+        int unreadMentionCount,
+        /** "Jump to my mention": the oldest unread message that mentions me, or null. */
+        Long firstUnreadMentionMessageId,
+        /** "Jump to first unread": load messages AFTER this id (= my read marker) — null when nothing is unread. */
+        Long jumpToUnreadAfterMessageId,
+        // ── 035 (additive): the newest message, even when it was deleted ──
+        /** Who sent the newest message; null when unknown (older rows, system notes, held by moderation). */
+        UUID lastMessageSenderId,
+        /** The newest message was deleted for everyone ({@code lastMessagePreview} reads "Message deleted"). */
+        boolean lastMessageDeleted,
+        /** The caller deleted the newest message for themselves. Its text is never quoted: the preview then reads
+         *  "Message deleted" too. Per-viewer reads only (false in broadcast payloads). */
+        boolean lastMessageDeletedForMe
 ) {}

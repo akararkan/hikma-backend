@@ -1,51 +1,39 @@
 package ak.dev.nibras.app.research.service;
 
+import ak.dev.nibras.app.research.identifier.NibrasCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.time.LocalDateTime;
-import java.time.Year;
-import java.util.HexFormat;
 import java.util.UUID;
 
 /**
- * Generates and verifies all IRC-issued identifiers for research publications.
- *
- * <p>Every published research gets two auto-assigned identifiers:
+ * Issues the identifiers a research paper carries:
  * <ul>
- *   <li><b>IRC ID</b>   — human-readable serial:   {@code IRC-2026-000042}</li>
- *   <li><b>Share URL</b>— full public link:         {@code {baseUrl}/r/{shareToken}}</li>
+ *   <li><b>Nibras code</b>: {@code NIBRAS-XXXX-XXXX-XXXX}, unique and permanent (see {@link NibrasCode}). It is
+ *       sent as {@code ircId} on the wire, a name kept so the API does not change.</li>
+ *   <li><b>Share URL</b>: the full public link, {@code {baseUrl}/r/{shareToken}}.</li>
  * </ul>
- *
- * <p>A tamper-proof HMAC-SHA256 {@code verificationHash} binds the IRC ID to the
- * research UUID and researcher UUID. The public verification endpoint checks this
- * hash so any third party can confirm a paper genuinely belongs to IRC.
  */
 @Service
 @Slf4j
 public class IrcIdentifierService {
 
     /** Base URL for share links and verification pages, e.g. https://irc.example.com */
-    @Value("${irc.base-url:https://irc.example.com}")
+    @Value("${nibras.base-url:${irc.base-url:https://nibras.example.com}}")
     private String baseUrl;
 
 
-    // ── IRC ID ────────────────────────────────────────────────────────────────
+    // ── Nibras code ───────────────────────────────────────────────────────────
 
     /**
-     * Builds the human-readable IRC identifier.
+     * The paper's public code (owner, 2026-12-27: Nibras, not IRC, with room for trillions of papers).
      *
-     * @param sequenceNumber globally unique sequential number from the DB sequence
-     * @return e.g. {@code IRC-2026-000042}
+     * @param sequenceNumber globally unique number from the DB sequence {@code research_irc_seq}
+     * @return e.g. {@code NIBRAS-APJH-DHCM-2N1E}
      */
-    public String generateIrcId(long sequenceNumber) {
-        return String.format("IRC-%d-%06d", Year.now().getValue(), sequenceNumber);
+    public String generateResearchCode(long sequenceNumber) {
+        return NibrasCode.of(sequenceNumber);
     }
 
     // ── Share URL ─────────────────────────────────────────────────────────────

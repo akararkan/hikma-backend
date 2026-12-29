@@ -87,6 +87,22 @@ public interface QuestionRepository extends JdbcRepo<Question, UUID> {
                OR q.author_id = :viewerId)
         """;
 
+    /** Live questions filed under any of {@code topicIds}, after a keyset position, newest first. */
+    @Query("SELECT q.* FROM questions q " + FEED_WHERE + """
+          AND q.author_id <> ALL(:blocked)
+          AND EXISTS (SELECT 1 FROM question_topics qt WHERE qt.question_id = q.id AND qt.topic_id = ANY(:topicIds))
+          AND (CAST(:afterTime AS timestamp) IS NULL
+               OR (q.created_at, q.id) < (CAST(:afterTime AS timestamp), CAST(:afterId AS uuid)))
+        ORDER BY q.created_at DESC, q.id DESC
+        LIMIT :limit
+        """)
+    List<Question> findInTopicsKeyset(@Param("topicIds") Integer[] topicIds,
+                                      @Param("viewerId") UUID viewerId,
+                                      @Param("blocked") UUID[] blocked,
+                                      @Param("afterTime") java.time.LocalDateTime afterTime,
+                                      @Param("afterId") UUID afterId,
+                                      @Param("limit") int limit);
+
     @Query("SELECT q.* FROM questions q " + FEED_WHERE + " ORDER BY q.created_at DESC LIMIT :limit OFFSET :offset")
     List<Question> findFeedRows(@Param("viewerId") UUID viewerId,
                                 @Param("limit") int limit, @Param("offset") long offset);
@@ -248,10 +264,14 @@ public interface QuestionRepository extends JdbcRepo<Question, UUID> {
     @Query("UPDATE questions SET status = 'ANSWERED' WHERE id = :id AND status = 'OPEN'")
     void markAnsweredIfOpen(@Param("id") UUID id);
 
-    /** Atomic clamp-at-zero adjust of the denormalised {@code acceptedAnswerCount} (D2). */
+    /**
+     * Atomic {@code ANSWERED → OPEN} once the last published answer is gone (deleted, or rejected after publication).
+     * The mirror of {@link #markAnsweredIfOpen}: conditional in SQL so a CLOSED / ARCHIVED question keeps its status and a
+     * question that still has an answer is left alone. {@code ANSWERED} only means "has at least one answer".
+     */
     @Modifying
-    @Query("UPDATE questions SET accepted_answer_count = GREATEST(accepted_answer_count + :delta, 0) WHERE id = :id")
-    void adjustAcceptedAnswerCount(@Param("id") UUID id, @Param("delta") long delta);
+    @Query("UPDATE questions SET status = 'OPEN' WHERE id = :id AND status = 'ANSWERED' AND answer_count <= 0")
+    void revertToOpenIfNoAnswers(@Param("id") UUID id);
 
     /** Batch-load (questionId, tagName) rows for a page of questions (D1) — avoids the per-row lazy N+1. */
     default List<Object[]> findTagsByQuestionIds(List<UUID> ids) {

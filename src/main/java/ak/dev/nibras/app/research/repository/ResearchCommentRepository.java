@@ -54,6 +54,70 @@ public interface ResearchCommentRepository extends JdbcRepo<ResearchComment, UUI
     @Query("SELECT COUNT(*) " + VISIBLE_TOP_LEVEL)
     long countVisibleTopLevel(@Param("researchId") UUID researchId, @Param("viewerId") UUID viewerId);
 
+    // ── Ordered reads (GET /researches/{id}/comments?sort=relevant|oldest). Same rows as the two newest-first
+    //    queries, another ORDER BY. The id is the tie-breaker, so a page boundary never repeats or drops a row. ──
+
+    /**
+     * Relevance, the rule post comments use (CommentPager): days since 1970 + 1.5·ln(1 + likes + 2·replies). The same
+     * for every viewer; a day of age costs as much as roughly doubling the engagement.
+     */
+    String RELEVANCE = """
+        (EXTRACT(EPOCH FROM c.created_at) / 86400.0
+         + 1.5 * LN(1 + GREATEST(COALESCE(c.like_count, 0), 0) + 2 * GREATEST(COALESCE(c.reply_count, 0), 0)))
+        """;
+
+    /** Owner view: everything live at the top level, hidden and held rows included. */
+    String ALL_TOP_LEVEL = """
+        FROM research_comments c
+        WHERE c.research_id = :researchId
+          AND c.parent_id IS NULL
+          AND c.deleted_at IS NULL
+        """;
+
+    default Page<ResearchComment> findVisibleTopLevelOldest(UUID researchId, UUID viewerId, Pageable pageable) {
+        return Paging.of(pageable,
+                findVisibleTopLevelRowsOldest(researchId, viewerId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countVisibleTopLevel(researchId, viewerId));
+    }
+
+    default Page<ResearchComment> findVisibleTopLevelRelevant(UUID researchId, UUID viewerId, Pageable pageable) {
+        return Paging.of(pageable,
+                findVisibleTopLevelRowsRelevant(researchId, viewerId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countVisibleTopLevel(researchId, viewerId));
+    }
+
+    default Page<ResearchComment> findTopLevelOldest(UUID researchId, Pageable pageable) {
+        return Paging.of(pageable,
+                findTopLevelRowsOldest(researchId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countTopLevel(researchId));
+    }
+
+    default Page<ResearchComment> findTopLevelRelevant(UUID researchId, Pageable pageable) {
+        return Paging.of(pageable,
+                findTopLevelRowsRelevant(researchId, Paging.limit(pageable), Paging.offset(pageable)),
+                () -> countTopLevel(researchId));
+    }
+
+    @Query("SELECT c.* " + VISIBLE_TOP_LEVEL + " ORDER BY c.created_at ASC, c.id ASC LIMIT :limit OFFSET :offset")
+    List<ResearchComment> findVisibleTopLevelRowsOldest(@Param("researchId") UUID researchId,
+                                                        @Param("viewerId") UUID viewerId,
+                                                        @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT c.* " + VISIBLE_TOP_LEVEL + " ORDER BY " + RELEVANCE
+            + " DESC, c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
+    List<ResearchComment> findVisibleTopLevelRowsRelevant(@Param("researchId") UUID researchId,
+                                                          @Param("viewerId") UUID viewerId,
+                                                          @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT c.* " + ALL_TOP_LEVEL + " ORDER BY c.created_at ASC, c.id ASC LIMIT :limit OFFSET :offset")
+    List<ResearchComment> findTopLevelRowsOldest(@Param("researchId") UUID researchId,
+                                                 @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT c.* " + ALL_TOP_LEVEL + " ORDER BY " + RELEVANCE
+            + " DESC, c.created_at DESC, c.id DESC LIMIT :limit OFFSET :offset")
+    List<ResearchComment> findTopLevelRowsRelevant(@Param("researchId") UUID researchId,
+                                                   @Param("limit") int limit, @Param("offset") long offset);
+
     /**
      * Top-level comments for a research (parent IS NULL) — the research owner's
      * view, so it includes both hidden and moderation-held rows. The owner is
@@ -218,4 +282,9 @@ public interface ResearchCommentRepository extends JdbcRepo<ResearchComment, UUI
     @ak.dev.nibras.app.common.jdbc.hydration.Unhydrated
     @Query("SELECT * FROM research_comments WHERE parent_id = ANY(:parentIds) ORDER BY created_at ASC")
     List<ResearchComment> findRepliesOf(@Param("parentIds") UUID[] parentIds);
+
+    /** Soft-deletes the given replies — a deleted top-level comment takes its thread with it. */
+    @Modifying
+    @Query("UPDATE research_comments SET deleted_at = :at, like_count = 0 WHERE id = ANY(:ids) AND deleted_at IS NULL")
+    int softDeleteReplies(@Param("ids") UUID[] ids, @Param("at") java.time.LocalDateTime at);
 }

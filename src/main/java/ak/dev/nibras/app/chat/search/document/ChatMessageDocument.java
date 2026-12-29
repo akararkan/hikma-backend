@@ -32,6 +32,8 @@ public class ChatMessageDocument {
 
     /** The primary searchable field. */
     @Field(type = FieldType.Text)    private String body;
+    /** The body folded by the shared Arabic/Kurdish normalizer (ڕ→ر, ێ→ی, ك→ک, no tashkeel/tatweel/ZWNJ…): matches keyboard variants. */
+    @Field(type = FieldType.Text)    private String bodyLoose;
 
     @Field(type = FieldType.Keyword) private String type;
 

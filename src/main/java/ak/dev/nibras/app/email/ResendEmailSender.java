@@ -39,7 +39,7 @@ public class ResendEmailSender {
     @Value("${irc.email.from-address}")
     private String defaultFromAddress;
 
-    @Value("${irc.email.from-name:IRC Platform}")
+    @Value("${irc.email.from-name:Nibras}")
     private String defaultFromName;
 
     @Value("${irc.email.reply-to:}")

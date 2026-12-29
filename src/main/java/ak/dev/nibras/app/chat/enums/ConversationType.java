@@ -7,5 +7,11 @@ package ak.dev.nibras.app.chat.enums;
  */
 public enum ConversationType {
     DIRECT,
-    GROUP
+    GROUP,
+    /**
+     * BF1: "Saved messages" — a private conversation with yourself (notes, files, forwarded messages). Exactly one per
+     * user ({@code direct_key = 'saved:<owner>'}), one member (the owner), never a message request, never indexed for
+     * anyone else.
+     */
+    SAVED
 }

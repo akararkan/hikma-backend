@@ -1,0 +1,10 @@
+# DEVELOPMENT ONLY override: lets the Spring app on the host reach shieldgemma-ai on 127.0.0.1:8001.
+# It puts the service on the default (routable) network and publishes the port to LOOPBACK only. Do not use in production —
+# there the service stays on the internal network with no egress and no published port.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.shieldgemma.dev.yml --profile shieldgemma up -d shieldgemma-ai
+services:
+  shieldgemma-ai:
+    networks: !override [default]
+    ports: !override
+      - "127.0.0.1:8001:8001"

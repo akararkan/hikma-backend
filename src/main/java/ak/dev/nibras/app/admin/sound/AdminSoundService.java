@@ -54,6 +54,7 @@ public class AdminSoundService {
     private final S3StorageService storageService;
     private final VideoMetadataExtractor videoMetadataExtractor;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
+    private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
 
     private static final String AUDIO_PREFIX = "sounds/audio";
     private static final String COVER_PREFIX = "sounds/cover";
@@ -227,6 +228,7 @@ public class AdminSoundService {
     }
 
     public void archive(UUID soundId, String reason) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         soundService.archive(soundId);
         moderationRecorder.decision("SOUND", soundId.toString(), "ADMIN_SOUND_ARCHIVE",
                 reason, null, blastRadius(soundId));
@@ -242,6 +244,7 @@ public class AdminSoundService {
 
     /** Rights/safety takedown — archive + optionally mute every adopting post. */
     public int takedown(UUID soundId, String reason, boolean muteAdoptingPosts, String rightsClaimId) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         String radius = blastRadius(soundId);
         int muted = soundService.takedown(soundId, muteAdoptingPosts,
                 post -> postSearchService.indexAsync(post));
@@ -255,18 +258,37 @@ public class AdminSoundService {
 
     public void recategorize(UUID soundId, String category) {
         String parsed = parseCategory(category);
+        requireCuratedOrOwn(require(soundId));   // a member's sound keeps the category its uploader chose — recategorizing is editing
         soundService.recategorize(soundId, parsed);
         adminAuditor.record(AuditOperation.UPDATE, "Sound", soundId,
                 "ADMIN_SOUND_RECATEGORIZE", "→ " + parsed);
     }
 
+    /**
+     * Edit a sound's title / artist / cover. Allowed ONLY for the admin-curated library (sounds uploaded by an
+     * ADMIN, e.g. the official catalogue). A sound a member uploaded is that member's publication: staff can
+     * approve, reject, archive or take it down (moderation) but never rewrite it (RBAC: edit is author-only).
+     */
     public AdminSoundRow edit(UUID soundId, String title, String artistName, String coverArtUrl) {
+        requireCuratedOrOwn(require(soundId));
         SoundEntity s = soundService.editMetadata(soundId, title, artistName, coverArtUrl);
         adminAuditor.record(AuditOperation.UPDATE, "Sound", soundId, "ADMIN_SOUND_EDIT");
         return toRow(s);
     }
 
+    /** Metadata of a sound may change only if it is part of the admin-curated library, or the caller uploaded it. */
+    private void requireCuratedOrOwn(SoundEntity existing) {
+        UUID uploader = existing.getUploaderId();
+        boolean curated = uploader != null
+                && userRepository.roleOf(uploader).orElse(null) == ak.dev.nibras.app.user.enums.Role.ADMIN;
+        if (!curated) {
+            ak.dev.nibras.app.common.security.ContentAccessPolicy.requireEdit(
+                    SecurityUtils.requireCurrentUserId(), uploader);   // only the uploader themselves — never staff
+        }
+    }
+
     public void hardDelete(UUID soundId, String reason) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         String radius = blastRadius(soundId);
         soundService.hardDelete(soundId);
         moderationRecorder.decision("SOUND", soundId.toString(), "ADMIN_SOUND_DELETE",

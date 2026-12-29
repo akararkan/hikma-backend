@@ -18,5 +18,15 @@ public enum GroupAction {
     DELETE_ANY_MESSAGE,
     CREATE_INVITE,
     TRANSFER_OWNERSHIP,
-    DELETE_GROUP
+    DELETE_GROUP,
+    // ── v2 (docs/chat/CHAT_GROUPS.md §permissions) ──
+    SEND_MEDIA,          // photos, video, voice, files, locations
+    SEND_LINKS,
+    CREATE_POLL,
+    SHARE_INVITE_LINK,   // members may mint an additional invite link when the group allows it
+    RESET_INVITE_LINK,   // revoke / rotate links
+    BAN_MEMBER,
+    APPROVE_JOIN,
+    MENTION_EVERYONE,
+    VIEW_AUDIT_LOG
 }

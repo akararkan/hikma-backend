@@ -1,0 +1,218 @@
+databaseChangeLog:
+  # Phone sign-up, interests and phone-contact discovery (docs/signup/BRIEF.md Appendix G, mapped to the real schema in
+  # docs/signup/PHASE0_REPORT.md: uuid ids, fname/lname, password, phone_hmac as a hex string, suspended_until).
+  # Additive only. Old rows keep working:
+  #   · every existing user starts at discoverable_by_phone = 'nobody' and age_group = 'adult' (they never gave a birth date);
+  #   · the username rules run in a trigger ONLY when a username is set or changed, so an old mixed-case name can still be
+  #     updated for any other reason;
+  #   · nothing is dropped or rewritten, apart from the stored generated column users.full_name (a table rewrite; users is small).
+  # Phone numbers appear here only as HMAC hex strings (same HMAC as PhoneService: HMAC-SHA256(CONTACT_PEPPER, E.164 with "+")),
+  # never in plain form. phone_enc holds the number encrypted by the application (needed to send codes, never used to match).
+  # Change set 038-signup-interests-contacts runs in one transaction. 038b-signup-indexes builds the indexes on users
+  # CONCURRENTLY (outside a transaction); an invalid leftover of an interrupted build must be dropped by hand before a re-run.
+
+  - changeSet:
+      id: 038-signup-interests-contacts
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              -- look-alike folding, the same rule as usernameSkeleton() in signup.ts
+              CREATE OR REPLACE FUNCTION username_skeleton(k text) RETURNS text
+              LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+                SELECT replace(replace(translate(replace(replace(k, '.', ''), '_', ''), '01345789i', 'oleastbgl'), 'rn', 'm'), 'vv', 'w')
+              $$;
+
+              ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS full_name text GENERATED ALWAYS AS
+                  (CASE WHEN lname IS NULL OR lname = '' THEN fname ELSE fname || ' ' || lname END) STORED,
+                ADD COLUMN IF NOT EXISTS name_search_key text,
+                ADD COLUMN IF NOT EXISTS phone_hmac_version smallint,
+                ADD COLUMN IF NOT EXISTS phone_enc bytea,
+                ADD COLUMN IF NOT EXISTS birth_date date,
+                ADD COLUMN IF NOT EXISTS age_group text NOT NULL DEFAULT 'adult'
+                  CHECK (age_group IN ('adult', 'minor')),
+                ADD COLUMN IF NOT EXISTS discoverable_by_phone text NOT NULL DEFAULT 'nobody'
+                  CHECK (discoverable_by_phone IN ('everyone', 'mutual', 'nobody')),
+                ADD COLUMN IF NOT EXISTS contacts_sync_enabled boolean NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS contacts_synced_at timestamptz,
+                ADD COLUMN IF NOT EXISTS notify_contact_joined boolean NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS onboarding_step text;
+
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_minor_not_discoverable') THEN
+                  ALTER TABLE users ADD CONSTRAINT users_minor_not_discoverable
+                    CHECK (age_group <> 'minor' OR discoverable_by_phone = 'nobody');
+                END IF;
+              END $$;
+
+              -- second line of defence for reserved usernames (the app checks first). The list must equal RESERVED_USERNAMES in
+              -- signup.ts and in SignupRules.java; a test compares all three.
+              CREATE TABLE IF NOT EXISTS reserved_usernames (skeleton text PRIMARY KEY);
+              INSERT INTO reserved_usernames (skeleton)
+              SELECT DISTINCT username_skeleton(w) FROM unnest(ARRAY[
+                'admin', 'administrator', 'root', 'support', 'help', 'helpdesk', 'security', 'official', 'verified', 'staff', 'team', 'moderator', 'mod', 'system',
+                'null', 'undefined', 'api', 'www', 'mail', 'info', 'contact', 'abuse', 'press', 'legal', 'privacy', 'terms', 'login', 'logout', 'signup', 'register',
+                'settings', 'explore', 'search', 'reels', 'stories', 'story', 'chat', 'messages', 'notifications', 'activity', 'anonymous', 'everyone', 'here', 'me', 'you',
+                'user', 'users', 'profile', 'home', 'feed', 'tags', 'tag', 'hashtag', 'hashtags', 'create', 'new', 'edit', 'delete', 'post', 'posts',
+                'nibras', 'nibrasapp', 'nibrasofficial', 'nibrassupport', 'nibrasteam', 'nibrashelp', 'nibrassecurity',
+                'policies', 'p', 'r', 'u', 'q', 't', 'join', 'dev', 'unavailable', 'people', 'qr', 'admin', 'uploads', 'assets', 'favicon', 'ika', 'qna', 'research',
+                'saved', 'download', 'app', 'share', 'about', 'verify', 'auth', 'health', 'actuator', 'onboarding', 'signin', 'guidelines', 'follow-requests']) AS w
+              ON CONFLICT DO NOTHING;
+
+              -- The username rules run when a username is set or changed, not on every update of an old row.
+              CREATE OR REPLACE FUNCTION users_check_username() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN
+                IF NEW.username IS NULL OR (TG_OP = 'UPDATE' AND NEW.username IS NOT DISTINCT FROM OLD.username) THEN RETURN NEW; END IF;
+                IF NOT (NEW.username ~ '^[a-z0-9._]{3,30}$' AND NEW.username !~ '^[._]' AND NEW.username !~ '[._]$' AND NEW.username !~ '\.\.'
+                        AND regexp_replace(NEW.username, '[._]', '', 'g') !~ '^[0-9]+$'
+                        AND length(regexp_replace(NEW.username, '[^0-9]', '', 'g')) <= 6) THEN
+                  RAISE EXCEPTION 'invalid username' USING ERRCODE = '23514';
+                END IF;
+                IF coalesce(current_setting('nibras.allow_reserved', true), '') <> 'on'
+                   AND EXISTS (SELECT 1 FROM reserved_usernames r WHERE r.skeleton = username_skeleton(NEW.username)) THEN
+                  RAISE EXCEPTION 'reserved username' USING ERRCODE = '23514';
+                END IF;
+                RETURN NEW;
+              END $$;
+              DROP TRIGGER IF EXISTS users_username_rules ON users;
+              CREATE TRIGGER users_username_rules BEFORE INSERT OR UPDATE OF username ON users
+                FOR EACH ROW EXECUTE FUNCTION users_check_username();
+
+              -- sign-up in progress: nothing here is an account
+              CREATE TABLE IF NOT EXISTS signup_sessions (
+                id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                phone_hmac         varchar(64) NOT NULL,
+                phone_hmac_version smallint NOT NULL,
+                phone_enc          bytea NOT NULL,
+                device_hash        varchar(64),
+                first_name         text,
+                last_name          text,
+                birth_date         date,
+                username           text,
+                created_at         timestamptz NOT NULL DEFAULT now(),
+                expires_at         timestamptz NOT NULL DEFAULT now() + interval '1 hour'
+              );
+              CREATE INDEX IF NOT EXISTS signup_sessions_phone ON signup_sessions (phone_hmac);
+              CREATE INDEX IF NOT EXISTS signup_sessions_expiry ON signup_sessions (expires_at);
+
+              CREATE TABLE IF NOT EXISTS username_reservations (
+                username   text PRIMARY KEY CHECK (username ~ '^[a-z0-9._]{3,30}$'),
+                session_id uuid NOT NULL REFERENCES signup_sessions(id) ON DELETE CASCADE,
+                expires_at timestamptz NOT NULL
+              );
+              CREATE INDEX IF NOT EXISTS username_reservations_session ON username_reservations (session_id);
+
+              -- under-13 attempts: only a hash of the number and of the device, never the birth date
+              CREATE TABLE IF NOT EXISTS signup_cooldowns (
+                key_hash      varchar(64) PRIMARY KEY,
+                kind          text NOT NULL CHECK (kind IN ('phone', 'device')),
+                blocked_until timestamptz NOT NULL
+              );
+
+              -- interests: what the person wants to see (labels and icons live in the apps, not here)
+              CREATE TABLE IF NOT EXISTS interest_topics (
+                id         text PRIMARY KEY CHECK (id ~ '^[a-z0-9_]{2,40}$'),
+                sort_order integer NOT NULL DEFAULT 0,
+                active     boolean NOT NULL DEFAULT true
+              );
+              CREATE TABLE IF NOT EXISTS interest_topic_tags (
+                topic_id text   NOT NULL REFERENCES interest_topics(id) ON DELETE CASCADE,
+                tag_id   bigint NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+                PRIMARY KEY (topic_id, tag_id)
+              );
+              CREATE TABLE IF NOT EXISTS user_interests (
+                user_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                topic_id  text NOT NULL REFERENCES interest_topics(id),
+                kind      text NOT NULL CHECK (kind IN ('more', 'less')),
+                chosen_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, topic_id)
+              );
+              CREATE INDEX IF NOT EXISTS user_interests_topic ON user_interests (topic_id, kind);
+
+              INSERT INTO interest_topics (id, sort_order) VALUES
+                ('music', 1), ('movies_series', 2), ('comedy', 3), ('gaming', 4), ('anime_comics', 5),
+                ('football', 6), ('sports_other', 7), ('fitness', 8),
+                ('technology', 9), ('science', 10), ('education', 11), ('books_poetry', 12), ('history', 13), ('business_money', 14),
+                ('art_design', 15), ('photography', 16), ('fashion_beauty', 17), ('diy_crafts', 18),
+                ('food_cooking', 19), ('travel', 20), ('nature_outdoors', 21), ('pets_animals', 22), ('cars', 23), ('home_garden', 24)
+              ON CONFLICT DO NOTHING;
+              -- topic -> tags, only where the tag already exists; topics without tags simply give the feed nothing to expand
+              INSERT INTO interest_topic_tags (topic_id, tag_id)
+              SELECT m.topic_id, t.id
+                FROM (VALUES
+                  ('books_poetry', 'books'), ('books_poetry', 'poetry'), ('books_poetry', 'manuscripts'),
+                  ('history', 'historia'), ('history', 'heritage'), ('history', 'sejarahislam'), ('history', 'ottomanstudies'),
+                  ('art_design', 'architecture'), ('art_design', 'ebru'), ('art_design', 'tatreez'),
+                  ('business_money', 'economy'), ('business_money', 'inflation'), ('business_money', 'imf'),
+                  ('education', 'education'), ('education', 'teaching'),
+                  ('science', 'climate'), ('science', 'medicine'), ('science', 'pharmacy'),
+                  ('sports_other', 'cricket'), ('football', 'worldcup2034'),
+                  ('nature_outdoors', 'nature'), ('nature_outdoors', 'mountains'), ('nature_outdoors', 'hindukush'),
+                  ('travel', 'istanbul'), ('travel', 'marrakech'), ('travel', 'samarkand'), ('travel', 'zanzibar'), ('travel', 'bukhara'),
+                  ('food_cooking', 'bosanskakafa')
+                ) AS m(topic_id, canonical_key)
+                JOIN tags t ON t.canonical_key = m.canonical_key
+              ON CONFLICT DO NOTHING;
+
+              -- phone contacts: HMACs only, and only for people who asked to be told when contacts join, or chose "mutual"
+              CREATE TABLE IF NOT EXISTS contact_edges (
+                owner_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                number_hmac  varchar(64) NOT NULL,
+                hmac_version smallint NOT NULL,
+                seen_at      timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (owner_id, number_hmac)
+              );
+              CREATE INDEX IF NOT EXISTS contact_edges_by_number ON contact_edges (number_hmac);
+
+              -- accounts whose uploads looked like counting through numbers; reviewed by a person, never by a number list
+              CREATE TABLE IF NOT EXISTS contact_upload_flags (
+                user_id    uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                flagged_at timestamptz NOT NULL DEFAULT now(),
+                reason     text NOT NULL,
+                hits       integer NOT NULL DEFAULT 1
+              );
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP TABLE IF EXISTS contact_upload_flags;
+              DROP TABLE IF EXISTS contact_edges;
+              DROP TABLE IF EXISTS user_interests;
+              DROP TABLE IF EXISTS interest_topic_tags;
+              DROP TABLE IF EXISTS interest_topics;
+              DROP TABLE IF EXISTS signup_cooldowns;
+              DROP TABLE IF EXISTS username_reservations;
+              DROP TABLE IF EXISTS signup_sessions;
+              DROP TRIGGER IF EXISTS users_username_rules ON users;
+              DROP FUNCTION IF EXISTS users_check_username();
+              DROP TABLE IF EXISTS reserved_usernames;
+              ALTER TABLE users DROP CONSTRAINT IF EXISTS users_minor_not_discoverable;
+              ALTER TABLE users
+                DROP COLUMN IF EXISTS onboarding_step, DROP COLUMN IF EXISTS notify_contact_joined, DROP COLUMN IF EXISTS contacts_synced_at,
+                DROP COLUMN IF EXISTS contacts_sync_enabled, DROP COLUMN IF EXISTS discoverable_by_phone, DROP COLUMN IF EXISTS age_group,
+                DROP COLUMN IF EXISTS birth_date, DROP COLUMN IF EXISTS phone_enc, DROP COLUMN IF EXISTS phone_hmac_version,
+                DROP COLUMN IF EXISTS name_search_key, DROP COLUMN IF EXISTS full_name;
+              DROP FUNCTION IF EXISTS username_skeleton(text);
+
+  - changeSet:
+      id: 038b-signup-indexes
+      author: nibras
+      runInTransaction: false
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS users_username_lower_uq ON users (lower(username));
+              CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS users_phone_hmac_uq ON users (phone_hmac) WHERE phone_hmac IS NOT NULL;
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              DROP INDEX IF EXISTS users_phone_hmac_uq;
+              DROP INDEX IF EXISTS users_username_lower_uq

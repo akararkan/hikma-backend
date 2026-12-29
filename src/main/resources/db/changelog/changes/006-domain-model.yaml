@@ -1,0 +1,178 @@
+databaseChangeLog:
+  # ── 02 Topics ─────────────────────────────────────────────────────────────
+  - changeSet:
+      id: 006-topics-taxonomy
+      author: nibras
+      comment: >
+        Topics become a managed taxonomy: a parent for hierarchies, a URL slug,
+        localized descriptions next to the localized names, a visibility flag,
+        and an approval workflow (members propose, an admin approves). Existing
+        topics are approved, public, top-level.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE topics
+                ADD COLUMN IF NOT EXISTS slug            varchar(120),
+                ADD COLUMN IF NOT EXISTS parent_id       integer,
+                ADD COLUMN IF NOT EXISTS description_en  varchar(500),
+                ADD COLUMN IF NOT EXISTS description_ar  varchar(500),
+                ADD COLUMN IF NOT EXISTS description_ckb varchar(500),
+                ADD COLUMN IF NOT EXISTS visibility      varchar(16)  NOT NULL DEFAULT 'PUBLIC',
+                ADD COLUMN IF NOT EXISTS status          varchar(16)  NOT NULL DEFAULT 'APPROVED',
+                ADD COLUMN IF NOT EXISTS sort_order      integer      NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS follower_count  bigint       NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS proposed_by     uuid,
+                ADD COLUMN IF NOT EXISTS reviewed_by     uuid,
+                ADD COLUMN IF NOT EXISTS reviewed_at     timestamp(6),
+                ADD COLUMN IF NOT EXISTS review_note     varchar(500),
+                ADD COLUMN IF NOT EXISTS created_at      timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                ADD COLUMN IF NOT EXISTS updated_at      timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP;
+              UPDATE topics
+                 SET slug = trim(both '-' from regexp_replace(lower(unaccent(name_en)), '[^a-z0-9]+', '-', 'g'))
+               WHERE slug IS NULL;
+              ALTER TABLE topics ALTER COLUMN slug SET NOT NULL;
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_topics_slug ON topics (slug);
+              CREATE INDEX IF NOT EXISTS idx_topics_parent ON topics (parent_id) WHERE parent_id IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_topics_pending ON topics (created_at) WHERE status = 'PENDING';
+              ALTER TABLE topics
+                ADD CONSTRAINT fk_topics_parent      FOREIGN KEY (parent_id)   REFERENCES topics (id) ON DELETE RESTRICT,
+                ADD CONSTRAINT fk_topics_proposed_by FOREIGN KEY (proposed_by) REFERENCES users (id)  ON DELETE SET NULL,
+                ADD CONSTRAINT fk_topics_reviewed_by FOREIGN KEY (reviewed_by) REFERENCES users (id)  ON DELETE SET NULL,
+                ADD CONSTRAINT ck_topics_not_own_parent CHECK (parent_id IS NULL OR parent_id <> id);
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE topics DROP CONSTRAINT IF EXISTS fk_topics_parent, DROP CONSTRAINT IF EXISTS fk_topics_proposed_by,
+                DROP CONSTRAINT IF EXISTS fk_topics_reviewed_by, DROP CONSTRAINT IF EXISTS ck_topics_not_own_parent;
+              ALTER TABLE topics DROP COLUMN IF EXISTS slug, DROP COLUMN IF EXISTS parent_id, DROP COLUMN IF EXISTS description_en,
+                DROP COLUMN IF EXISTS description_ar, DROP COLUMN IF EXISTS description_ckb, DROP COLUMN IF EXISTS visibility,
+                DROP COLUMN IF EXISTS status, DROP COLUMN IF EXISTS sort_order, DROP COLUMN IF EXISTS follower_count,
+                DROP COLUMN IF EXISTS proposed_by, DROP COLUMN IF EXISTS reviewed_by, DROP COLUMN IF EXISTS reviewed_at,
+                DROP COLUMN IF EXISTS review_note, DROP COLUMN IF EXISTS created_at, DROP COLUMN IF EXISTS updated_at;
+
+  - changeSet:
+      id: 006-topic-follows-and-links
+      author: nibras
+      comment: >
+        topic_follows (who follows which topic) and the links that file research
+        papers and questions under topics. Each row is a fact that is created and
+        deleted, never edited, so it carries created_at only. Primary keys are the
+        natural pairs, which also make a duplicate follow or link impossible.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE topic_follows (
+                user_id    uuid         NOT NULL REFERENCES users (id)  ON DELETE CASCADE,
+                topic_id   integer      NOT NULL REFERENCES topics (id) ON DELETE CASCADE,
+                created_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (user_id, topic_id));
+              CREATE INDEX idx_topic_follows_topic ON topic_follows (topic_id, created_at DESC);
+              CREATE TABLE research_topics (
+                research_id uuid         NOT NULL REFERENCES researches (id) ON DELETE CASCADE,
+                topic_id    integer      NOT NULL REFERENCES topics (id)     ON DELETE CASCADE,
+                created_at  timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (research_id, topic_id));
+              CREATE INDEX idx_research_topics_topic ON research_topics (topic_id, research_id);
+              CREATE TABLE question_topics (
+                question_id uuid         NOT NULL REFERENCES questions (id) ON DELETE CASCADE,
+                topic_id    integer      NOT NULL REFERENCES topics (id)    ON DELETE CASCADE,
+                created_at  timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (question_id, topic_id));
+              CREATE INDEX idx_question_topics_topic ON question_topics (topic_id, question_id);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS question_topics; DROP TABLE IF EXISTS research_topics; DROP TABLE IF EXISTS topic_follows;
+
+  # ── 06 Safety: user sanctions ────────────────────────────────────────────
+  - changeSet:
+      id: 006-user-sanctions
+      author: nibras
+      comment: >
+        Sanctions issued by staff: WARNING, POSTING_RESTRICTION, SUSPENSION, BAN.
+        user_sanctions is the history; users.suspended_until and
+        users.posting_restricted_until are recomputed from it on every change so
+        that the per-request checks cost no extra query.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE user_sanctions (
+                id          uuid         PRIMARY KEY,
+                user_id     uuid         NOT NULL REFERENCES users (id)   ON DELETE CASCADE,
+                type        varchar(24)  NOT NULL,
+                reason      varchar(500) NOT NULL,
+                report_id   uuid                  REFERENCES reports (id) ON DELETE SET NULL,
+                issued_by   uuid                  REFERENCES users (id)   ON DELETE SET NULL,
+                starts_at   timestamp(6) NOT NULL,
+                ends_at     timestamp(6),
+                lifted_at   timestamp(6),
+                lifted_by   uuid                  REFERENCES users (id)   ON DELETE SET NULL,
+                lift_reason varchar(500),
+                created_at  timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                updated_at  timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                CONSTRAINT ck_user_sanctions_period CHECK (ends_at IS NULL OR ends_at > starts_at));
+              CREATE INDEX idx_user_sanctions_user   ON user_sanctions (user_id, created_at DESC, id DESC);
+              CREATE INDEX idx_user_sanctions_active ON user_sanctions (created_at DESC, id DESC) WHERE lifted_at IS NULL;
+              ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS suspended_until          timestamp(6),
+                ADD COLUMN IF NOT EXISTS posting_restricted_until timestamp(6);
+      rollback:
+        - sql:
+            sql: ALTER TABLE users DROP COLUMN IF EXISTS suspended_until, DROP COLUMN IF EXISTS posting_restricted_until; DROP TABLE IF EXISTS user_sanctions;
+
+  # ── Data rule: indexed cursor pagination ─────────────────────────────────
+  - changeSet:
+      id: 006-cursor-feed-indexes
+      author: nibras
+      comment: >
+        Keyset indexes for the cursor feeds: the database seeks straight to
+        (time, id) instead of counting past OFFSET rows.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE INDEX IF NOT EXISTS idx_research_feed_keyset ON researches (published_at DESC, id DESC)
+                WHERE status = 'PUBLISHED' AND deleted_at IS NULL;
+              CREATE INDEX IF NOT EXISTS idx_question_feed_keyset ON questions (created_at DESC, id DESC)
+                WHERE deleted_at IS NULL;
+      rollback:
+        - sql:
+            sql: DROP INDEX IF EXISTS idx_research_feed_keyset; DROP INDEX IF EXISTS idx_question_feed_keyset;
+
+  # ── 05 Messaging: calls are not part of Nibras ───────────────────────────
+  - changeSet:
+      id: 006-drop-call-and-stream-tables
+      author: nibras
+      comment: >
+        Voice/video calls and live streaming were removed from the application;
+        their six tables stayed behind, empty and unreferenced. Messaging keeps
+        conversations, members and messages only.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              DROP TABLE IF EXISTS call_participants;
+              DROP TABLE IF EXISTS call_sessions;
+              DROP TABLE IF EXISTS stream_gift_tallies;
+              DROP TABLE IF EXISTS stream_guests;
+              DROP TABLE IF EXISTS stream_viewers;
+              DROP TABLE IF EXISTS live_streams;
+      rollback:
+        - sqlFile:
+            path: db/changelog/sql/006-rollback-call-and-stream-tables.sql
+            splitStatements: true
+            endDelimiter: ;

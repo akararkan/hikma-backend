@@ -28,6 +28,29 @@ public class TagController {
 
     private final TrendingTagRepository trendingRepo;
     private final ContentTagService     contentTagService;
+    /** Honours the new tag moderation state (banned / hidden / restricted) on these legacy surfaces. */
+    private final ak.dev.nibras.app.search.tag.LegacyTagGate tagGate;
+
+    /** Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md §2): their posts never appear on tag pages for non-followers. */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    /** "Only me" / "Followers" posts, held and deleted posts, private accounts (post/audience). Absent only in hand-wired unit tests. */
+    private ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVisiblePosts(ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts) { this.visiblePosts = visiblePosts; }
+
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /** Social content types a private account hides (research and Q&A stay public). */
+    private static boolean socialType(String contentType) {
+        return contentType != null && (contentType.equalsIgnoreCase("POST") || contentType.equalsIgnoreCase("REEL")
+                || contentType.equalsIgnoreCase("STORY"));
+    }
 
     /** Trending tag for the UI: name, usage count, and 0-based rank. */
     public record TrendingTag(String tag, long usageCount, int rank) {}
@@ -53,8 +76,11 @@ public class TagController {
     @GetMapping("/trending")
     public List<TrendingTag> trending(@RequestParam(defaultValue = "ALL") String scope,
                                       @RequestParam(defaultValue = "20") int limit) {
-        return trendingRepo.topForScope(normalizeScope(scope), Math.min(Math.max(limit, 1), 100))
+        int want = Math.min(Math.max(limit, 1), 100);
+        // Over-fetch a little so a few banned / restricted tags dropped below do not shorten the strip.
+        return tagGate.filterPromotable(trendingRepo.topForScope(normalizeScope(scope), Math.min(want + 20, 120)), TrendingTagEntity::getTag)
                 .stream()
+                .limit(want)
                 .map(t -> new TrendingTag(t.getTag(),
                         t.getUsageCount() == null ? 0 : t.getUsageCount(),
                         t.getTagRank() == null ? 0 : t.getTagRank()))
@@ -73,6 +99,7 @@ public class TagController {
     public Map<String, Object> content(@PathVariable String tag,
                                        @RequestParam(defaultValue = "20") int pageSize,
                                        @RequestParam(required = false) String cursor) {
+        tagGate.requireViewable(tag);
         int clampedSize = Math.min(Math.max(pageSize, 1), 100);
         Cursor c = Cursor.decode(cursor);
 
@@ -86,15 +113,34 @@ public class TagController {
             rows = contentTagService.contentForTagAfter(tag, c.createdAt, c.contentId, clampedSize);
         }
 
+        java.util.Set<UUID> socialAuthors = rows.stream().filter(r -> socialType(r.getContentType()))
+                .map(ContentByTagEntity::getAuthorId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        java.util.Set<UUID> hidden;
+        try {
+            hidden = socialAuthors.isEmpty() ? java.util.Set.of() : privateAccounts.hiddenFor(
+                    ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null), socialAuthors);
+        } catch (Exception e) {
+            hidden = socialAuthors;                                  // fail closed
+        }
+        // Posts and reels also answer to their author's audience ("Only me", "Followers") and must still be live.
+        java.util.Set<UUID> postIds = rows.stream()
+                .filter(r -> r.getContentType() != null && (r.getContentType().equalsIgnoreCase("POST") || r.getContentType().equalsIgnoreCase("REEL")))
+                .map(ContentByTagEntity::getContentId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        final java.util.Set<UUID> seenPosts = visiblePosts == null || postIds.isEmpty() ? postIds
+                : visiblePosts.visibleAmong(ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null), postIds);
+        final java.util.Set<UUID> hide = hidden;
         List<TaggedContent> items = rows.stream()
+                .filter(r -> !(socialType(r.getContentType()) && hide.contains(r.getAuthorId())))
+                .filter(r -> !postIds.contains(r.getContentId()) || seenPosts.contains(r.getContentId()))
                 .map(r -> new TaggedContent(r.getContentId(), r.getContentType(),
                         r.getAuthorId(), r.getTitlePreview(), r.getCreatedAt()))
                 .toList();
 
-        String nextCursor = items.isEmpty()
-                ? null
-                : Cursor.encode(items.get(items.size() - 1).createdAt(),
-                                items.get(items.size() - 1).contentId());
+        // The cursor follows the last RAW row so a page whose rows were all hidden still advances.
+        ContentByTagEntity last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+        String nextCursor = last == null ? null : Cursor.encode(last.getCreatedAt(), last.getContentId());
 
         return Map.of(
                 "tag",        tag.toLowerCase().strip(),
@@ -111,6 +157,7 @@ public class TagController {
     @GetMapping("/{tag}/usage")
     public Map<String, Object> usage(@PathVariable String tag,
                                      @RequestParam(defaultValue = "ALL") String scope) {
+        tagGate.requireViewable(tag);
         String normalisedTag = tag.toLowerCase().strip();
         if ("*".equals(scope) || "ALL_SCOPES".equalsIgnoreCase(scope)) {
             return Map.of(
@@ -137,7 +184,10 @@ public class TagController {
     public List<TagSuggestion> search(@RequestParam String prefix,
                                       @RequestParam(defaultValue = "ALL") String scope,
                                       @RequestParam(defaultValue = "10") int limit) {
-        return contentTagService.prefixSearch(normalizeScope(scope), prefix, limit).stream()
+        int want = Math.min(Math.max(limit, 1), 50);
+        return tagGate.filterPromotable(contentTagService.prefixSearch(normalizeScope(scope), prefix, Math.min(want + 10, 60)),
+                        ak.dev.nibras.app.common.tag.entity.TagCounterEntity::getTag).stream()
+                .limit(want)
                 .map(t -> new TagSuggestion(t.getTag(),
                         t.getUsageCount() == null ? 0L : t.getUsageCount()))
                 .toList();

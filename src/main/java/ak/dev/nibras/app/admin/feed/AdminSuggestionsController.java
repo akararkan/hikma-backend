@@ -24,7 +24,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/suggestions")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','ANALYST')")   // §6 matrix: PYMK observability is ANALYST-readable
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: PYMK observability is ANALYST-readable
 public class AdminSuggestionsController {
 
     private final FriendSuggestionService friendSuggestionService;

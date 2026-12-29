@@ -68,7 +68,7 @@ public class AdminNotificationController {
     // ── stats + registry ────────────────────────────────────────────────
 
     @GetMapping("/stats")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPPORT','ANALYST')")   // §6 matrix: notifications RO
+    @PreAuthorize("hasRole('ADMIN')")   // §6 matrix: notifications RO
     public ResponseEntity<Map<String, Object>> stats(
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
@@ -96,7 +96,7 @@ public class AdminNotificationController {
 
     /** Static registry of every NotificationType with its delivery metadata. */
     @GetMapping("/types")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPPORT','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<Map<String, Object>>> types() {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (NotificationType type : NotificationType.values()) {
@@ -125,7 +125,13 @@ public class AdminNotificationController {
             @RequestBody AnnouncementBody body) {
         ak.dev.nibras.app.user.enums.Role role = null;
         if (body.audienceRole() != null && !body.audienceRole().isBlank()) {
-            role = ak.dev.nibras.app.user.enums.Role.valueOf(body.audienceRole().trim().toUpperCase());
+            try {
+                role = ak.dev.nibras.app.user.enums.Role.parseStrict(body.audienceRole());
+            } catch (IllegalArgumentException e) {
+                throw new ak.dev.nibras.app.common.exception.BadRequestException(
+                        ak.dev.nibras.app.common.messages.RbacMessages.ROLE_INVALID_MSG,
+                        ak.dev.nibras.app.common.messages.RbacMessages.ROLE_INVALID);
+            }
         }
         ak.dev.nibras.app.common.enums.Language language = null;
         if (body.audienceLanguage() != null && !body.audienceLanguage().isBlank()) {

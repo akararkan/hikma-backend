@@ -37,6 +37,9 @@ public class ReportService {
     private final ReportRepository repo;
     private final RateLimiter rateLimiter;
     private final ReportEvidenceService evidenceService;
+    /** A report on a post / story / user re-checks the media it shows (ShieldGemma brief §5.2). Optional + inert when the layer is off. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.safety.ReportedMediaRescanner mediaRescanner;
 
     @Transactional
     public Report submit(UUID reporterId, ReportTargetType targetType, UUID targetId,
@@ -63,8 +66,9 @@ public class ReportService {
 
         // Dedup: an open report by this reporter for the same group is reused
         // rather than duplicated — one queue item, not many identical rows.
+        boolean[] fresh = {false};
         Report report = repo.findFirstByReporterIdAndGroupKeyAndStateIn(reporterId, groupKey, OPEN_STATES)
-                .orElseGet(() -> repo.save(Report.builder()
+                .orElseGet(() -> { fresh[0] = true; return repo.save(Report.builder()
                         .reporterId(reporterId)
                         .targetType(targetType)
                         .targetId(targetId)
@@ -75,12 +79,29 @@ public class ReportService {
                         .state(ReportState.SUBMITTED)
                         .resolution(Resolution.NONE)
                         .groupKey(groupKey)
-                        .build()));
+                        .build()); });
 
         // Evidence freezes at submit — comments hard-delete, stories TTL out,
         // profiles are editable. One snapshot per group (first report wins).
         evidenceService.snapshotIfAbsent(report);
+        if (fresh[0] && targetId != null && mediaRescanner != null) rescanAfterCommit(targetType, targetId);
         return report;
+    }
+
+    /** Runs the media re-check once the report row is committed (and never inside the reporter's request path on failure). */
+    private void rescanAfterCommit(ReportTargetType type, UUID targetId) {
+        Runnable job = () -> {
+            try { mediaRescanner.onReport(type.name(), targetId); }
+            catch (Exception ignored) { /* the report itself has already succeeded */ }
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { job.run(); }
+                    });
+        } else {
+            job.run();
+        }
     }
 
     @Transactional(readOnly = true)
@@ -92,7 +113,7 @@ public class ReportService {
     public Report appeal(UUID reporterId, UUID reportId) {
         Report r = repo.findById(reportId)
                 .orElseThrow(() -> new ResourceNotFoundException("Report", "id", reportId));
-        if (!r.getReporterId().equals(reporterId)) {
+        if (r.getReporterId() == null || !r.getReporterId().equals(reporterId)) {
             throw new ForbiddenException(SettingsMessages.NOT_REPORTER_MSG, SettingsMessages.NOT_REPORTER);
         }
         if (r.getState() != ReportState.ACTIONED && r.getState() != ReportState.DISMISSED) {

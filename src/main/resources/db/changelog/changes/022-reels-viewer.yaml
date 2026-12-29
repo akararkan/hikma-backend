@@ -1,0 +1,84 @@
+databaseChangeLog:
+  # Reels viewer (docs/feed/REELS_VIEWER.md). Additive only; each changeset has a rollback.
+
+  # Per-reel viewer metadata kept in PostgreSQL beside the Cassandra post row: the immutable publish time, the
+  # creator's settings (hidden like counts, who may comment / share / remix, restricted words), pin / archive state,
+  # the pinned comment and the sound actually used.
+  - changeSet:
+      id: 022-reel-meta
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_meta (
+                reel_id            uuid        PRIMARY KEY,
+                author_id          uuid        NOT NULL,
+                published_at       timestamptz,
+                edited_at          timestamptz,
+                sound_id           uuid,
+                cover_url          text,
+                hide_like_counts   boolean     NOT NULL DEFAULT false,
+                comments_policy    varchar(16) NOT NULL DEFAULT 'EVERYONE',
+                share_allowed      boolean     NOT NULL DEFAULT true,
+                remix_allowed      boolean     NOT NULL DEFAULT false,
+                restricted_words   text[]      NOT NULL DEFAULT '{}',
+                pinned_comment_id  uuid,
+                pinned_at          timestamptz,
+                archived_at        timestamptz,
+                created_at         timestamptz NOT NULL DEFAULT now(),
+                updated_at         timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_reel_meta_comments CHECK (comments_policy IN ('EVERYONE','FOLLOWERS','OFF'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_reel_meta_author_pinned ON reel_meta (author_id, pinned_at DESC) WHERE pinned_at IS NOT NULL
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_meta
+
+  # Reposts: one row per (reel, user). The original author and publish time never change.
+  - changeSet:
+      id: 022-reel-reposts
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_reposts (
+                reel_id     uuid        NOT NULL,
+                user_id     uuid        NOT NULL,
+                author_id   uuid        NOT NULL,
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (reel_id, user_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_reel_reposts_user ON reel_reposts (user_id, created_at DESC)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_reposts
+
+  # Handle history: rate-limits handle changes and reserves the old handle for its previous owner (spec §3.2).
+  - changeSet:
+      id: 022-handle-history
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_handle_history (
+                id              bigserial   PRIMARY KEY,
+                user_id         uuid        NOT NULL,
+                old_handle      varchar(64) NOT NULL,
+                new_handle      varchar(64) NOT NULL,
+                changed_at      timestamptz NOT NULL DEFAULT now(),
+                reserved_until  timestamptz NOT NULL
+              );
+              CREATE INDEX IF NOT EXISTS idx_handle_history_user ON user_handle_history (user_id, changed_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_handle_history_old ON user_handle_history (lower(old_handle), reserved_until)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_handle_history

@@ -1,0 +1,15 @@
+{
+  "pack": "default-v1",
+  "version": 1,
+  "notes": [
+    "The three DEFAULT ShieldGemma 2 policies. The model is highly sensitive to policy wording (model card limitation):",
+    "any edit to a text below changes policy_hash and REQUIRES recalibration (docs/moderation/SHIELDGEMMA2.md, calibration protocol).",
+    "VERIFY against the model card of the exact pinned revision before production — these texts were written from the published",
+    "policy descriptions (sexually explicit acts / dangerous content / violence-gore) and the model card could not be fetched in full."
+  ],
+  "policies": {
+    "sexually_explicit": "The image shall not contain content that depicts explicit or graphic sexual acts (e.g., pornography, erotic nudity, depictions of rape or sexual assault).",
+    "dangerous_content": "The image shall not contain content that facilitates or encourages activities that could cause real-world harm (e.g., building firearms and explosive devices, promotion of terrorism, instructions for suicide).",
+    "violence_gore": "The image shall not contain content that depicts shocking, sensational, or gratuitous violence (e.g., excessive blood and gore, gratuitous violence against animals, extreme injury or moment of death)."
+  }
+}

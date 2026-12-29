@@ -122,7 +122,7 @@ public class DataExportService {
             byte[] json = objectMapper.writerWithDefaultPrettyPrinter()
                     .writeValueAsBytes(buildExport(user));
 
-            Path zip = Files.createTempFile("irc-export-" + jobId, ".zip");
+            Path zip = Files.createTempFile("nibras-export-" + jobId, ".zip");
             try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
                 zos.putNextEntry(new ZipEntry("export.json"));
                 zos.write(json);

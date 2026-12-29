@@ -69,6 +69,15 @@ public interface S3StorageService {
     }
 
     /**
+     * Like {@link #presignPut} but binds the exact {@code Content-Length} into the signature, so storage itself refuses a
+     * body of any other size (video 30 MiB rule, defence in depth — the stored size is re-verified at completion anyway).
+     * Backends that cannot sign a length fall back to the plain presign.
+     */
+    default String presignPutExact(String s3Key, String contentType, long contentLength, int expiryMinutes) {
+        return presignPut(s3Key, contentType, expiryMinutes);
+    }
+
+    /**
      * Upload raw bytes at a specific key (spec §20.4) — used by the media worker
      * to write re-encoded renditions it produced in memory. Returns the key.
      *
@@ -139,6 +148,18 @@ public interface S3StorageService {
     default java.util.List<StoredObject> list(String prefix, int maxKeys) {
         throw new UnsupportedOperationException("list is not supported by this storage backend");
     }
+
+    /**
+     * Server-side copy {@code srcKey → dstKey} inside the bucket (no bytes transit the app). Used by the moderation
+     * quarantine vault to move an unapproved asset's objects under a private prefix and back on approval.
+     * Default throws; backends that return {@code true} from {@link #supportsObjectMove()} implement it.
+     */
+    default void copyObject(String srcKey, String dstKey) {
+        throw new UnsupportedOperationException("copyObject is not supported by this storage backend");
+    }
+
+    /** Whether {@link #copyObject} and {@link #list} work, i.e. the quarantine vault can seal objects. */
+    default boolean supportsObjectMove() { return false; }
 
     /** One listed bucket object: key, size and last-modified epoch millis. */
     record StoredObject(String key, long sizeBytes, long lastModifiedEpochMs) {}

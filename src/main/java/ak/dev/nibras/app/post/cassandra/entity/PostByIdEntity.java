@@ -39,6 +39,10 @@ public class PostByIdEntity {
     @Column("media_ids")     private List<String> mediaIds;
     /** Server-generated poster frame (JPEG) for the first VIDEO media; null otherwise. */
     @Column("thumbnail_url") private String  thumbnailUrl;
+    /** Topic the post is filed under ({@code topics.id}); null when none. Indexed in {@code posts_by_topic}. */
+    @Column("topic_id")      private Integer topicId;
+    /** Create-flow layout (docs/create/CREATE_FLOW.md section 7): JSON {layout{mode,frameMode,frameRatio,version}, items[{fitMode,focalX,focalY,altText}]}; null for posts created before it. */
+    @Column("layout_json")   private String  layoutJson;
     @Column("created_at")    private Instant createdAt;
     @Column("updated_at")    private Instant updatedAt;
 }

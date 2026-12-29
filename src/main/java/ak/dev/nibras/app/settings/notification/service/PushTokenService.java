@@ -38,6 +38,17 @@ public class PushTokenService {
                 .build());
     }
 
+    /** Register / refresh with the device locale + app version (push-devices API). Idempotent by token. */
+    @Transactional
+    public PushToken register(UUID userId, UUID sid, String provider, String token, String platform,
+                              String locale, String appVersion) {
+        PushToken saved = register(userId, sid, provider, token, platform);
+        saved.setLocale(locale == null || locale.isBlank() ? saved.getLocale() : locale.trim());
+        saved.setAppVersion(appVersion == null || appVersion.isBlank() ? saved.getAppVersion() : appVersion.trim());
+        saved.setDisabledAt(null);
+        return repo.save(saved);
+    }
+
     @Transactional(readOnly = true)
     public List<PushToken> list(UUID userId) {
         return repo.findByUserId(userId);

@@ -28,8 +28,22 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ChatMapper {
 
+    /** Optional: resolves SHARE cards per viewer. Absent in slim unit-test wiring ⇒ cards render as unavailable. */
+    private ak.dev.nibras.app.sharing.ShareCardService shareCards;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setShareCards(ak.dev.nibras.app.sharing.ShareCardService shareCards) { this.shareCards = shareCards; }
+
+    private ak.dev.nibras.app.chat.dto.response.ShareCardResponse shareCard(String type, String shareJson, UUID viewerId) {
+        if (!"SHARE".equals(type)) return null;
+        if (shareCards == null) return ak.dev.nibras.app.chat.dto.response.ShareCardResponse.unavailable(null, null, "NOT_VISIBLE");
+        return shareCards.cardFor(shareJson, viewerId);
+    }
+
     private final S3StorageService storageService;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    private final ak.dev.nibras.app.media.service.MediaSignedUrlService signer;
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaProperties mediaProps;
 
     private ak.dev.nibras.app.chat.dto.request.LocationDto parseLocation(String json) {
         if (!StringUtils.hasText(json)) return null;
@@ -49,12 +63,18 @@ public class ChatMapper {
 
     public MediaRefResponse toMediaRef(MediaRef m) {
         if (m == null) return null;
+        if (Boolean.TRUE.equals(m.getViewOnce())) {
+            // BF1: a view-once file is never addressable from the message — not even its thumbnail.
+            return new MediaRefResponse(m.getKind(), null, null, null, null, m.getMime(), m.getBytes(), m.getWidth(),
+                    m.getHeight(), m.getDurationMs(), m.getWaveform(), null, m.getAltText(),
+                    m.getAttachmentId(), null, Boolean.TRUE, null);
+        }
         return new MediaRefResponse(
                 m.getKind(),
                 m.getStorageKey(),
-                resolveUrl(m.getUrl(), m.getStorageKey()),
+                signed(resolveUrl(m.getUrl(), m.getStorageKey()), m.getStorageKey()),
                 m.getThumbnailKey(),
-                resolveUrl(m.getThumbnailUrl(), m.getThumbnailKey()),
+                signed(resolveUrl(m.getThumbnailUrl(), m.getThumbnailKey()), m.getThumbnailKey()),
                 m.getMime(),
                 m.getBytes(),
                 m.getWidth(),
@@ -62,7 +82,18 @@ public class ChatMapper {
                 m.getDurationMs(),
                 m.getWaveform(),
                 m.getFileName(),
-                m.getAltText());
+                m.getAltText(),
+                m.getAttachmentId(),
+                null,
+                null,
+                null);
+    }
+
+    /** CH1: with {@code nibras.chat.media.attachments.sign-message-urls} every media URL in a response is short-lived
+     *  and signed (a pass-through unless media signing is live). The response is only ever built for a member. */
+    private String signed(String url, String key) {
+        if (url == null || key == null || !mediaProps.getAttachments().isSignMessageUrls()) return url;
+        return signer.sign(url, key, mediaProps.getAttachments().getUrlTtlSeconds());
     }
 
     private List<MediaRefResponse> toMediaList(List<MediaRef> media) {
@@ -153,7 +184,9 @@ public class ChatMapper {
                 starred,
                 redacted ? null : x.poll(),
                 redacted ? null : parseLocation(e.getLocation()),
-                redacted ? null : parseContact(e.getContact()));
+                redacted ? null : parseContact(e.getContact()),
+                e.getSystemParams(),
+                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId));
     }
 
     public MessageResponse toMessage(MessageByIdEntity e,
@@ -214,7 +247,9 @@ public class ChatMapper {
                 starred,
                 redacted ? null : x.poll(),
                 redacted ? null : parseLocation(e.getLocation()),
-                redacted ? null : parseContact(e.getContact()));
+                redacted ? null : parseContact(e.getContact()),
+                e.getSystemParams(),
+                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId));
     }
 
     /**
@@ -272,6 +307,14 @@ public class ChatMapper {
      *  everyone else's inbox. */
     public ConversationResponse toConversation(Conversation c, ConversationMember me, ParticipantSummary peer,
                                                Long peerLastRead, Long peerLastDelivered, boolean perViewer) {
+        return toConversation(c, me, peer, peerLastRead, peerLastDelivered, perViewer, false);
+    }
+
+    /** {@code lastHiddenForMe}: the caller deleted the newest message for themselves ("delete for me"), looked up by
+     *  the service. The row still shows that message, as deleted, and never its text. */
+    public ConversationResponse toConversation(Conversation c, ConversationMember me, ParticipantSummary peer,
+                                               Long peerLastRead, Long peerLastDelivered, boolean perViewer,
+                                               boolean lastHiddenForMe) {
         boolean marked = me != null && me.isMarkedUnread();
         // The clear floor counts as read for the unread signal — clearing is NOT
         // reading (the marker itself stays put; see ConversationService.advanceClearFloor),
@@ -293,6 +336,7 @@ public class ChatMapper {
         boolean clearedView = perViewer && me != null && me.getClearedBeforeMessageId() > 0
                 && (c.getLastMessageId() == null
                     || c.getLastMessageId() <= me.getClearedBeforeMessageId());
+        boolean hiddenForMe = perViewer && lastHiddenForMe && !clearedView && c.getLastMessageId() != null;
         return new ConversationResponse(
                 c.getId(),
                 c.getType().name(),
@@ -304,7 +348,8 @@ public class ChatMapper {
                 c.getMemberCount(),
                 clearedView ? null : c.getLastMessageId(),
                 c.getLastMessageAt(),
-                clearedView ? null : c.getLastMessagePreview(),
+                clearedView ? null
+                        : hiddenForMe && !c.isLastMessageDeleted() ? DELETED_PREVIEW : c.getLastMessagePreview(),
                 c.getGroupSettings(),
                 c.getDisappearingSeconds(),
                 me != null ? me.getRole().name() : null,
@@ -320,8 +365,19 @@ public class ChatMapper {
                 peer,
                 peerLastRead,
                 peerLastDelivered,
-                c.getCreatedAt());
+                c.getCreatedAt(),
+                me != null && me.isMentionsOnly(),
+                me != null ? Math.max(0, me.getMentionCount()) : 0,
+                me != null && me.getMentionCount() > 0 ? me.getFirstMentionMessageId() : null,
+                hasUnread && me != null && !clearedView
+                        ? Math.max(me.getLastReadMessageId(), me.getClearedBeforeMessageId()) : null,
+                clearedView ? null : c.getLastMessageSenderId(),
+                !clearedView && c.isLastMessageDeleted(),
+                hiddenForMe);
     }
+
+    /** The server's one deleted-message preview (MessageService.DELETED_PREVIEW). */
+    private static final String DELETED_PREVIEW = "Message deleted";
 
     // ── Members / requests / participants ────────────────────────────────────────
 

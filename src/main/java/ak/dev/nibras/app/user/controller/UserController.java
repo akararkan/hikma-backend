@@ -1,5 +1,7 @@
 package ak.dev.nibras.app.user.controller;
 
+import ak.dev.nibras.app.common.cache.RateLimiter;
+import ak.dev.nibras.app.security.SecurityUtils;
 import ak.dev.nibras.app.user.dto.request.*;
 import ak.dev.nibras.app.user.dto.response.*;
 import ak.dev.nibras.app.user.service.UserService;
@@ -13,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Duration;
 import java.util.UUID;
 
 @RestController
@@ -22,6 +25,9 @@ public class UserController {
 
     private final UserService userService;
     private final UserStatsService userStatsService;
+    private final RateLimiter rateLimiter;
+
+    static final int EMAIL_LOOKUPS_PER_MINUTE = 20;
 
     // ── Profile stats ──────────────────────────────────────────────────────────
 
@@ -53,8 +59,16 @@ public class UserController {
         return ResponseEntity.ok(userService.getProfileByUsername(username));
     }
 
+    /**
+     * Exact e-mail lookup (the people search resolves a typed address through it). It answers "is this address on
+     * Nibras", so it is never anonymous: signed-in callers only, at most {@value #EMAIL_LOOKUPS_PER_MINUTE} lookups a
+     * minute per member, and the answer is the stranger view (the address itself is returned only to its owner or ADMIN).
+     */
     @GetMapping("/email/{email}")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<UserResponse> getByEmail(@PathVariable String email) {
+        UUID me = SecurityUtils.requireCurrentUserId();
+        rateLimiter.check("user-email-lookup", me, EMAIL_LOOKUPS_PER_MINUTE, Duration.ofMinutes(1));
         return ResponseEntity.ok(userService.getProfileByEmail(email));
     }
 
@@ -74,7 +88,7 @@ public class UserController {
             @RequestParam(defaultValue = "") String q,
             @RequestParam(required = false) Boolean eligibleContributor,
             @PageableDefault(size = 20) Pageable pageable) {
-        // eligibleContributor=true → only RESEARCHER/SCHOLAR, for the co-author picker (E2)
+        // eligibleContributor=true → the co-author picker: any member can be added by the owner
         return ResponseEntity.ok(Boolean.TRUE.equals(eligibleContributor)
                 ? userService.searchEligibleContributors(q, pageable)
                 : userService.searchUsers(q, pageable));

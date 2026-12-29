@@ -1,0 +1,21 @@
+{
+  "name": "nibras-image-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nibras image optimization worker: libvips (sharp) + a perceptual quality gate, consuming RabbitMQ",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/",
+    "test:pure": "node --test test/pure.test.js",
+    "benchmark": "node bench/benchmark.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.700.0",
+    "amqplib": "^0.10.5",
+    "sharp": "^0.33.5",
+    "thumbhash": "^0.1.1"
+  }
+}

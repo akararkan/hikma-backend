@@ -29,10 +29,16 @@ public class QuestionHydrator implements AggregateHydrator<Question> {
 
     private final QuestionRepository questions;
     private final UserRepository users;
+    private final ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks;
+    private final ak.dev.nibras.app.media.service.MediaVariantHydrator variants;
 
-    public QuestionHydrator(@Lazy QuestionRepository questions, UserRepository users) {
+    public QuestionHydrator(@Lazy QuestionRepository questions, UserRepository users,
+                            @Lazy ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks,
+                            @Lazy ak.dev.nibras.app.media.service.MediaVariantHydrator variants) {
         this.questions = questions;
         this.users = users;
+        this.topicLinks = topicLinks;
+        this.variants = variants;
     }
 
     @Override
@@ -60,6 +66,20 @@ public class QuestionHydrator implements AggregateHydrator<Question> {
                     tags.computeIfAbsent((UUID) row[0], id -> new LinkedHashSet<>()).add((String) row[1]);
                 }
                 batch.forEach(q -> q.fillTags(tags.getOrDefault(q.getId(), new LinkedHashSet<>())));
+            }
+            case Question.REL_TOPICS -> {
+                Map<UUID, List<ak.dev.nibras.app.knowledge.topics.TopicRef>> byQuestion = topicLinks.refsFor(
+                        ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.QUESTION,
+                        batch.stream().map(Question::getId).toList());
+                batch.forEach(q -> q.fillTopics(byQuestion.getOrDefault(q.getId(), List.of())));
+            }
+            case Question.REL_COVER -> {
+                // One batched variant load for every cover on the page (no per-question lookups).
+                Set<UUID> ids = batch.stream().map(Question::getCoverMediaId).filter(Objects::nonNull)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+                Map<UUID, ak.dev.nibras.app.media.service.MediaVariantHydrator.VariantSet> sets =
+                        ids.isEmpty() ? Map.of() : variants.load(ids);
+                batch.forEach(q -> q.fillCover(q.getCoverMediaId() == null ? null : sets.get(q.getCoverMediaId())));
             }
             default -> throw new IllegalArgumentException("Unknown Question relation " + relation);
         }

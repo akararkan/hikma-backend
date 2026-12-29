@@ -41,4 +41,10 @@ public class ConversationPin extends BaseAuditEntity {
     @Column("pinned_at")
     @Builder.Default
     private LocalDateTime pinnedAt = LocalDateTime.now();
+
+    /** Null = until unpinned. Otherwise the pin disappears at this time (24 h / 7 d / 30 d presets). */
+    @Column("expires_at")
+    private LocalDateTime expiresAt;
+
+    public boolean isLive() { return expiresAt == null || expiresAt.isAfter(LocalDateTime.now()); }
 }

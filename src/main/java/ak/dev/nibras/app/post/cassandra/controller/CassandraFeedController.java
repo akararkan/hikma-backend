@@ -66,6 +66,7 @@ import java.util.UUID;
 @Slf4j
 @RestController
 @RequestMapping("/api/v1/posts")
+@io.swagger.v3.oas.annotations.tags.Tag(name = "posts")
 @RequiredArgsConstructor
 public class CassandraFeedController {
 
@@ -87,6 +88,9 @@ public class CassandraFeedController {
     private final CassandraReactionService reactionService;
     private final CassandraViewService     viewService;
     private final CassandraCommentService  commentService;
+    private final ak.dev.nibras.app.feed.ranking.CommentOrdering commentOrdering;
+    private final ak.dev.nibras.app.post.comments.CommentPager commentPager;
+    private final ak.dev.nibras.app.post.cassandra.repository.PostByIdRepository postRepo;
     private final CassandraSaveService     saveService;
     private final CassandraShareService    shareService;
     private final PostHydrator             hydrator;
@@ -97,16 +101,82 @@ public class CassandraFeedController {
     /** Per-user write throttling; fail-open if Redis is down. */
     private final RateLimiter              rateLimiter;
 
+    /** Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md): a non-follower gets 404 for a private account's post. */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    private ak.dev.nibras.app.user.privacy.PrivateAccountProperties privacyProps;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivacyProps(ak.dev.nibras.app.user.privacy.PrivateAccountProperties privacyProps) {
+        this.privacyProps = privacyProps;
+    }
+
+    /** The audience the author picked ("Only me", "Followers", public). Fail-closed default for hand-wired tests. */
+    private ak.dev.nibras.app.post.audience.PostAudience postAudience = ak.dev.nibras.app.post.audience.PostAudience.WITHOUT_FOLLOWS;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPostAudience(ak.dev.nibras.app.post.audience.PostAudience postAudience) {
+        if (postAudience != null) this.postAudience = postAudience;
+    }
+
+    /** Is {@code viewer} in this post's audience? (Private accounts are checked separately, by privateAccounts.) */
+    private boolean inAudience(UUID viewer, PostByIdEntity post) {
+        var a = postAudience != null ? postAudience : ak.dev.nibras.app.post.audience.PostAudience.WITHOUT_FOLLOWS;
+        return post == null || a.canSee(viewer, post.getAuthorId(), post.getVisibility());
+    }
+
+    private static UUID currentViewer() {
+        return ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null);
+    }
+
+    /** 404 when the post belongs to a private account the viewer may not see. A missing post passes (callers 404 it). */
+    private void requirePrivacyVisible(UUID postId) {
+        PostByIdEntity post = postService.getById(postId);
+        UUID viewer = currentViewer();
+        if (post != null && (!privateAccounts.canSee(viewer, post.getAuthorId()) || !inAudience(viewer, post))) {
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
+        }
+    }
+    private final ak.dev.nibras.app.post.cassandra.service.PostMediaResolver mediaResolver;
+
+    @io.swagger.v3.oas.annotations.Operation(summary = "Create a post: {topicId, body, mediaIds} (files uploaded first through /api/v1/media)")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201", description = "Created",
+            content = @io.swagger.v3.oas.annotations.media.Content(
+                    schema = @io.swagger.v3.oas.annotations.media.Schema(implementation = PostResponse.class)))
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<PostResponse> create(@RequestBody CassandraPostService.CreatePostCommand cmd,
                                                @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
         rateLimiter.checkSocial(user.getId());
         // authorId is server-derived from the JWT — body-supplied authorId is ignored.
+        // v1 contract: {"topicId", "body", "mediaIds"} — files uploaded beforehand
+        // through the media pipeline are attached by id; their URLs are looked up
+        // here, never taken from the client. A post without postType is TEXT, or
+        // EMBEDDED when it carries files.
+        List<String> mediaUrls = cmd.mediaUrls();
+        List<String> mediaTypes = cmd.mediaTypes();
+        List<String> mediaIds = cmd.mediaIds();
+        String thumbnailUrl = cmd.thumbnailUrl();
+        boolean byId = cmd.mediaIds() != null && cmd.mediaIds().stream().anyMatch(x -> x != null && !x.isBlank())
+                && (cmd.mediaUrls() == null || cmd.mediaUrls().isEmpty());
+        if (byId) {
+            var resolved = mediaResolver.resolve(user.getId(), cmd.mediaIds());
+            mediaUrls = resolved.urls();
+            mediaTypes = resolved.types();
+            mediaIds = resolved.ids();
+            if (thumbnailUrl == null) thumbnailUrl = resolved.thumbnailUrl();
+        }
+        String postType = cmd.postType() != null && !cmd.postType().isBlank() ? cmd.postType()
+                : (mediaUrls != null && !mediaUrls.isEmpty() ? "EMBEDDED" : "TEXT");
         CassandraPostService.CreatePostCommand authed = new CassandraPostService.CreatePostCommand(
                 user.getId(),
-                cmd.postType(),
-                cmd.visibility(),
+                postType,
+                cmd.visibility() != null ? cmd.visibility() : "PUBLIC",
                 cmd.textContent(),
                 cmd.audioTrackUrl(),
                 cmd.audioTrackName(),
@@ -115,12 +185,14 @@ public class CassandraFeedController {
                 cmd.locationLng(),
                 cmd.sharedPostId(),
                 cmd.shareLink(),
-                cmd.mediaUrls(),
-                cmd.mediaTypes(),
-                cmd.mediaIds(),
-                cmd.thumbnailUrl(),
-                cmd.soundId());
-        return ResponseEntity.ok(hydrator.hydrate(postService.createPost(authed)));
+                mediaUrls,
+                mediaTypes,
+                mediaIds,
+                thumbnailUrl,
+                cmd.soundId(),
+                cmd.topicId());
+        PostResponse created = hydrator.hydrate(postService.createPost(authed));
+        return ResponseEntity.created(java.net.URI.create("/api/v1/posts/" + created.id())).body(created);
     }
 
     /**
@@ -146,6 +218,10 @@ public class CassandraFeedController {
      *       on the bucket. The frontend gets a structured 500 with the cause.</li>
      * </ul>
      */
+    @io.swagger.v3.oas.annotations.Operation(summary = "Create a post and upload its files in one multipart request")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201", description = "Created",
+            content = @io.swagger.v3.oas.annotations.media.Content(
+                    schema = @io.swagger.v3.oas.annotations.media.Schema(implementation = PostResponse.class)))
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> createMultipart(MultipartHttpServletRequest request,
                                              @AuthenticationPrincipal User user) {
@@ -168,6 +244,7 @@ public class CassandraFeedController {
         UUID   sharedPostId  = parseUuid(paramOr(request, "sharedPostId", null));
         String shareLink     = paramOr(request, "shareLink", null);
         UUID   soundId       = parseUuid(paramOr(request, "soundId", null));
+        Integer topicId      = parseInt(paramOr(request, "topicId", null));
 
         // 2) Route every file through the ingest pipeline (validation, quota,
         //    resize/EXIF-strip, video original+poster+async ladder). Validation
@@ -226,9 +303,13 @@ public class CassandraFeedController {
                             audioTrackUrl, audioTrackName,
                             locationName, locationLat, locationLng,
                             sharedPostId, shareLink,
-                            mediaUrls, mediaTypes, mediaIds, thumbnailUrl, soundId);
+                            mediaUrls, mediaTypes, mediaIds, thumbnailUrl, soundId, topicId);
             PostByIdEntity created = postService.createPost(authed);
-            return ResponseEntity.ok(hydrator.hydrate(created));
+            return ResponseEntity.created(java.net.URI.create("/api/v1/posts/" + created.getId()))
+                    .body(hydrator.hydrate(created));
+        } catch (ak.dev.nibras.app.common.exception.AppException e) {
+            for (var r : ingested) mediaIngest.rollback(r);
+            throw e;   // validation (e.g. an unusable topic) keeps its 400, files are rolled back
         } catch (Exception e) {
             for (var r : ingested) mediaIngest.rollback(r);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -253,6 +334,14 @@ public class CassandraFeedController {
         return (v == null || v.isBlank()) ? fallback : v;
     }
 
+    private static Integer parseInt(String s) {
+        if (s == null || s.isBlank()) return null;
+        try { return Integer.parseInt(s.trim()); }
+        catch (NumberFormatException e) {
+            throw new ak.dev.nibras.app.common.exception.BadRequestException("topicId must be a number.", "INVALID_TOPIC");
+        }
+    }
+
     private static Double parseDouble(String s) {
         if (s == null || s.isBlank()) return null;
         try { return Double.parseDouble(s); } catch (NumberFormatException e) { return null; }
@@ -269,12 +358,22 @@ public class CassandraFeedController {
         if (post == null) return ResponseEntity.notFound().build();
         // Takedown enforcement on the point read: a non-PUBLISHED post is
         // visible only to its author and platform admins (appeal/restore UX).
+        // A deleted post is gone for its author too; admins keep access for
+        // reports and moderation history.
         if (post.getStatus() != null && !"PUBLISHED".equalsIgnoreCase(post.getStatus())) {
             var viewer = ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null);
-            boolean privileged = viewer != null
-                    && (viewer.getId().equals(post.getAuthorId())
-                        || viewer.getRole() == ak.dev.nibras.app.user.enums.Role.ADMIN);
+            boolean admin = viewer != null && viewer.getRole() == ak.dev.nibras.app.user.enums.Role.ADMIN;
+            boolean privileged = admin || (viewer != null
+                    && viewer.getId().equals(post.getAuthorId())
+                    && !CassandraPostService.DELETED.equals(post.getStatus()));
             if (!privileged) return ResponseEntity.notFound().build();
+        }
+        if (!privateAccounts.canSee(currentViewer(), post.getAuthorId())) return ResponseEntity.notFound().build();
+        // The author's audience ("Only me", "Followers"): anyone outside it gets the same 404 as a missing post, so
+        // the post's existence is not revealed. Admins keep access for reports and moderation, as above.
+        if (!inAudience(currentViewer(), post)) {
+            var viewer = ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null);
+            if (viewer == null || viewer.getRole() != ak.dev.nibras.app.user.enums.Role.ADMIN) return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(hydrator.hydrate(post));
     }
@@ -323,16 +422,35 @@ public class CassandraFeedController {
         }
     }
 
-    /** Delete a post — only the author may delete their own post. */
+    /**
+     * 404 for a post that does not exist or was deleted: nothing can be liked,
+     * saved, shared, viewed or commented on it.
+     */
+    private void requireLivePost(UUID postId) {
+        PostByIdEntity post = postService.getById(postId);
+        UUID viewer = currentViewer();
+        if (post == null || CassandraPostService.DELETED.equals(post.getStatus())
+                || !privateAccounts.canSee(viewer, post.getAuthorId())
+                || !inAudience(viewer, post)) {
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
+        }
+    }
+
+    /**
+     * Delete a post — only the author may delete their own post. The post is
+     * soft-deleted: it disappears for everyone, but its record stays (see
+     * {@link CassandraPostService#deletePost}).
+     */
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deletePost(@PathVariable UUID id,
                                            @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
         PostByIdEntity existing = postService.getById(id);
-        if (existing == null) return ResponseEntity.notFound().build();
-        if (!user.getId().equals(existing.getAuthorId())) {
-            throw new ForbiddenException(PostMessages.ACCESS_FORBIDDEN_MSG);
+        if (existing == null || CassandraPostService.DELETED.equals(existing.getStatus())) {
+            return ResponseEntity.notFound().build();
         }
+        // DELETE is the author's; an ADMIN removes content through POST /api/v1/admin/content/posts/{id}/remove (reason + audit).
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireDelete(user.getId(), existing.getAuthorId());
         postService.deletePost(id);
         return ResponseEntity.noContent().build();
     }
@@ -347,6 +465,7 @@ public class CassandraFeedController {
                                  @AuthenticationPrincipal User user,
                                  HttpServletResponse response) {
         UUID viewerId = user != null ? user.getId() : null;
+        PostByIdEntity streamed = postService.getById(id);
 
         // EventSource can't send Authorization headers — accept ?token=<jwt>
         // as a fallback, matching NotificationController/UserActivityController.
@@ -359,6 +478,12 @@ public class CassandraFeedController {
             } catch (Exception ex) {
                 log.warn("[POST-SSE] Invalid token supplied via query param: {}", ex.getMessage());
             }
+        }
+
+        // A private account's post streams only to its owner and approved followers (after the token fallback,
+        // so an EventSource-authenticated follower is recognised).
+        if (streamed != null && (!privateAccounts.canSee(viewerId, streamed.getAuthorId()) || !inAudience(viewerId, streamed))) {
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", id);
         }
 
         // Anon viewers are still allowed (post stream is public) — only set
@@ -376,10 +501,27 @@ public class CassandraFeedController {
                                               @RequestParam(defaultValue = "20") int pageSize,
                                               @RequestParam(required = false) Instant cursor) {
         int size = Pages.clamp(pageSize);
-        return hydrator.hydrateProfileFeed(cursor == null
-                ? postService.profileFeed(authorId, size)
-                : postService.profileFeedAfter(authorId, cursor, size));
+        // Rows the viewer may not see ("Only me", "Followers" without following, held or deleted posts) are dropped
+        // while hydrating. Clients read a short page as the end of the profile, so keep reading until the page is
+        // full or the author's posts run out — bounded, so a profile of hidden posts costs a few reads, not a scan.
+        List<FeedItemResponse> out = new ArrayList<>(size);
+        Instant at = cursor;
+        for (int round = 0; round < PROFILE_FILL_ROUNDS && out.size() < size; round++) {
+            List<PostByAuthorEntity> raw = at == null
+                    ? postService.profileFeed(authorId, size)
+                    : postService.profileFeedAfter(authorId, at, size);
+            if (raw == null || raw.isEmpty()) break;
+            for (FeedItemResponse item : hydrator.hydrateProfileFeed(raw)) {
+                if (out.size() < size) out.add(item);
+            }
+            if (raw.size() < size) break;
+            at = raw.get(raw.size() - 1).getCreatedAt();
+        }
+        return out;
     }
+
+    /** How many raw pages one profile page may read to fill itself past hidden posts. */
+    static final int PROFILE_FILL_ROUNDS = 5;
 
     /**
      * Home timeline — ranked by default (multi-stage pipeline: candidate
@@ -588,6 +730,7 @@ public class CassandraFeedController {
     public ResponseEntity<Map<String, Object>> togglePostReaction(@PathVariable UUID postId,
                                                                   @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         UUID userId = user.getId();
         return ResponseEntity.ok(Map.of("postId", postId, "userId", userId,
                 "liked", reactionService.togglePostReaction(postId, userId)));
@@ -607,6 +750,13 @@ public class CassandraFeedController {
     @GetMapping("/users/{userId}/reactions")
     public List<ReactionByUserEntity> userReactions(@PathVariable UUID userId,
                                                     @RequestParam(defaultValue = "20") int pageSize) {
+        UUID viewer = currentViewer();
+        boolean owner = viewer != null && viewer.equals(userId);
+        boolean accountPrivacyMode = privacyProps != null && "ACCOUNT_PRIVACY".equalsIgnoreCase(privacyProps.getReactionsList());
+        // PA-B: reaction history is the owner's own by default; ACCOUNT_PRIVACY mode follows the account's privacy.
+        if (!owner && (!accountPrivacyMode || !privateAccounts.canSee(viewer, userId))) {
+            throw ak.dev.nibras.app.user.privacy.PrivacyErrors.listOwnerOnly();
+        }
         return reactionService.recentForUser(userId, Pages.clamp(pageSize));
     }
 
@@ -616,6 +766,7 @@ public class CassandraFeedController {
                                                                      @PathVariable UUID commentId,
                                                                      @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         UUID userId = user.getId();
         return ResponseEntity.ok(Map.of("commentId", commentId, "userId", userId,
                 "liked", reactionService.toggleCommentReaction(commentId, postId, userId)));
@@ -647,6 +798,7 @@ public class CassandraFeedController {
     @PostMapping("/{postId}/views")
     public Map<String, Object> recordView(@PathVariable UUID postId,
                                           @AuthenticationPrincipal User user) {
+        requireLivePost(postId);
         if (user == null) {
             return Map.of("postId", postId, "counted", false,
                           "viewCount", viewService.viewCount(postId));
@@ -670,21 +822,69 @@ public class CassandraFeedController {
             @RequestBody CreateCommentRequest body,
             @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         rateLimiter.checkComment(user.getId());
         return ResponseEntity.ok(hydrator.hydrate(
                 commentService.createComment(postId, user.getId(),
                         body.text(), body.mediaUrl(), body.mediaType())));
     }
 
-    /** List top-level comments on a post (chronological), cursor-paginated. */
+    /**
+     * List top-level comments on a post, cursor-paginated. {@code sort=oldest} (default, the original behaviour) is
+     * chronological; {@code sort=newest} is newest first; {@code sort=relevant} (feed spec §5.4) puts the viewer's
+     * friends first, then the post author, then the best comments — paged with {@code offset} instead of a cursor.
+     */
     @GetMapping("/{postId}/comments")
     public List<ak.dev.nibras.app.post.dto.CommentResponse> listComments(
             @PathVariable UUID postId,
             @RequestParam(defaultValue = "20") int pageSize,
-            @RequestParam(required = false) Instant cursor) {
+            @RequestParam(required = false) Instant cursor,
+            @RequestParam(defaultValue = "oldest") String sort,
+            @RequestParam(defaultValue = "0") int offset,
+            @AuthenticationPrincipal User user) {
+        requirePrivacyVisible(postId);
+        int size = Pages.clamp(pageSize);
+        if ("relevant".equalsIgnoreCase(sort) && user != null) {
+            UUID author = postRepo.findById(postId).map(ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity::getAuthorId).orElse(null);
+            return hydrator.hydrateComments(commentOrdering.relevant(user.getId(), postId, author, offset, size));
+        }
+        if ("newest".equalsIgnoreCase(sort)) {
+            return hydrator.hydrateComments(commentOrdering.newest(postId, cursor, size));
+        }
         return hydrator.hydrateComments(cursor == null
-                ? commentService.commentsForPost(postId, Pages.clamp(pageSize))
-                : commentService.commentsForPostAfter(postId, cursor, Pages.clamp(pageSize)));
+                ? commentService.commentsForPost(postId, size)
+                : commentService.commentsForPostAfter(postId, cursor, size));
+    }
+
+    /** One page of sorted, filtered comments (docs/fixes/BRIEF.md §6). {@code pinned} is for the first page only. */
+    public record CommentPageResponse(List<ak.dev.nibras.app.post.dto.CommentResponse> pinned,
+                                      List<ak.dev.nibras.app.post.dto.CommentResponse> items,
+                                      String nextCursor, boolean hasMore) {}
+
+    /**
+     * Sorted and filtered comments with an opaque cursor: {@code sort=relevant|newest|oldest} (default relevant),
+     * {@code scope=all|following|mine} (default all), {@code limit} 1..50 (default 20). Additive: the list endpoint
+     * above keeps its bare-list body for older app versions. Unknown values are 400; a cursor for another sort or
+     * scope is 400 INVALID_CURSOR. Privacy is checked before any comment is read. Posts have no pinned comments yet,
+     * so {@code pinned} is empty.
+     */
+    @GetMapping("/{postId}/comments/page")
+    public CommentPageResponse commentPage(
+            @PathVariable UUID postId,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) String scope,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) String cursor,
+            @AuthenticationPrincipal User user) {
+        var s = ak.dev.nibras.app.post.comments.CommentCursor.sort(sort);
+        var sc = ak.dev.nibras.app.post.comments.CommentCursor.scope(scope);
+        if (sc != ak.dev.nibras.app.post.comments.CommentCursor.Scope.ALL && user == null) {
+            throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        }
+        requirePrivacyVisible(postId);
+        var page = commentPager.page(user == null ? null : user.getId(), postId, s, sc,
+                ak.dev.nibras.app.post.comments.CommentPager.clampLimit(limit), cursor);
+        return new CommentPageResponse(List.of(), hydrator.hydrateComments(page.rows()), page.nextCursor(), page.hasMore());
     }
 
     /**
@@ -697,6 +897,7 @@ public class CassandraFeedController {
             @RequestBody CreateReplyRequest body,
             @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireThreadVisible(commentId);
         rateLimiter.checkComment(user.getId());
         return ResponseEntity.ok(hydrator.hydrate(
                 commentService.replyTo(commentId, user.getId(), body.text(), body.mediaUrl())));
@@ -707,7 +908,14 @@ public class CassandraFeedController {
     public List<ak.dev.nibras.app.post.dto.ReplyResponse> listReplies(
             @PathVariable UUID commentId,
             @RequestParam(defaultValue = "20") int pageSize) {
+        requireThreadVisible(commentId);
         return hydrator.hydrateReplies(commentService.repliesFor(commentId, Pages.clamp(pageSize)));
+    }
+
+    /** 404 when a comment's post is hidden from this viewer (private account or the author's audience). */
+    private void requireThreadVisible(UUID commentId) {
+        UUID postId = commentService.postIdOf(commentId);
+        if (postId != null) requirePrivacyVisible(postId);
     }
 
     /** Edit a comment or reply — only the author can edit. */
@@ -737,6 +945,7 @@ public class CassandraFeedController {
                                                           @RequestParam(required = false) String collection,
                                                           @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         UUID userId = user.getId();
         rateLimiter.checkSocial(userId);
         boolean saved = saveService.toggleSave(postId, userId, collection);
@@ -779,6 +988,9 @@ public class CassandraFeedController {
     public List<PostResponse> userSaves(@PathVariable UUID userId,
                                         @RequestParam(defaultValue = "20") int pageSize,
                                         @RequestParam(required = false) Instant cursor) {
+        // PA-B: saved posts are private bookmarks — only their owner may list them.
+        UUID viewer = currentViewer();
+        if (viewer == null || !viewer.equals(userId)) throw ak.dev.nibras.app.user.privacy.PrivacyErrors.listOwnerOnly();
         List<SaveByUserEntity> rows = cursor == null
                 ? saveService.savesForUser(userId, Pages.clamp(pageSize))
                 : saveService.savesForUserAfter(userId, cursor, Pages.clamp(pageSize));
@@ -796,6 +1008,7 @@ public class CassandraFeedController {
                                                          @RequestBody(required = false) RecordShareRequest body,
                                                          @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         rateLimiter.checkSocial(user.getId());
         String caption = body != null ? body.caption() : null;
         return ResponseEntity.ok(shareService.recordShare(postId, user.getId(), caption));
@@ -805,6 +1018,7 @@ public class CassandraFeedController {
     @GetMapping("/{postId}/shares")
     public List<ShareByPostEntity> shares(@PathVariable UUID postId,
                                           @RequestParam(defaultValue = "20") int pageSize) {
+        requirePrivacyVisible(postId);
         return shareService.recentShares(postId, Pages.clamp(pageSize));
     }
 
@@ -815,6 +1029,7 @@ public class CassandraFeedController {
     public ResponseEntity<ak.dev.nibras.app.share.ShareLinkInfo> previewShareLink(
             @PathVariable UUID postId,
             jakarta.servlet.http.HttpServletRequest request) {
+        requirePrivacyVisible(postId);
         return ResponseEntity.ok(
                 shareService.previewShareLink(postId, ak.dev.nibras.app.share.OriginUtil.origin(request)));
     }
@@ -829,6 +1044,7 @@ public class CassandraFeedController {
             @AuthenticationPrincipal User user,
             jakarta.servlet.http.HttpServletRequest request) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        requireLivePost(postId);
         rateLimiter.checkSocial(user.getId());
         String caption = body != null ? body.caption() : null;
         return ResponseEntity.ok(shareService.recordShareLink(

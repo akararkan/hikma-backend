@@ -52,6 +52,67 @@ public class ContentTagService {
     private final TagCounterService       tagCounterService;
     private final CqlOperations           cqlOperations;
 
+    /**
+     * PA-B (docs/privacy/PRIVATE_ACCOUNTS.md §12): the legacy usage/trending counters count PUBLIC accounts' posts and
+     * reels only. A private author's item is still indexed in content_by_tag (followers see it on the tag page) but
+     * never moves a counter; {@link #rebalanceForPrivacySwitch} moves an author's existing items in or out when their
+     * account switches. Research and questions always count. Unset (unit tests) = nothing is private.
+     */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /** Social items (posts / reels) of a private account do not count. */
+    boolean counts(String contentType, UUID authorId) {
+        if (contentType == null || authorId == null) return true;
+        boolean social = contentType.equalsIgnoreCase(ContentType.POST.name()) || contentType.equalsIgnoreCase(ContentType.REEL.name());
+        if (!social) return true;
+        try { return !privateAccounts.isPrivate(authorId); }
+        catch (Exception e) { return false; }                     // fail closed: don't inflate public counts
+    }
+
+    /**
+     * Move an author's existing tagged posts/reels into (became PUBLIC) or out of (became PRIVATE) the counters.
+     * Walks posts_by_author in pages; best effort, idempotent per switch.
+     * @return how many (item, tag) counter adjustments were made
+     */
+    public int rebalanceForPrivacySwitch(UUID authorId, boolean nowPrivate,
+                                         ak.dev.nibras.app.post.cassandra.repository.PostByAuthorRepository postsByAuthor) {
+        if (authorId == null || postsByAuthor == null) return 0;
+        long delta = nowPrivate ? -1 : 1;
+        int n = 0;
+        java.time.Instant cursor = null;
+        for (int guard = 0; guard < 10_000; guard++) {
+            List<ak.dev.nibras.app.post.cassandra.entity.PostByAuthorEntity> page = cursor == null
+                    ? postsByAuthor.firstPage(authorId, 200) : postsByAuthor.nextPage(authorId, cursor, 200);
+            if (page == null || page.isEmpty()) break;
+            for (var post : page) {
+                List<TagsByContentEntity> tags;
+                try { tags = tagsByContentRepo.findByContentId(post.getPostId()); }
+                catch (Exception e) { log.debug("[TAG] rebalance lookup {} failed: {}", post.getPostId(), e.getMessage()); continue; }
+                for (TagsByContentEntity row : tags) {
+                    String type = row.getContentType();
+                    if (type == null || !(type.equalsIgnoreCase(ContentType.POST.name()) || type.equalsIgnoreCase(ContentType.REEL.name()))) continue;
+                    try {
+                        tagCounterService.addDelta(ContentType.SCOPE_ALL, row.getTag(), delta);
+                        tagCounterService.addDelta(type, row.getTag(), delta);
+                        n++;
+                    } catch (Exception e) {
+                        log.warn("[TAG] rebalance '{}' for {} failed: {}", row.getTag(), post.getPostId(), e.getMessage());
+                    }
+                }
+            }
+            if (page.size() < 200) break;
+            cursor = page.get(page.size() - 1).getCreatedAt();
+            if (cursor == null) break;
+        }
+        log.info("[TAG] privacy switch for {} → {}: {} counter adjustment(s)", authorId, nowPrivate ? "PRIVATE" : "PUBLIC", n);
+        return n;
+    }
+
     // ── Writes ───────────────────────────────────────────────────────────────
 
     /** Index a content item's tags. Call exactly once per create. */
@@ -60,6 +121,7 @@ public class ContentTagService {
         Set<String> tags = normalize(rawTags);
         if (tags.isEmpty()) return;
         String preview = preview(titlePreview);
+        boolean counted = counts(type.name(), authorId);
         for (String t : tags) {
             try {
                 contentByTagRepo.save(ContentByTagEntity.builder()
@@ -70,8 +132,10 @@ public class ContentTagService {
                         .contentId(contentId).tag(t)
                         .contentType(type.name()).createdAt(createdAt)
                         .build());
-                tagCounterService.increment(ContentType.SCOPE_ALL, t);
-                tagCounterService.increment(type.name(), t);
+                if (counted) {
+                    tagCounterService.increment(ContentType.SCOPE_ALL, t);
+                    tagCounterService.increment(type.name(), t);
+                }
             } catch (Exception e) {
                 log.warn("[TAG] index '{}' for {} {} failed: {}", t, type, contentId, e.getMessage());
             }
@@ -89,12 +153,17 @@ public class ContentTagService {
         }
         for (TagsByContentEntity row : existing) {
             try {
+                // PA-B: only items that were counted are decremented (a private author's posts never were).
+                UUID author = authorOf(row.getTag(), row.getCreatedAt(), contentId);
+                boolean counted = counts(row.getContentType(), author);
                 cqlOperations.execute(
                         "DELETE FROM content_by_tag WHERE tag = ? AND created_at = ? AND content_id = ?",
                         row.getTag(), row.getCreatedAt(), contentId);
-                tagCounterService.decrement(ContentType.SCOPE_ALL, row.getTag());
-                if (row.getContentType() != null) {
-                    tagCounterService.decrement(row.getContentType(), row.getTag());
+                if (counted) {
+                    tagCounterService.decrement(ContentType.SCOPE_ALL, row.getTag());
+                    if (row.getContentType() != null) {
+                        tagCounterService.decrement(row.getContentType(), row.getTag());
+                    }
                 }
             } catch (Exception e) {
                 log.warn("[TAG] untag '{}' for {} failed: {}", row.getTag(), contentId, e.getMessage());
@@ -104,6 +173,18 @@ public class ContentTagService {
             cqlOperations.execute("DELETE FROM tags_by_content WHERE content_id = ?", contentId);
         } catch (Exception e) {
             log.warn("[TAG] reverse-index clear for {} failed: {}", contentId, e.getMessage());
+        }
+    }
+
+    /** The author recorded on a content_by_tag row, or null when unknown (then the item counts, as before). */
+    private UUID authorOf(String tag, Instant createdAt, UUID contentId) {
+        try {
+            var row = cqlOperations.queryForObject(
+                    "SELECT author_id FROM content_by_tag WHERE tag = ? AND created_at = ? AND content_id = ?",
+                    (rs, i) -> rs.getUuid("author_id"), tag, createdAt, contentId);
+            return row;
+        } catch (Exception e) {
+            return null;
         }
     }
 

@@ -51,7 +51,19 @@ public record FeedItemResponse(
         String  source,
         Double  rankScore,
         // ── Adaptive playback (null until the HLS packager has run — additive) ──
-        String  videoHlsUrl   // REEL only — CMAF/fMP4 HLS master; videoUrl stays progressive MP4
+        String  videoHlsUrl,   // REEL only — CMAF/fMP4 HLS master; videoUrl stays progressive MP4
+        // ── Create flow (docs/create/CREATE_FLOW.md sections 6.1 and 7.1); all null/absent on RESEARCH/QUESTION rows and on posts
+        //    created before the feature — additive, clients keep the old behaviour when they are null ─────────────────────────
+        /** How the media is framed ({@code mode}, {@code frameMode}, {@code frameRatio}); null for posts without a layout. */
+        PostLayoutDto layout,
+        /** Per-item shape and the author's display choices (width, height, aspectRatio, fitMode, focal, placeholders, alt text). */
+        java.util.List<PostMediaDto> media,
+        /** The creator turned comments off; existing comments stay readable, new ones are refused with COMMENTS_DISABLED. */
+        Boolean commentsOff,
+        /** The like count is hidden from everyone but the author (the count above is then 0; likes still work). */
+        Boolean likeCountHidden,
+        /** The creator allows downloads of this post's video. */
+        Boolean allowDownload
 ) {
 
     /**
@@ -71,13 +83,27 @@ public record FeedItemResponse(
              null, null, null);
     }
 
+    /** The shape before the create flow (19 components). Keeps every older construction site source-compatible. */
+    public FeedItemResponse(UUID id, UUID authorId, AuthorSummary author,
+                            String entityType, String postType,
+                            String textPreview, String mediaUrl, String videoUrl,
+                            long reactionCount, long commentCount, long viewCount,
+                            long saveCount, long shareCount,
+                            boolean likedByMe, boolean savedByMe, Instant createdAt,
+                            String source, Double rankScore, String videoHlsUrl) {
+        this(id, authorId, author, entityType, postType, textPreview, mediaUrl, videoUrl,
+             reactionCount, commentCount, viewCount, saveCount, shareCount,
+             likedByMe, savedByMe, createdAt, source, rankScore, videoHlsUrl,
+             null, null, null, null, null);
+    }
+
     /** Copy with ranking metadata attached (records are immutable). */
     public FeedItemResponse withRanking(String source, double rankScore) {
         return new FeedItemResponse(id, authorId, author, entityType, postType,
                 textPreview, mediaUrl, videoUrl,
                 reactionCount, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, videoHlsUrl);
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
     }
 
     /** Copy with the adaptive playback URL attached (null-safe no-op). */
@@ -87,6 +113,25 @@ public record FeedItemResponse(
                 textPreview, mediaUrl, videoUrl,
                 reactionCount, commentCount, viewCount, saveCount, shareCount,
                 likedByMe, savedByMe, createdAt,
-                source, rankScore, hlsUrl);
+                source, rankScore, hlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
+    }
+
+    /** Copy with the create-flow layout, per-item media fields and the creator's settings attached. */
+    public FeedItemResponse withExtras(PostLayoutDto layout, java.util.List<PostMediaDto> media,
+                                       boolean commentsOff, boolean likeCountHidden, boolean allowDownload) {
+        return new FeedItemResponse(id, authorId, author, entityType, postType,
+                textPreview, mediaUrl, videoUrl,
+                reactionCount, commentCount, viewCount, saveCount, shareCount,
+                likedByMe, savedByMe, createdAt,
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, likeCountHidden, allowDownload);
+    }
+
+    /** Copy for a viewer who may not see the like count: the count is 0 and {@code likeCountHidden} says why. */
+    public FeedItemResponse withLikeCountHidden() {
+        return new FeedItemResponse(id, authorId, author, entityType, postType,
+                textPreview, mediaUrl, videoUrl,
+                0L, commentCount, viewCount, saveCount, shareCount,
+                likedByMe, savedByMe, createdAt,
+                source, rankScore, videoHlsUrl, layout, media, commentsOff, Boolean.TRUE, allowDownload);
     }
 }

@@ -41,9 +41,13 @@ public class AppearanceSettings {
     @Builder.Default
     private boolean reducedMotion = false;
 
-    /** Hex accent colour, e.g. {@code #1B7F5A}. */
+    /**
+     * Hex accent colour. The brand default is Oxford Blue {@code #002147}; clients treat that value as
+     * "no override" and use their own Oxford palette. (It used to default to a green, {@code #1B7F5A},
+     * which recoloured every button once clients started applying the account's appearance.)
+     */
     @Builder.Default
-    private String accentColor = "#1B7F5A";
+    private String accentColor = "#002147";
 
     public static AppearanceSettings defaults() {
         return AppearanceSettings.builder().build();

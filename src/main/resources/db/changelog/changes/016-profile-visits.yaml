@@ -1,0 +1,26 @@
+databaseChangeLog:
+  # Profile visits as a PRIVATE relationship-strength signal (feed spec §3.2: ln(1 + visits)). A visit is never shown to
+  # the profile owner and never becomes social context (§3.3 rule 3); it only nudges the VIEWER's own ranking.
+  # One row per (viewer, profile, day) with a counter; the maintenance job purges rows older than 30 days.
+  - changeSet:
+      id: 016-profile-visits
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS profile_visits (
+                viewer_id  uuid NOT NULL,
+                target_id  uuid NOT NULL,
+                day        date NOT NULL,
+                visits     integer NOT NULL DEFAULT 1,
+                PRIMARY KEY (viewer_id, target_id, day),
+                CONSTRAINT ck_pv_not_self CHECK (viewer_id <> target_id),
+                CONSTRAINT ck_pv_visits CHECK (visits BETWEEN 1 AND 50)
+              );
+              CREATE INDEX IF NOT EXISTS idx_pv_viewer_day ON profile_visits (viewer_id, day);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS profile_visits;

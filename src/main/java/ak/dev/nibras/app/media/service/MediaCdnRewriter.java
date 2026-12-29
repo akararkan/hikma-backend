@@ -26,6 +26,9 @@ public class MediaCdnRewriter {
     private static final String PROXY_PREFIX = "/api/v1/media/";
 
     private final MediaProperties props;
+    /** A quarantined asset must never be handed out as a CDN URL (a bucket-fronting CDN would serve it before approval). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.safety.MediaHoldService holds;
 
     /** Whether a CDN base is configured (cheap; callers may skip map copies). */
     public boolean active() {
@@ -36,6 +39,7 @@ public class MediaCdnRewriter {
     /** Rewrite one URL; pass-through for null, absolute, or foreign paths. */
     public String rewrite(String url) {
         if (!active() || url == null || !url.startsWith(PROXY_PREFIX)) return url;
+        if (holds != null && holds.anyEnforcing() && holds.isBlocked(url.substring(PROXY_PREFIX.length()))) return url;   // stays proxy-relative (404 until approved)
         String base = trimTrailingSlash(props.getServing().getCdnBase());
         if ("BUCKET".equalsIgnoreCase(props.getServing().getCdnMode())) {
             return base + "/" + url.substring(PROXY_PREFIX.length());

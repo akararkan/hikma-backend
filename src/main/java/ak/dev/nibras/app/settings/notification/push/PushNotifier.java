@@ -89,6 +89,88 @@ public class PushNotifier {
         }
     }
 
+    /**
+     * A suggestions-and-follows push (docs/suggestions/BRIEF.md §6). The caller's own rules already said "send"; this
+     * still obeys the user's push switch for {@code prefKind} (when given) and the account's Do Not Disturb, like
+     * {@link #deliver}. {@code type} goes into the payload, {@code href} is where a tap opens. Runs on the caller's
+     * thread. False when skipped or failed. Never logs the user, the text or the link.
+     */
+    public boolean deliverLink(UUID userId, NotificationKind prefKind, String type, String title, String body, String href) {
+        try {
+            if (prefKind != null && !prefResolver.isEnabled(userId, prefKind.name(), NotificationChannel.PUSH)) return false;
+            String dndType = prefKind == null ? type : prefKind.name();
+            if (!prefResolver.bypassesDnd(dndType)
+                    && dndEvaluator.inQuietHours(dndRepo.findById(userId).orElse(null), Instant.now())) return false;
+            Map<String, String> data = new HashMap<>();
+            data.put("type", type);
+            if (href != null) data.put("href", href);
+            dispatch(userId, title, body, data, CHANNEL_DEFAULT, null);
+            return true;
+        } catch (Exception e) {
+            log.debug("[PUSH] link push {} skipped: {}", type, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    // ── Notifications v2 (docs/notifications/NOTIFICATIONS_SHARE_CHAT_CONTRACT.md §4) ───────
+
+    /** One v2 push job: the policy already said "send"; this renders per-device-locale text and builds the payload. */
+    public record V2Job(UUID userId, NotificationKind kind, ak.dev.nibras.app.notify.NotificationCatalogue type,
+                        UUID notificationId, String groupKey, String title, String body, String resourceType, UUID resourceId,
+                        String actorName, long actorCount, String previewMode, boolean silent, Long unread) {}
+
+    /** @return true when at least one device was handed a push (so the caller counts it against the caps) */
+    @Async
+    public void deliverV2(V2Job j, java.util.function.Consumer<Boolean> sentCallback) {
+        boolean any = false;
+        try {
+            if (!prefResolver.isEnabled(j.userId(), j.kind().name(), NotificationChannel.PUSH)) {   // legacy event×channel matrix
+                log.info("[PUSH] {} → user {} skipped: legacy matrix PUSH off", j.kind(), j.userId());
+                return;
+            }
+            List<PushToken> tokens = tokenRepo.findByUserId(j.userId()).stream().filter(t -> t.getDisabledAt() == null).toList();
+            if (tokens.isEmpty()) return;
+            String route = ak.dev.nibras.app.notify.NotificationRoutes.of(j.kind().name(), j.resourceType(), j.resourceId());
+            Map<String, List<PushToken>> byLang = new java.util.LinkedHashMap<>();
+            for (PushToken t : tokens) byLang.computeIfAbsent(ak.dev.nibras.app.notify.PluralRules.lang(t.getLocale()), k -> new java.util.ArrayList<>()).add(t);
+            for (Map.Entry<String, List<PushToken>> e : byLang.entrySet()) {
+                String lang = e.getKey();
+                String title = j.title(), body = j.body();
+                if ("NEVER".equals(j.previewMode())) {
+                    title = "Nibras";
+                    body = ak.dev.nibras.app.notify.NotificationTextRenderer.generic(j.type(), lang);
+                } else {
+                    String text = ak.dev.nibras.app.notify.NotificationTextRenderer.render(j.type(),
+                            j.actorName() == null ? List.of() : List.of(j.actorName()), j.actorCount(),
+                            ak.dev.nibras.app.notify.NotificationRoutes.nounOf(j.resourceType()), lang);
+                    if (text != null) { title = "Nibras"; body = text.replace("\u2068", "").replace("\u2069", ""); }
+                }
+                Map<String, String> data = new HashMap<>();
+                data.put("type", j.kind().name());
+                data.put("typeKey", j.type().key());
+                if (j.notificationId() != null) data.put("notificationId", j.notificationId().toString());
+                if (route != null) data.put("route", route);
+                if (j.groupKey() != null) data.put("groupKey", j.groupKey());
+                if (j.resourceType() != null) data.put("resourceType", j.resourceType());
+                if (j.resourceId() != null) data.put("resourceId", j.resourceId().toString());
+                String href = NotificationDeepLinks.deepLinkOf(j.resourceType(), j.resourceId());
+                if (href != null) data.put("href", href);
+                data.put("previewMode", j.previewMode() == null ? "WHEN_UNLOCKED" : j.previewMode());
+                if (j.silent()) data.put("silent", "1");
+                List<PushToken> dead = pushSender.sendAll(e.getValue(), title, body, data, channelFor(j.kind()),
+                        j.unread() == null ? null : j.unread().intValue());
+                any = any || dead.size() < e.getValue().size();
+                for (PushToken t : dead) {
+                    try { tokenService.deleteByToken(t.getToken()); } catch (Exception ex) { log.debug("[PUSH] prune failed: {}", ex.getMessage()); }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[PUSH] v2 deliver {} → user {} skipped: {}", j.kind(), j.userId(), ex.getMessage());
+        } finally {
+            if (sentCallback != null) sentCallback.accept(any);
+        }
+    }
+
     // ── internals ──────────────────────────────────────────────────────────
 
     private void dispatch(UUID userId, String title, String body,

@@ -87,21 +87,21 @@ public class Research extends BaseAuditEntity implements ak.dev.nibras.app.commo
     @Column("body_format")
     private BodyFormat bodyFormat;
 
-    // ── IRC Official Identifier ───────────────────────────────────────────────
+    // ── Nibras code (the paper's official identifier) ─────────────────────────
 
     /**
      * Sequential number pulled from the DB sequence {@code research_irc_seq}.
-     * Assigned on creation. Used to build the IRC ID.
+     * Assigned on creation. Used to build the Nibras code.
      * Never null after the first save.
      */
     @Column("irc_sequence_number")
     private Long ircSequenceNumber;
 
     /**
-     * Human-readable IRC identifier: IRC-{YEAR}-{6-digit-sequence}.
-     * Example: IRC-2026-000042
-     * Assigned on creation, never changes.
-     * This is the official paper identifier issued by IRC.
+     * The paper's Nibras code: {@code NIBRAS-XXXX-XXXX-XXXX}, e.g. {@code NIBRAS-APJH-DHCM-2N1E}
+     * (see {@code NibrasCode}). Assigned on creation, never changes. The column keeps its old name; papers
+     * created before 2026-12-27 had an {@code IRC-YYYY-NNNNNN} code, which change set 036 kept in
+     * {@code legacy_irc_id}.
      */
     @Column("irc_id")
     private String ircId;
@@ -282,7 +282,7 @@ public class Research extends BaseAuditEntity implements ak.dev.nibras.app.commo
     // ── Relations: read on first use, for the whole result set at once ─────
     //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
 
-    public static final int REL_RESEARCHER = 1, REL_MEDIA = 2, REL_SOURCES = 4, REL_CONTRIBUTORS = 8, REL_TAGS = 16;
+    public static final int REL_RESEARCHER = 1, REL_MEDIA = 2, REL_SOURCES = 4, REL_CONTRIBUTORS = 8, REL_TAGS = 16, REL_TOPICS = 32;
 
     @Transient
     @Getter(AccessLevel.NONE)
@@ -292,6 +292,7 @@ public class Research extends BaseAuditEntity implements ak.dev.nibras.app.commo
     @Override
     public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Research> relations) {
         this.lazy = relations;
+        this.topics = null;
         this.researcher = null;
         this.mediaFiles = null;
         this.sources = null;
@@ -347,5 +348,26 @@ public class Research extends BaseAuditEntity implements ak.dev.nibras.app.commo
 
     public void fillTags(Set<ResearchTag> value) {
         if (tags == null) tags = value;
+    }
+
+    /** Topics this paper is filed under. Not a column — read on first use (see the hydrator). */
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @Builder.Default
+    private java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> topics = new java.util.ArrayList<>();
+
+    public java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> getTopics() {
+        if (topics == null && lazy != null) lazy.load(REL_TOPICS);
+        return topics == null ? java.util.List.of() : topics;
+    }
+
+    public void fillTopics(java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> value) {
+        if (topics == null) topics = value;
+    }
+
+    /** After the links were rewritten: the next read sees the stored state. */
+    public void setTopics(java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> value) {
+        this.topics = value;
     }
 }

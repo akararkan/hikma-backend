@@ -111,6 +111,13 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-websocket</artifactId>
 		</dependency>
+		<!-- OpenAPI 3 document (/v3/api-docs) and Swagger UI (/swagger-ui.html).
+		     springdoc 3.0.x is the line built for Spring Boot 4.0. -->
+		<dependency>
+			<groupId>org.springdoc</groupId>
+			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+			<version>3.0.3</version>
+		</dependency>
 		<!-- Liquibase — versioned YAML changelogs (db/changelog) -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -346,6 +353,14 @@
 			<version>20240325.1</version>
 		</dependency>
 
+
+		<!-- Phone numbers: Google libphonenumber (Apache-2.0, ~0.6 MB), approved by the owner 2026-12-29.
+		     Used by signup/rules/LibPhoneNumberParser; the built-in PhoneParser stays as the fallback. -->
+		<dependency>
+			<groupId>com.googlecode.libphonenumber</groupId>
+			<artifactId>libphonenumber</artifactId>
+			<version>8.13.55</version>
+		</dependency>
 	</dependencies>
 
 	<!-- ═══════════════════════════════════════════════════════════

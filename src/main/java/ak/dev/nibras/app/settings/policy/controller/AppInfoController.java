@@ -24,8 +24,8 @@ public class AppInfoController {
 
     @GetMapping("/config")
     @PreAuthorize("permitAll()")
-    public ResponseEntity<AppConfigResponse> config() {
-        return ResponseEntity.ok(policyService.appConfig());
+    public ResponseEntity<AppConfigResponse> config(@RequestHeader(value = "X-Guest-Id", required = false) String guestId) {
+        return ResponseEntity.ok(policyService.appConfig(guestId));
     }
 
     @GetMapping("/policies/{key}")

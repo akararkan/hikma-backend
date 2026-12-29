@@ -51,6 +51,10 @@ public class CassandraViewService {
     private final StringRedisTemplate   redis;
     private final AuthorAffinityService affinityService;
 
+    /** Optional: feeds the video pipeline's view counter (AV1 promotion). Absent in slim test contexts. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.media.video.VideoViewRelay videoViews;
+
     /**
      * Record that user U viewed post P. Bumps the unique view counter iff
      * this is the user's first view inside the dedupe window.
@@ -69,6 +73,7 @@ public class CassandraViewService {
             counterService.incrementPostViews(postId);
             broadcast(postId, userId);
             affinityService.recordForPost(userId, postId, AuthorAffinityService.WEIGHT_VIEW);
+            relayToVideos(postId, userId);
             return true;
         } catch (Exception e) {
             log.warn("[VIEW] record failed for post {} user {}: {}", postId, userId, e.getMessage());
@@ -78,6 +83,11 @@ public class CassandraViewService {
             releaseDedupeKey(postId, userId);
             return false;
         }
+    }
+
+    private void relayToVideos(UUID postId, UUID userId) {
+        if (videoViews == null) return;
+        try { videoViews.onPostViewed(postId, userId); } catch (Exception e) { log.debug("[VIEW] video relay skipped: {}", e.getMessage()); }
     }
 
     public Long viewCount(UUID postId) {

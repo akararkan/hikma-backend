@@ -120,6 +120,12 @@ public enum NotificationKind {
      *  new follower deserves their own inbox row. Receiver: the followee. */
     NEW_FOLLOWER         (PrefCategory.SOCIAL,   false, true),
 
+    /** Someone asked to follow your private account. One row per request. Receiver: the account owner. */
+    FOLLOW_REQUEST       (PrefCategory.SOCIAL,   false, true),
+
+    /** Your follow request was approved. In-app only. Receiver: the requester. */
+    FOLLOW_REQUEST_APPROVED(PrefCategory.SOCIAL, false, false),
+
     /** A user who had blocked you removed the block. Surfaced so the user
      *  knows they can now interact with that account again. */
     UNBLOCKED            (PrefCategory.SOCIAL,   false, true),
@@ -278,7 +284,17 @@ public enum NotificationKind {
      *  Sent to every active ADMIN; one row per {@code ANOMALY:{day}:{metric}}
      *  group key so re-runs never double-ping. Email-eligible — a dead
      *  pipeline should reach admins even when they're not in the app. */
-    ADMIN_ANOMALY        (PrefCategory.SYSTEM, false, true);
+    ADMIN_ANOMALY        (PrefCategory.SYSTEM, false, true),
+
+    // ── Notifications v2 (docs/notifications/NOTIFICATIONS_SHARE_CHAT_CONTRACT.md) ─────────
+    /** Someone sent you a post / reel / profile in a chat. Aggregated per sender; push on, email off. */
+    SHARE_RECEIVED       (PrefCategory.SOCIAL, true,  false),
+    /** Your post / reel / story finished processing and is live. */
+    CONTENT_PUBLISHED    (PrefCategory.SYSTEM, false, false),
+    /** Your content is under review or was not approved (reason code in the deep link target). */
+    CONTENT_REVIEW       (PrefCategory.SYSTEM, false, false),
+    /** New sign-in / password change. Locked on, never aggregated. */
+    SECURITY_LOGIN       (PrefCategory.SYSTEM, false, true);
 
     /** Maps to the corresponding {@code user.email*Enabled} toggle. */
     public enum PrefCategory { SOCIAL, MENTIONS, SYSTEM, TRENDING }

@@ -25,6 +25,12 @@ public class CassandraMediaController {
 
     private final CassandraMediaService mediaService;
 
+    /** "Only me" / "Followers" posts, held and deleted posts, private accounts (post/audience). Absent only in hand-wired unit tests. */
+    private ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVisiblePosts(ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts) { this.visiblePosts = visiblePosts; }
+
     public record AddMediaRequest(int sortOrder, String mediaType, String url,
                                   String thumbnailUrl, String s3Key,
                                   Integer durationSeconds, Long fileSizeBytes,
@@ -42,6 +48,9 @@ public class CassandraMediaController {
 
     @GetMapping
     public List<MediaByPostEntity> list(@PathVariable UUID postId) {
+        if (visiblePosts != null && !visiblePosts.isVisible(ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null), postId)) {
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Post", "id", postId);
+        }
         return mediaService.listFor(postId);
     }
 

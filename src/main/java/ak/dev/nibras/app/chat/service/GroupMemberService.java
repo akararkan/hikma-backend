@@ -56,9 +56,12 @@ public class GroupMemberService {
     private final ChatMapper mapper;
     private final UserRepository userRepository;
     private final ConversationService conversationService;
+    // Group chat v2 (docs/chat/CHAT_GROUPS.md): the decisions live in GroupRules, the flows in the governance service.
+    private final ak.dev.nibras.app.chat.group.GroupGovernanceService governance;
+    private final ak.dev.nibras.app.chat.group.GroupStore groupStore;
 
     /** Web origin invite share links point at (frontend routes /join/{token}). */
-    @org.springframework.beans.factory.annotation.Value("${irc.base-url:https://irc.example.com}")
+    @org.springframework.beans.factory.annotation.Value("${nibras.base-url:${irc.base-url:https://nibras.example.com}}")
     private String baseUrl;
 
     // ── List ─────────────────────────────────────────────────────────────────────
@@ -76,87 +79,26 @@ public class GroupMemberService {
 
     // ── Add ──────────────────────────────────────────────────────────────────────
 
+    /**
+     * Adds people — each according to THEIR "who can add me" setting: added now, invited (3 days), or asked to confirm
+     * coming back. Returns what happened per person without ever saying why someone could not be added.
+     */
     @Transactional
-    public void addMembers(UUID conversationId, UUID actorId, List<UUID> userIds) {
-        Conversation c = requireGroup(conversationId);
-        ConversationMember actor = requireActiveMember(conversationId, actorId);
-        if (!GroupPermissions.can(actor.getRole(), GroupAction.ADD_MEMBERS, null, c.getGroupSettings())) {
-            throw new ForbiddenException(
-                    ChatMessages.ADD_MEMBERS_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
-        }
-
-        LinkedHashSet<UUID> candidates = new LinkedHashSet<>(userIds);
-        LinkedHashSet<UUID> toLoad = new LinkedHashSet<>(candidates);
-        toLoad.add(actorId);   // one round-trip covers the actor label too
-        Map<UUID, User> users = userRepository.findActiveByIdIn(toLoad).stream()
-                .collect(Collectors.toMap(User::getId, u -> u));
-        String actorLabel = label(actorId, users);
-
-        // Batched pre-checks: one blocked-set lookup + one membership query for the
-        // whole candidate list (previously one query per candidate).
-        Set<UUID> blocked = relationships.blockedEitherWayIds(actorId);
-        Map<UUID, ConversationMember> existingByUser = candidates.isEmpty() ? Map.of()
-                : memberRepo.findMembersIn(conversationId, candidates).stream()
-                    .collect(Collectors.toMap(m -> m.getId().getUserId(), m -> m));
-
-        List<ConversationMember> rejoining = new ArrayList<>();
-        List<ConversationMember> joining = new ArrayList<>();
-        List<UUID> addedIds = new ArrayList<>();
-        for (UUID id : candidates) {
-            if (!users.containsKey(id)) continue;                      // no such active user
-            if (blocked.contains(id)) continue;                        // abuse guard
-            ConversationMember existing = existingByUser.get(id);
-            // Already a member (ACTIVE) — or RESTRICTED, which must NOT be silently
-            // lifted by an add — so skip. Only truly-departed members re-join.
-            if (existing != null && !isRejoinable(existing)) continue;
-            if (existing != null) {                                     // re-activate a LEFT/REMOVED member
-                existing.setStatus(MemberStatus.ACTIVE);
-                existing.setRole(MemberRole.MEMBER);
-                existing.setJoinSource("ADDED_BY_ADMIN");
-                rejoining.add(existing);
-            } else {
-                joining.add(ConversationMember.of(c, id, MemberRole.MEMBER, "ADDED_BY_ADMIN"));
-            }
-            addedIds.add(id);
-        }
-        if (addedIds.isEmpty()) return;
-
-        memberRepo.updateAll(rejoining);
-        memberRepo.insertAll(joining);
-        conversationRepo.adjustMemberCount(conversationId, addedIds.size());
-
-        // One member-list read shared by every per-member event below (previously
-        // re-queried once per added member, by both write() and emitMemberChange).
-        List<UUID> readable = memberRepo.findReadableMemberIds(conversationId);
-        List<UUID> actives = memberRepo.findActiveMemberIds(conversationId);
-        for (UUID id : addedIds) {
-            systemMessages.write(conversationId, SystemEventType.MEMBER_ADDED, actorId,
-                    actorLabel + " added " + label(id, users), readable, users);
-            chatNotifications.notifyAddedToGroup(id, actorId, conversationId, c.getTitle(), actorLabel);
-            emitMemberChange(conversationId, id, "ADDED", MemberRole.MEMBER, actives);
-        }
+    public ak.dev.nibras.app.chat.group.GroupGovernanceService.AddResult addMembers(UUID conversationId, UUID actorId, List<UUID> userIds) {
+        return governance.addMembers(conversationId, actorId, userIds);
     }
 
     // ── Remove (kick) ──────────────────────────────────────────────────────────────
 
     @Transactional
     public void removeMember(UUID conversationId, UUID actorId, UUID targetId) {
-        Conversation c = requireGroup(conversationId);
-        ConversationMember actor = requireActiveMember(conversationId, actorId);
-        ConversationMember target = memberRepo.findMember(conversationId, targetId)
-                .orElseThrow(() -> new ResourceNotFoundException("Member", "userId", targetId));
-        if (target.isOwner()) throw new ForbiddenException(
-                ChatMessages.OWNER_NOT_REMOVABLE_MSG, ChatMessages.NOT_OWNER);
-        if (!GroupPermissions.can(actor.getRole(), GroupAction.REMOVE_MEMBER, target.getRole(), c.getGroupSettings())) {
-            throw new ForbiddenException(ChatMessages.REMOVE_MEMBER_FORBIDDEN_MSG,
-                    target.isAdminOrOwner() ? ChatMessages.CANNOT_ACT_ON_ADMIN : ChatMessages.ADMINS_ONLY);
-        }
-        target.setStatus(MemberStatus.REMOVED);
-        memberRepo.update(target);
-        conversationRepo.adjustMemberCount(conversationId, -1);
-        systemMessages.write(conversationId, SystemEventType.MEMBER_REMOVED, actorId,
-                label(actorId, Map.of()) + " removed " + label(targetId, Map.of()));
-        emitMemberChange(conversationId, targetId, "REMOVED", target.getRole(), true);
+        governance.remove(conversationId, actorId, targetId, false, null);
+    }
+
+    /** Remove AND ban: the person cannot return through a link or be re-added until unbanned (§7.2). */
+    @Transactional
+    public void removeAndBan(UUID conversationId, UUID actorId, UUID targetId, String reason) {
+        governance.remove(conversationId, actorId, targetId, true, reason);
     }
 
     // ── Promote / demote ────────────────────────────────────────────────────────────
@@ -187,6 +129,7 @@ public class GroupMemberService {
                 label(actorId, Map.of()) + (promote ? " made " : " removed ")
                         + label(targetId, Map.of()) + (promote ? " an admin" : " as admin"));
         emitMemberChange(conversationId, targetId, promote ? "PROMOTED" : "DEMOTED", newRole, true);
+        governance.audit(conversationId, actorId, promote ? "ADMIN_ADDED" : "ADMIN_REMOVED", targetId, Map.of());
     }
 
     // ── Restrict / unrestrict ───────────────────────────────────────────────────────
@@ -206,31 +149,22 @@ public class GroupMemberService {
         target.setStatus(restricted ? MemberStatus.RESTRICTED : MemberStatus.ACTIVE);
         memberRepo.update(target);
         emitMemberChange(conversationId, targetId, restricted ? "RESTRICTED" : "UNRESTRICTED", target.getRole(), true);
+        governance.audit(conversationId, actorId, restricted ? "MEMBER_RESTRICTED" : "MEMBER_UNRESTRICTED", targetId, Map.of());
     }
 
     // ── Leave ───────────────────────────────────────────────────────────────────────
 
+    /** The owner no longer has to pick a successor first: the longest-serving admin, then member, inherits. */
     @Transactional
     public void leave(UUID conversationId, UUID userId) {
-        Conversation c = requireGroup(conversationId);
-        ConversationMember me = requireActiveMember(conversationId, userId);
-        if (me.isOwner() && c.getMemberCount() > 1) {
-            throw new BadRequestException(ChatMessages.LEAVE_TRANSFER_FIRST_MSG);
-        }
-        boolean soleOwner = me.isOwner();
-        MemberRole roleBefore = me.getRole();
-        me.setStatus(MemberStatus.LEFT);
-        memberRepo.update(me);
-        conversationRepo.adjustMemberCount(conversationId, -1);
-        systemMessages.write(conversationId, SystemEventType.MEMBER_LEFT, userId,
-                label(userId, Map.of()) + " left");
-        emitMemberChange(conversationId, userId, "LEFT", roleBefore, false);
-        if (soleOwner) {
-            // Sole owner leaving retires the group. Use a bulk soft-delete (not a
-            // full-entity save) so it doesn't overwrite the atomic count decrement
-            // above with a stale managed row.
-            conversationRepo.softDelete(conversationId, LocalDateTime.now());
-        }
+        governance.leave(conversationId, userId, false, null);
+    }
+
+    /** Leave with options: {@code quiet} tells only the admins; {@code successorId} (owner only) names the new owner. */
+    @Transactional
+    public ak.dev.nibras.app.chat.group.GroupGovernanceService.LeaveResult leaveWith(
+            UUID conversationId, UUID userId, boolean quiet, UUID successorId) {
+        return governance.leave(conversationId, userId, quiet, successorId);
     }
 
     // ── Transfer ownership ────────────────────────────────────────────────────────────
@@ -258,6 +192,7 @@ public class GroupMemberService {
         systemMessages.write(conversationId, SystemEventType.OWNERSHIP_TRANSFERRED, actorId,
                 label(actorId, Map.of()) + " transferred ownership to " + label(newOwnerId, Map.of()));
         emitMemberChange(conversationId, newOwnerId, "PROMOTED", MemberRole.OWNER, true);
+        governance.audit(conversationId, actorId, "OWNERSHIP_TRANSFERRED", newOwnerId, Map.of());
         emitMemberChange(conversationId, actorId, "DEMOTED", MemberRole.ADMIN, true);
     }
 
@@ -265,10 +200,17 @@ public class GroupMemberService {
 
     @Transactional
     public InviteLinkResponse createInvite(UUID conversationId, UUID actorId, CreateInviteLinkRequest req) {
-        requireInviteManager(conversationId, actorId);
+        requireInviteManager(conversationId, actorId, GroupAction.RESET_INVITE_LINK);
         // Rotate: revoke any existing links, mint a fresh token.
         inviteRepo.revokeAllForConversation(conversationId);
-        return mintInvite(conversationId, actorId, req);
+        InviteLinkResponse minted = mintInvite(conversationId, actorId, req);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("actor", label(actorId, Map.of()));
+        systemMessages.write(conversationId, SystemEventType.INVITE_LINK_RESET, actorId,
+                ak.dev.nibras.app.chat.group.GroupI18n.english("chat.group.invite_reset", p),
+                ak.dev.nibras.app.chat.group.GroupI18n.paramsJson("chat.group.invite_reset", p), null, null);
+        governance.audit(conversationId, actorId, "INVITE_LINK_RESET", null, Map.of());
+        return minted;
     }
 
     /** Create an ADDITIONAL invite link without revoking the existing ones —
@@ -276,15 +218,18 @@ public class GroupMemberService {
     @Transactional
     public InviteLinkResponse createAdditionalInvite(UUID conversationId, UUID actorId,
                                                      CreateInviteLinkRequest req) {
-        requireInviteManager(conversationId, actorId);
-        return mintInvite(conversationId, actorId, req);
+        // Members may mint a link only when the group lets them (settings.whoCanShareInvite = ALL_MEMBERS).
+        requireInviteManager(conversationId, actorId, GroupAction.CREATE_INVITE);
+        InviteLinkResponse minted = mintInvite(conversationId, actorId, req);
+        governance.audit(conversationId, actorId, "INVITE_LINK_CREATED", null, Map.of());
+        return minted;
     }
 
     /** Every non-revoked link's metadata (tokens are not recoverable). */
     @Transactional(readOnly = true)
     public List<ak.dev.nibras.app.chat.dto.response.InviteLinkInfoResponse> listInvites(
             UUID conversationId, UUID actorId) {
-        requireInviteManager(conversationId, actorId);
+        requireInviteManager(conversationId, actorId, GroupAction.RESET_INVITE_LINK);
         return inviteRepo.findByConversationIdAndRevokedFalse(conversationId).stream()
                 .map(i -> new ak.dev.nibras.app.chat.dto.response.InviteLinkInfoResponse(
                         i.getId(), i.getConversationId(), i.getCreatedByUser(), i.getCreatedAt(),
@@ -295,14 +240,15 @@ public class GroupMemberService {
 
     @Transactional
     public void revokeInvite(UUID conversationId, UUID actorId) {
-        requireInviteManager(conversationId, actorId);
+        requireInviteManager(conversationId, actorId, GroupAction.RESET_INVITE_LINK);
         inviteRepo.revokeAllForConversation(conversationId);
+        governance.audit(conversationId, actorId, "INVITE_LINKS_REVOKED", null, Map.of());
     }
 
     /** Revoke a single link, leaving the others working. */
     @Transactional
     public void revokeOneInvite(UUID conversationId, UUID actorId, UUID inviteId) {
-        requireInviteManager(conversationId, actorId);
+        requireInviteManager(conversationId, actorId, GroupAction.RESET_INVITE_LINK);
         ConversationInvite invite = inviteRepo.findById(inviteId)
                 .filter(i -> conversationId.equals(i.getConversationId()))
                 .orElseThrow(() -> new ResourceNotFoundException("InviteLink", "id", inviteId));
@@ -314,48 +260,13 @@ public class GroupMemberService {
 
     @Transactional
     public ak.dev.nibras.app.chat.dto.response.JoinByTokenResponse join(UUID userId, String token) {
-        ConversationInvite invite = inviteRepo.findByTokenHash(sha256(token))
-                .filter(ConversationInvite::isUsable)
-                .orElseThrow(() -> new ForbiddenException(
-                        ChatMessages.INVITE_INVALID_MSG, ChatMessages.INVITE_INVALID));
-        Conversation c = conversationRepo.findById(invite.getConversationId())
-                .filter(x -> x.getDeletedAt() == null)
-                .orElseThrow(() -> new ForbiddenException(
-                        ChatMessages.INVITE_INVALID_MSG, ChatMessages.INVITE_INVALID));
-
-        ConversationMember existing = memberRepo.findMember(c.getId(), userId).orElse(null);
-        // Already a member (ACTIVE) or RESTRICTED (read-only) → idempotent no-op;
-        // a restricted member can't use an invite link to lift their restriction.
-        if (existing != null && !isRejoinable(existing)) {
-            return new ak.dev.nibras.app.chat.dto.response.JoinByTokenResponse(
-                    "JOINED", conversationService.get(c.getId(), userId));
-        }
-        // Atomically consume a use up-front so maxUses can't be exceeded under
-        // concurrency (guarded UPDATE; 0 rows affected ⇒ exhausted/expired).
-        if (inviteRepo.consumeUse(invite.getId()) == 0) {
-            throw new ForbiddenException(ChatMessages.INVITE_INVALID_MSG, ChatMessages.INVITE_INVALID);
-        }
-        if (existing != null) {
-            existing.setStatus(MemberStatus.ACTIVE);
-            existing.setRole(MemberRole.MEMBER);
-            existing.setJoinSource("INVITE_LINK");
-            memberRepo.update(existing);
-        } else {
-            memberRepo.insert(ConversationMember.of(c, userId, MemberRole.MEMBER, "INVITE_LINK"));
-        }
-        conversationRepo.adjustMemberCount(c.getId(), 1);
-        systemMessages.write(c.getId(), SystemEventType.MEMBER_ADDED, userId,
-                label(userId, Map.of()) + " joined via invite link");
-        emitMemberChange(c.getId(), userId, "ADDED", MemberRole.MEMBER, true);
-        return new ak.dev.nibras.app.chat.dto.response.JoinByTokenResponse(
-                "JOINED", conversationService.get(c.getId(), userId));
+        return governance.join(userId, token);
     }
 
-    /** The permission matrix's CREATE_INVITE. */
-    private void requireInviteManager(UUID conversationId, UUID actorId) {
+    private void requireInviteManager(UUID conversationId, UUID actorId, GroupAction action) {
         Conversation c = requireGroup(conversationId);
         ConversationMember actor = requireActiveMember(conversationId, actorId);
-        if (!GroupPermissions.can(actor.getRole(), GroupAction.CREATE_INVITE, null, c.getGroupSettings())) {
+        if (!GroupPermissions.can(actor.getRole(), action, null, c.getGroupSettings())) {
             throw new ForbiddenException(
                     ChatMessages.MANAGE_INVITES_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
         }
@@ -372,6 +283,7 @@ public class GroupMemberService {
                 .expiresAt(expiresAt)
                 .maxUses(req.getMaxUses())
                 .build());
+        if (Boolean.TRUE.equals(req.getRequiresApproval())) groupStore.setInviteRequiresApproval(invite.getId(), true);
         return new InviteLinkResponse(conversationId, token, invite.getExpiresAt(), invite.getMaxUses(),
                 invite.getUseCount(), ak.dev.nibras.app.chat.util.ShareLinks.of(baseUrl, "/join/" + token));
     }

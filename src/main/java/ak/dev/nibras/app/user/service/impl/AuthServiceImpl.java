@@ -57,6 +57,8 @@ public class AuthServiceImpl implements AuthService {
     private final AuthenticationManager   authenticationManager;
     private final JwtTokenProvider        jwtTokenProvider;
     private final JwtCookieUtil           jwtCookieUtil;
+    /** CH1: ends live locations / removes chat files on account events (its own dependencies are lazy). */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle chatMediaLifecycle;
     private final UserRepository          userRepository;
     private final UserProfileRepository   profileRepository;
     private final RefreshTokenRepository  refreshTokenRepository;
@@ -71,6 +73,7 @@ public class AuthServiceImpl implements AuthService {
     private final ak.dev.nibras.app.security.twofa.service.MfaChallengeStore mfaChallengeStore;
     private final ak.dev.nibras.app.security.twofa.TwoFaProperties twoFaProperties;
     private final ak.dev.nibras.app.security.email.EmailVerificationService emailVerificationService;
+    private final ak.dev.nibras.app.signup.PhoneLoginResolver phoneLoginResolver;
 
     // ══════════════════════════════════════════════════════════════════════════
     //  REGISTER
@@ -83,8 +86,8 @@ public class AuthServiceImpl implements AuthService {
                 request.email(), request.username());
 
         // Shared provisioning path — identical mechanics for self-signup and
-        // admin-create. Self-signup grants USER; RESEARCHER/SCHOLAR are
-        // admin-elevated tiers (user-administration.md §2 recon fix).
+        // admin-create. Self-signup grants USER; ADMIN is only ever granted
+        // by an existing ADMIN (with step-up), never by the signup path.
         User user = provisioningService.provision(
                 new ak.dev.nibras.app.user.service.UserProvisioningService.ProvisionCommand(
                         request.fname(), request.lname(), request.username(), request.email(),
@@ -114,16 +117,28 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse login(AuthRequests.LoginRequest request,
                               HttpServletResponse response) {
-        log.info("Login attempt — username/email='{}'", request.username());
+        log.info("Login attempt");
+        // A phone number written in full international form ("+964…") signs in as the account behind it; the password is still required.
+        String typed = request.username();
+        String resolved = phoneLoginResolver.resolve(typed);
+        boolean viaPhone = typed != null && !typed.equals(resolved);
+        request = new AuthRequests.LoginRequest(resolved, request.password());
+
+        // Spring's pre-checks (locked / disabled) run BEFORE the password is compared. For a phone number that would tell anyone who knows the
+        // number that an account exists and is suspended. So the password is checked first; a wrong one gets the same answer as an unknown user.
+        if (viaPhone && !passwordMatchesAccount(request.username(), request.password())) {
+            recordLoginEvent(resolveUserId(request.username()), "PASSWORD", "FAILED");
+            throw new org.springframework.security.authentication.BadCredentialsException("Bad credentials");
+        }
 
         Authentication authentication;
         try {
-            authentication = authenticationManager.authenticate(
-                    new UsernamePasswordAuthenticationToken(
-                            request.username(),   // ← was request.email()
-                            request.password()));
+            authentication = authenticateWithFallback(request.username(), request.password());
         } catch (org.springframework.security.core.AuthenticationException authEx) {
             recordLoginEvent(resolveUserId(request.username()), "PASSWORD", "FAILED");
+            if (authEx instanceof org.springframework.security.authentication.LockedException) {
+                explainSuspension(request);
+            }
             throw authEx;
         }
 
@@ -145,6 +160,52 @@ public class AuthServiceImpl implements AuthService {
         }
 
         return completeLogin(user, response, "PASSWORD");
+    }
+
+    /**
+     * Sign-up hashes the NFKC form of the password (SignupRules.normalizePassword); older accounts hash the password exactly as typed. So the
+     * password is tried as typed first, and only when that is a plain "wrong password" and the NFKC form differs, the NFKC form is tried.
+     */
+    Authentication authenticateWithFallback(String username, String password) {
+        try {
+            return authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(username, password));
+        } catch (org.springframework.security.authentication.BadCredentialsException first) {
+            String normalized = password == null ? null : ak.dev.nibras.app.signup.rules.SignupRules.normalizePassword(password);
+            if (normalized == null || normalized.equals(password)) throw first;
+            return authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(username, normalized));
+        }
+    }
+
+    /** True when the account with this username exists and the password (as typed, or in NFKC form) is its password. No pre-checks, no side effects. */
+    boolean passwordMatchesAccount(String username, String password) {
+        if (username == null || password == null) return false;
+        User user;
+        try {
+            user = userRepository.findByUsernameAndDeletedAtIsNull(username).orElse(null);
+        } catch (RuntimeException e) {
+            return false;
+        }
+        // Compare against a real hash even when there is no such account, so the two cases take about the same time.
+        String hash = user == null ? dummyHash() : user.getPassword();
+        if (hash == null) return false;
+        boolean ok = passwordEncoder.matches(password, hash);
+        if (!ok) {
+            String normalized = ak.dev.nibras.app.signup.rules.SignupRules.normalizePassword(password);
+            if (!normalized.equals(password)) ok = passwordEncoder.matches(normalized, hash);
+        }
+        return ok && user != null;
+    }
+
+    private volatile String dummyHash;
+
+    /** A hash made by the live encoder (same cost) of a random value: only used to spend the same time when there is no account. */
+    private String dummyHash() {
+        String h = dummyHash;
+        if (h == null) {
+            h = passwordEncoder.encode(java.util.UUID.randomUUID().toString());
+            dummyHash = h;
+        }
+        return h;
     }
 
     @Override
@@ -349,6 +410,7 @@ public class AuthServiceImpl implements AuthService {
         jwtCookieUtil.clearAllTokenCookies(httpResponse);
 
         UUID userId = SecurityUtils.getCurrentUserId().orElse(null);
+        if (userId != null) chatMediaLifecycle.onSignedOut(userId);   // CH1: live locations stop at sign-out
         log.info("Logout completed for user [{}]", userId);
     }
 
@@ -361,6 +423,7 @@ public class AuthServiceImpl implements AuthService {
         refreshTokenRepository.revokeAllForUser(userId);
         jwtCookieUtil.clearAllTokenCookies(httpResponse);
 
+        chatMediaLifecycle.onSignedOut(userId);                       // CH1
         log.info("All sessions terminated for user [{}]", userId);
     }
 
@@ -412,6 +475,11 @@ public class AuthServiceImpl implements AuthService {
     // ══════════════════════════════════════════════════════════════════════════
     //  INTERNAL HELPERS
     // ══════════════════════════════════════════════════════════════════════════
+
+    @Override
+    public AuthResponse startSessionForNewAccount(User user, HttpServletResponse response) {
+        return issueTokenPair(user, response);
+    }
 
     private AuthResponse issueTokenPair(User user, HttpServletResponse response) {
         UUID sid = UUID.randomUUID();
@@ -471,6 +539,26 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /** Best-effort user resolution for FAILED login rows (nullable by design). */
+    /**
+     * A suspended account fails as "locked" before the password is even
+     * checked. When the password is right, say what happened and until when —
+     * the member already received the reason as a notification. With a wrong
+     * password nothing more is revealed than for any locked account.
+     */
+    private void explainSuspension(AuthRequests.LoginRequest request) {
+        String id = request.username() == null ? "" : request.username().trim();
+        User user = (id.contains("@")
+                ? userRepository.findByEmailAndDeletedAtIsNull(id.toLowerCase())
+                : userRepository.findByUsernameAndDeletedAtIsNull(id)).orElse(null);
+        if (user != null && user.isSuspended() && passwordEncoder.matches(request.password(), user.getPassword())) {
+            throw new ak.dev.nibras.app.common.exception.ForbiddenException(
+                    "Your account is suspended "
+                            + ak.dev.nibras.app.settings.safety.sanction.SanctionPolicy
+                                    .describeUntil(user.getSuspendedUntil()) + ".",
+                    "AUTH_ACCOUNT_SUSPENDED");
+        }
+    }
+
     private UUID resolveUserId(String identifier) {
         if (identifier == null || identifier.isBlank()) return null;
         try {

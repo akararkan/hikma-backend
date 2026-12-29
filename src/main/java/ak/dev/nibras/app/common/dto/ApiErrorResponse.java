@@ -26,7 +26,9 @@ import java.util.Map;
  *   "errorCode":  "AUTH_TOKEN_EXPIRED",
  *   "details":    { "expiredAt": "2026-03-22T13:00:00" },
  *   "fieldErrors": null,
- *   "traceId":    "a1b2c3d4-e5f6-..."
+ *   "traceId":    "a1b2c3d4-e5f6-...",
+ *   "code":       "AUTH_TOKEN_EXPIRED",
+ *   "requestId":  "a1b2c3d4-e5f6-..."
  * }
  * </pre>
  */
@@ -63,6 +65,16 @@ public class ApiErrorResponse {
 
     /** Correlation ID for log tracing */
     private String traceId;
+
+    /** v1 contract name of {@link #errorCode}; both are sent so existing clients keep working. */
+    public String getCode() {
+        return errorCode;
+    }
+
+    /** v1 contract name of {@link #traceId}: quote it when reporting a problem. */
+    public String getRequestId() {
+        return traceId;
+    }
 
     @Getter
     public static class FieldError {

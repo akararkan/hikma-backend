@@ -380,29 +380,12 @@ public class NotificationEventConsumer {
 
         User author = authorOpt.get();
 
-        // Track who has been notified so a scholar who is also a follower of
-        // the author still receives exactly one inbox row + one email.
+        // Track who has been notified so nobody receives the same question twice.
+        // (There used to be a pass here that notified every scholar; scholars no longer exist as an account
+        // type and "everyone may answer", so only the author's followers are notified.)
         Set<UUID> notified = new HashSet<>();
 
-        // ── Pass 1: scholars / mods who can actually answer questions ──
-        int scholarCount = fanOutToRoles(
-                List.of(Role.SCHOLAR, Role.ADMIN),
-                author.getId(),
-                recipient -> {
-                    if (!notified.add(recipient.getId())) return null;
-                    return Notification.builder()
-                            .user(recipient)
-                            .actor(author)
-                            .type(NotificationType.QUESTION_NEW)
-                            .title("New question to answer")
-                            .body(author.getFullName() + " (@" + author.getUsername()
-                                    + ") asked: \"" + event.questionTitle() + "\"")
-                            .resourceId(event.questionId())
-                            .resourceType("Question")
-                            .build();
-                });
-
-        // ── Pass 2: every follower of the author (mirrors post / research) ──
+        // ── Every follower of the author (mirrors post / research) ──
         int followerCount = fanOutToFollowers(author.getId(), follower -> {
             if (follower.getId().equals(author.getId())) return null;
             if (!notified.add(follower.getId())) return null;
@@ -418,8 +401,7 @@ public class NotificationEventConsumer {
                     .build();
         });
 
-        log.info("[CONSUMER] QuestionCreated — {} scholar + {} follower notification(s) saved",
-                scholarCount, followerCount);
+        log.info("[CONSUMER] QuestionCreated — {} follower notification(s) saved", followerCount);
 
         // Mixed-feed fanout — write a feed_by_user row per follower so the
         // question appears in the home timeline alongside posts + research.
@@ -532,46 +514,13 @@ public class NotificationEventConsumer {
     //  Q&A — Answer Accepted (notify the answer author)
     // ══════════════════════════════════════════════════════════════════════════
 
+    /**
+     * Q&A v2 removed accepted answers: nothing publishes this event any more. The handler stays only to DRAIN messages
+     * that were already queued before the change (an unhandled type would dead-letter them); it notifies nobody.
+     */
     @RabbitHandler
-    @Transactional
     public void onAnswerAccepted(AnswerAcceptedEvent event) {
-        log.info("[CONSUMER] AnswerAccepted — questionId={} answerId={} answerAuthor={}",
-                event.questionId(), event.answerId(), event.answerAuthorId());
-
-        // Don't notify if the question author accepted their own answer
-        if (event.questionAuthorId().equals(event.answerAuthorId())) {
-            log.debug("[CONSUMER] AnswerAccepted skipped — answer author is the question author");
-            return;
-        }
-
-        if (isSilencedByRestriction(event.answerAuthorId(), event.questionAuthorId(), "AnswerAccepted")) {
-            return;
-        }
-
-        Optional<User> questionAuthorOpt = userRepo.findActiveById(event.questionAuthorId());
-        Optional<User> answerAuthorOpt = userRepo.findActiveById(event.answerAuthorId());
-
-        if (questionAuthorOpt.isEmpty() || answerAuthorOpt.isEmpty()) {
-            log.warn("[CONSUMER] AnswerAccepted skipped — user not found");
-            return;
-        }
-
-        User questionAuthor = questionAuthorOpt.get();
-        User answerAuthor = answerAuthorOpt.get();
-
-        Notification notification = Notification.builder()
-                .user(answerAuthor)
-                .actor(questionAuthor)
-                .type(NotificationType.ANSWER_ACCEPTED)
-                .title("Your answer was accepted as best")
-                .body(questionAuthor.getFullName() + " (@" + questionAuthor.getUsername()
-                        + ") accepted your answer on: \"" + event.questionTitle() + "\"")
-                .resourceId(event.questionId())
-                .resourceType("Question")
-                .build();
-
-        dispatcher.dispatch(notification);
-        log.debug("[CONSUMER] ANSWER_ACCEPTED dispatched → answerAuthor={}", answerAuthor.getId());
+        log.debug("[CONSUMER] AnswerAccepted ignored — accepted answers were removed (questionId={})", event.questionId());
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -924,6 +873,12 @@ public class NotificationEventConsumer {
 
         String resourceType = toResourceType(event.getSourceType());
         UUID resourceId = event.getSourceParentId() != null ? event.getSourceParentId() : event.getSourceId();
+        // PA-B: a mention inside a comment on a PRIVATE account's post reaches only people who can see that post
+        // (docs/privacy/PRIVATE_ACCOUNTS.md §12) — no notification that leads to a 404, no preview leak.
+        UUID privateOwner = privatePostOwner(event);
+        if (privateOwner != null) {
+            directIds.removeIf(id -> !canSeeSafely(id, privateOwner));
+        }
         String title = "You were mentioned";
         String body = buildMentionBody(actor, event.getSourceType(), event.getSnippet());
 
@@ -970,6 +925,7 @@ public class NotificationEventConsumer {
             int sent = fanOutToFollowers(actor.getId(), follower -> {
                 if (alreadyNotified.contains(follower.getId())) return null; // dedupe vs direct mentions
                 if (follower.getId().equals(actor.getId())) return null;
+                if (privateOwner != null && !canSeeSafely(follower.getId(), privateOwner)) return null;   // PA-B
                 return Notification.builder()
                         .user(follower)
                         .actor(actor)
@@ -982,6 +938,41 @@ public class NotificationEventConsumer {
             });
             log.info("[CONSUMER] UserMentioned — {} follower notification(s) saved & queued", sent);
         }
+    }
+
+    // ── PA-B: private accounts ─────────────────────────────────────────────
+
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+    private ak.dev.nibras.app.post.cassandra.repository.PostByIdRepository postsById;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPostsById(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.post.cassandra.repository.PostByIdRepository postsById) {
+        this.postsById = postsById;
+    }
+
+    /** The owner of the post a POST_COMMENT mention lives on, when that owner is a private account; else null. */
+    public UUID privatePostOwner(UserMentionedEvent event) {
+        if (event.getSourceType() != MentionSource.POST_COMMENT || event.getSourceParentId() == null || postsById == null) return null;
+        try {
+            UUID owner = postsById.findById(event.getSourceParentId())
+                    .map(ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity::getAuthorId).orElse(null);
+            return owner != null && privateAccounts.isPrivate(owner) ? owner : null;
+        } catch (Exception e) {
+            log.warn("[CONSUMER] private-owner check failed for post {}: {}", event.getSourceParentId(), e.getMessage());
+            return UNKNOWN_OWNER;            // fail closed: nobody is notified
+        }
+    }
+
+    public static final UUID UNKNOWN_OWNER = new UUID(0L, 0L);
+
+    private boolean canSeeSafely(UUID viewer, UUID owner) {
+        if (UNKNOWN_OWNER.equals(owner)) return false;
+        try { return privateAccounts.canSee(viewer, owner); } catch (Exception e) { return false; }
     }
 
     private static String toResourceType(MentionSource source) {

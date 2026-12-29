@@ -24,6 +24,12 @@ public interface ScheduledMessageRepository extends JdbcRepo<ScheduledMessage, U
     List<ScheduledMessage> findByConversationIdAndSenderIdAndStatusOrderByScheduledAtAsc(
             UUID conversationId, UUID senderId, ScheduledMessageStatus status);
 
+    /** BF1: all of a user's pending scheduled messages, across conversations. */
+    List<ScheduledMessage> findBySenderIdAndStatusOrderByScheduledAtAsc(UUID senderId, ScheduledMessageStatus status);
+
+    /** BF1: the per-user pending cap. */
+    long countBySenderIdAndStatus(UUID senderId, ScheduledMessageStatus status);
+
     /** Whole-conversation purge (ConversationPurgeJob) only — a queued send-later
      *  into a purged thread must die with it, not fire into a 404. */
     @Modifying

@@ -64,6 +64,12 @@ public class ChatRealtimeEvent {
 
     // poll.updated — the poll's fresh aggregate state (viewer-neutral)
     private ak.dev.nibras.app.chat.dto.response.PollResponse poll;
+    // attachment.ready / attachment.updated (CH1)
+    private ak.dev.nibras.app.chat.attachments.AttachmentView attachment;
+    // live_location.update / live_location.ended (CH1)
+    private ak.dev.nibras.app.chat.location.LiveLocationView liveLocation;
+    // BF1: view_once.opened, group.event — a small typed-by-eventType payload (see docs/chat/*.md for each shape)
+    private java.util.Map<String, Object> payload;
 
     @Builder.Default
     private Instant timestamp = Instant.now();

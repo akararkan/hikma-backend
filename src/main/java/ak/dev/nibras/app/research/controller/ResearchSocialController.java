@@ -70,9 +70,10 @@ public class ResearchSocialController {
     public ResponseEntity<Page<CommentResponse>> getComments(
             @PathVariable UUID researchId,
             @PageableDefault(size = 20) Pageable pageable,
+            @RequestParam(required = false) String sort,   // newest (default) | oldest | relevant
             @AuthenticationPrincipal User user) {
         UUID uid = user != null ? user.getId() : null;
-        return ResponseEntity.ok(researchService.getComments(researchId, pageable, uid));
+        return ResponseEntity.ok(researchService.getComments(researchId, pageable, uid, sort));
     }
 
     @PostMapping("/comments")
@@ -234,11 +235,12 @@ public class ResearchSocialController {
     //  Helper
     // ══════════════════════════════════════════════════════════════════════════
 
+    /** Whether the last X-Forwarded-For entry (added by OUR proxy) may be used; same switch as sign-up and guest mode. Off: the socket address. */
+    @org.springframework.beans.factory.annotation.Value("${app.signup.trust-forwarded-for:false}")
+    private boolean trustForwardedFor;
+
+    /** The client address for anonymous view/download de-duplication. Never the first X-Forwarded-For entry: the client controls that one. */
     private String extractIp(HttpServletRequest request) {
-        String ip = request.getHeader("X-Forwarded-For");
-        if (ip != null && !ip.isBlank()) return ip.split(",")[0].trim();
-        ip = request.getHeader("X-Real-IP");
-        if (ip != null && !ip.isBlank()) return ip.trim();
-        return request.getRemoteAddr();
+        return ak.dev.nibras.app.signup.SignupController.clientIp(request, trustForwardedFor);
     }
 }

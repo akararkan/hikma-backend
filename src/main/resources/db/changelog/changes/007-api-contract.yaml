@@ -1,0 +1,54 @@
+databaseChangeLog:
+  # ── push_devices(id, user_id FK, token_hash) ─────────────────────────────
+  - changeSet:
+      id: 007-push-token-hash
+      author: nibras
+      comment: >
+        Push devices are identified by a SHA-256 hash of the provider token:
+        a fixed 64-character unique key instead of a unique index over tokens of
+        up to 512 characters, and lookups that never compare raw tokens. The
+        token itself stays, because the push providers need it to deliver.
+        Rows also get created_at / updated_at, and the user_id foreign key.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE push_tokens
+                ADD COLUMN IF NOT EXISTS token_hash varchar(64),
+                ADD COLUMN IF NOT EXISTS created_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                ADD COLUMN IF NOT EXISTS updated_at timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP;
+              UPDATE push_tokens SET token_hash = encode(sha256(convert_to(token, 'UTF8')), 'hex') WHERE token_hash IS NULL;
+              ALTER TABLE push_tokens ALTER COLUMN token_hash SET NOT NULL;
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_push_tokens_token_hash ON push_tokens (token_hash);
+              ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS uq_push_token;
+              DROP INDEX IF EXISTS uq_push_token;
+              DELETE FROM push_tokens t WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id);
+              ALTER TABLE push_tokens
+                ADD CONSTRAINT fk_push_tokens_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS fk_push_tokens_user;
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_push_token ON push_tokens (token);
+              DROP INDEX IF EXISTS uq_push_tokens_token_hash;
+              ALTER TABLE push_tokens DROP COLUMN IF EXISTS token_hash, DROP COLUMN IF EXISTS created_at,
+                DROP COLUMN IF EXISTS updated_at;
+
+  # ── Contract standard: optimistic concurrency ────────────────────────────
+  - changeSet:
+      id: 007-question-version
+      author: nibras
+      comment: >
+        A version number on questions, like the one papers already have. Every
+        update checks and increments it, so two people editing at once cannot
+        silently overwrite each other; clients send it back as If-Match.
+      changes:
+        - sql:
+            sql: ALTER TABLE questions ADD COLUMN IF NOT EXISTS version bigint NOT NULL DEFAULT 0;
+      rollback:
+        - sql:
+            sql: ALTER TABLE questions DROP COLUMN IF EXISTS version;

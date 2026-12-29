@@ -109,7 +109,7 @@ public class AdminModerationModelController {
     // ── training data (§12.3) ───────────────────────────────────────────
 
     @GetMapping("/training-examples")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> listExamples(
             @RequestParam(required = false) String source,
             @RequestParam(defaultValue = "0") int page,
@@ -131,7 +131,7 @@ public class AdminModerationModelController {
 
     /** Add one labeled sentence. Re-posting the same text updates its labels. */
     @PostMapping("/training-examples")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<ExampleView> addExample(@jakarta.validation.Valid @RequestBody ExampleRequest request) {
         ModerationTrainingExample saved = trainingService.addExample(request.text(),
                 request.labels(), TrainingExampleSource.ADMIN_MANUAL, null, request.note());
@@ -147,7 +147,7 @@ public class AdminModerationModelController {
      * stored rather than guessing.
      */
     @PostMapping("/training-examples/word")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> addWord(@jakarta.validation.Valid @RequestBody WordRequest request) {
         List<ModerationTrainingExample> created =
                 trainingService.addWord(request.word(), request.labels(), request.note());
@@ -169,7 +169,7 @@ public class AdminModerationModelController {
      */
     @PostMapping(value = "/training-examples/import",
             consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     @RequiresStepUp
     public ResponseEntity<ModerationTrainingImportService.ImportReport> importExamples(
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
@@ -208,7 +208,7 @@ public class AdminModerationModelController {
     // ── golden regression set (§17) ─────────────────────────────────────
 
     @GetMapping("/golden-cases")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<ModerationGoldenCase>> goldenCases(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int pageSize) {
@@ -237,7 +237,7 @@ public class AdminModerationModelController {
     // ── model registry (§12.4) ──────────────────────────────────────────
 
     @GetMapping("/versions")
-    @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> versions(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int pageSize) {
@@ -327,7 +327,7 @@ public class AdminModerationModelController {
      * only place raw scores are exposed for text that was never submitted.
      */
     @PostMapping("/score-probe")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> scoreProbe(@jakarta.validation.Valid @RequestBody ScoreProbeRequest request) {
         try {
             var result = inferenceClient.score(request.text(), java.time.Duration.ofSeconds(5));

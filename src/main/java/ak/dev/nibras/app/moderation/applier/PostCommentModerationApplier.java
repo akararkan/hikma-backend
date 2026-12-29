@@ -100,7 +100,8 @@ public class PostCommentModerationApplier implements ModerationApplier {
             // drift.
             commentService.deleteComment(meta.getCommentId(), meta.getAuthorId());
             log.info("[MODERATION] comment {} rejected and removed", meta.getCommentId());
-        } catch (IllegalArgumentException alreadyGone) {
+        } catch (IllegalArgumentException | ak.dev.nibras.app.common.exception.ResourceNotFoundException alreadyGone) {
+            // The comment, or its post (whose own cascade sweeps the thread), is already gone.
             log.debug("[MODERATION] comment {} already removed", meta.getCommentId());
         }
     }

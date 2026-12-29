@@ -54,17 +54,12 @@ public class SecurityConfig {
     }
 
     /**
-     * Role hierarchy (Spring Security 7): a role implicitly carries every role
-     * beneath it, so {@code hasRole('USER')} is satisfied by staff and
-     * {@code hasRole('RESEARCHER')} by scholars, and ADMIN reaches every
-     * staff / content tier. Picked up automatically by both the
-     * {@code @PreAuthorize} expression handler and {@code authorizeHttpRequests}.
-     *
-     * <pre>
-     * ADMIN     &gt; MODERATOR | SUPPORT | ANALYST | SCHOLAR
-     * SCHOLAR   &gt; RESEARCHER
-     * MODERATOR, SUPPORT, ANALYST, RESEARCHER &gt; USER
-     * </pre>
+     * Role hierarchy: {@code ROLE_ADMIN > ROLE_USER}. An ADMIN satisfies {@code hasRole('USER')} (so the
+     * operator can use the app like any member) but the hierarchy confers NO content-editing power: whether
+     * someone may edit a piece of content is decided per item by
+     * {@link ak.dev.nibras.app.common.security.ContentAccessPolicy} (owner only), never by role.
+     * Picked up automatically by both the {@code @PreAuthorize} expression handler and
+     * {@code authorizeHttpRequests}.
      */
     @Bean
     static RoleHierarchy roleHierarchy() {
@@ -72,15 +67,7 @@ public class SecurityConfig {
     }
 
     static final String ROLE_HIERARCHY = """
-            ROLE_ADMIN > ROLE_MODERATOR
-            ROLE_ADMIN > ROLE_SUPPORT
-            ROLE_ADMIN > ROLE_ANALYST
-            ROLE_ADMIN > ROLE_SCHOLAR
-            ROLE_SCHOLAR > ROLE_RESEARCHER
-            ROLE_MODERATOR > ROLE_USER
-            ROLE_SUPPORT > ROLE_USER
-            ROLE_ANALYST > ROLE_USER
-            ROLE_RESEARCHER > ROLE_USER
+            ROLE_ADMIN > ROLE_USER
             """;
 
     private final JwtAuthenticationFilter jwtAuthFilter;
@@ -121,14 +108,12 @@ public class SecurityConfig {
                 // annotation can never expose them.
                 .authorizeHttpRequests(auth -> {
                     if (!permitAll) {
-                        // RBAC widening (architecture.md §6): the chain-level
-                        // belt admits every staff tier; per-controller
-                        // @PreAuthorize braces then narrow section-by-section
-                        // (deny-by-default — a controller without an explicit
-                        // staff grant stays ADMIN-only).
-                        auth.requestMatchers("/api/v1/admin/**")
-                                .hasAnyRole("ADMIN", "MODERATOR", "SUPPORT", "ANALYST");
+                        // Two roles only (USER, ADMIN): every admin route is ADMIN-only at the chain
+                        // level, so a forgotten @PreAuthorize can never expose one.
+                        auth.requestMatchers("/api/v1/admin/**").hasRole("ADMIN");
                     }
+                    // Guest mode D7: the public report form is the one write that needs no token (no cookie, no session: nothing for CSRF to protect).
+                    auth.requestMatchers(org.springframework.http.HttpMethod.POST, "/api/v1/public/reports").permitAll();
                     auth.anyRequest().permitAll();
                 })
 
@@ -175,7 +160,8 @@ public class SecurityConfig {
         ));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("Authorization", "Set-Cookie", "Content-Disposition"));
+        config.setExposedHeaders(List.of("Authorization", "Set-Cookie", "Content-Disposition",
+                "X-Request-Id", "Server-Timing", "ETag", "Idempotent-Replay"));   // readable by the web client (perf logging)
         // Required for cookie-based auth + the IRC_TOKEN refresh flow.
         // Note: with credentials=true the CORS spec FORBIDS "*" for origin,
         // which is exactly why we use the exact allowlist above.
@@ -183,6 +169,27 @@ public class SecurityConfig {
         config.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        // Guest mode: the public API is read only. CORS allows GET (and HEAD / the preflight) from the web origins and nothing else, so no
+        // browser can even preflight a write against it. Registered BEFORE "/**": the first matching pattern wins.
+        CorsConfiguration pub = new CorsConfiguration();
+        pub.setAllowedOrigins(origins);
+        pub.setAllowedOriginPatterns(config.getAllowedOriginPatterns());
+        pub.setAllowedMethods(List.of("GET", "HEAD", "OPTIONS"));
+        pub.setAllowedHeaders(List.of("X-Guest-Id", "Accept", "Accept-Language", "Content-Type", "If-None-Match"));
+        pub.setExposedHeaders(List.of("Retry-After", "X-Request-Id", "ETag"));
+        pub.setAllowCredentials(true);
+        pub.setMaxAge(3600L);
+        // The report form: POST from the web origins, on this exact path only, no credentials (it never needs a cookie). Registered first.
+        CorsConfiguration report = new CorsConfiguration();
+        report.setAllowedOrigins(origins);
+        report.setAllowedOriginPatterns(config.getAllowedOriginPatterns());
+        report.setAllowedMethods(List.of("POST", "OPTIONS"));
+        report.setAllowedHeaders(List.of("X-Guest-Id", "Accept", "Content-Type"));
+        report.setExposedHeaders(List.of("Retry-After", "X-Request-Id"));
+        report.setAllowCredentials(false);
+        report.setMaxAge(3600L);
+        source.registerCorsConfiguration("/api/v1/public/reports", report);
+        source.registerCorsConfiguration("/api/v1/public/**", pub);
         source.registerCorsConfiguration("/**", config);
         return source;
     }

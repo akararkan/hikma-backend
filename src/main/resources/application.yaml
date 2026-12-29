@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════════
-#  IRC PLATFORM — APPLICATION CONFIGURATION (UPDATED WITH CASSANDRA)
+#  NIBRAS PLATFORM — APPLICATION CONFIGURATION (UPDATED WITH CASSANDRA)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 spring:
@@ -194,16 +194,16 @@ spring:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-#  IRC PLATFORM CORE CONFIG
+#  NIBRAS PLATFORM CORE CONFIG
 # ═══════════════════════════════════════════════════════════════════════════════
+# The web origin for share links. NIBRAS_BASE_URL wins; the old IRC_BASE_URL is still read so an existing .env keeps working.
+# Legacy namespace (email, pools, audit, DOI ...). Property names are kept so no deployment config breaks.
 irc:
   doi:
     prefix: "10.12345"
 
   # The FRONTEND origin that share links (group invite links, …) point at —
-  # NOT the API. Dev default targets the Vite dev server; override IRC_BASE_URL to
-  # the real web origin in prod. A wrong value here mints dead share links.
-  base-url: ${IRC_BASE_URL:http://localhost:5173}
+  # NOT the API. Now configured as nibras.base-url above (NIBRAS_BASE_URL, falling back to IRC_BASE_URL).
 
   # Notification email branding + reply-to.
   email:
@@ -211,7 +211,7 @@ irc:
     # to MAIL_USERNAME from the spring.mail block) → a no-reply placeholder.
     # Reading spring.mail.username here (instead of MAIL_USERNAME directly)
     # means the YAML default chain is honoured even when the env var is unset.
-    from-address: ${MAIL_FROM:${spring.mail.username:no-reply@irc.example.com}}
+    from-address: ${MAIL_FROM:${spring.mail.username:no-reply@nibras.example.com}}
     from-name: ${MAIL_FROM_NAME:Nibras}
     enabled: ${MAIL_ENABLED:true}
     # Throttle window — same (recipient, groupKey) won't be emailed twice
@@ -252,7 +252,7 @@ app:
     # rest (AES-GCM); MUST be set in production or enrolled secrets do not
     # survive a restart.
     twofa:
-      issuer: ${TWOFA_ISSUER:IRC}
+      issuer: ${TWOFA_ISSUER:Nibras}
       secret-key: ${TWOFA_AES_KEY:}
       recovery-code-count: 10
       allowed-drift-steps: 1
@@ -260,6 +260,35 @@ app:
     # environment, never in the mobile app, never in the database.
     contact:
       pepper: ${CONTACT_PEPPER:}
+
+  # Phone sign-up (docs/signup/API.md). dev-echo-code puts the one-time code in the X-Dev-Code response header; the app refuses to start if it
+  # is on while the database is not local. No SMS provider is wired yet: without a provider nobody receives a code.
+  # Guest mode settings that are not feature flags (docs/guest/ROLE.md, docs/guest/API.md).
+  guest:
+    # HMAC key for the IP and guest-id hashes in Redis keys. Blank: app.otp.pepper is used; blank too: a random per-process key (warned).
+    pepper: ${GUEST_PEPPER:}
+    # The guest API's OWN connection pool. Production: a login that is a member of guest_reader (ROLE.md). Blank user (development):
+    # the main login is reused and the pool runs "SET ROLE guest_reader", so it really can read only the guest views.
+    datasource:
+      url: ${GUEST_DB_URL:}                             # blank = the main URL
+      username: ${GUEST_DB_USER:}
+      password: ${GUEST_DB_PASSWORD:}
+      max-pool-size: 8
+    # Prefix for proxy-relative media paths in profile avatars (blank = keep the relative path; the web/app prefixes its API origin).
+    media-base-url: ${GUEST_MEDIA_BASE_URL:}
+    # Shared secret of the trusted web renderer (header X-Render-Key). Blank = off. docs/guest/RENDER_KEY.md. Never log it.
+    render-key: ${GUEST_RENDER_KEY:}
+    cdn:
+      purge-url: ${GUEST_CDN_PURGE_URL:}                # blank = no CDN purge calls. POST {"keys":["post:<id>","user:<id>"]}
+      purge-token: ${GUEST_CDN_PURGE_TOKEN:}
+    purge:
+      queue-suffix: ${GUEST_PURGE_QUEUE_SUFFIX:}        # tests only: a private purge lane (queue and key get this suffix)
+  signup:
+    dev-echo-code: ${SIGNUP_DEV_ECHO_CODE:false}
+    # Trust X-Forwarded-For for the per-IP code limit (last entry only). Off: the socket address is used.
+    trust-forwarded-for: ${SIGNUP_TRUST_XFF:false}
+    adult-discover-default: everyone
+    country-daily-budget: 3000
 
   # One-Time Password / phone verification (Settings §2). The pepper is used to
   # HMAC the code — the plaintext code is never stored.
@@ -626,7 +655,8 @@ logging:
     io.netty.util.internal: ERROR
     software.amazon.awssdk: WARN
   pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+    # %X{traceId} = the request id (X-Request-Id / "requestId" in error bodies)
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-}] %logger{36} - %msg%n"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -635,6 +665,13 @@ logging:
 server:
   address: 0.0.0.0
   port: ${SERVER_PORT:8080}
+  # Response compression (perf, docs/perf/BACKEND_PERF.md): JSON list pages shrink ~75% (a 29 KB For You page is
+  # ~7 KB on the wire), which dominates load time on slow mobile networks. Only text types are listed, so media
+  # bytes (images, video, audio, already-compressed) and server-sent events (text/event-stream) are never touched.
+  compression:
+    enabled: ${SERVER_COMPRESSION_ENABLED:true}
+    min-response-size: ${SERVER_COMPRESSION_MIN_BYTES:1024}
+    mime-types: application/json,application/problem+json,application/javascript,text/plain,text/html,text/css,text/vtt,application/vnd.apple.mpegurl,application/x-mpegurl,image/svg+xml
   error:
     include-message: always
     include-binding-errors: always
@@ -642,3 +679,490 @@ server:
     include-exception: false
 
 kind: Application
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  API DOCUMENTATION (OpenAPI 3)
+# ═══════════════════════════════════════════════════════════════════════════════
+# /v3/api-docs (JSON) and /swagger-ui.html. Set API_DOCS_ENABLED=false where
+# the API description should not be public.
+springdoc:
+  api-docs:
+    enabled: ${API_DOCS_ENABLED:true}
+  swagger-ui:
+    enabled: ${API_DOCS_ENABLED:true}
+    path: /swagger-ui.html
+  paths-to-match: /api/v1/**
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  IMAGE OPTIMIZATION PIPELINE  (docs/media/IMAGE_OPTIMIZATION.md)
+#  A second, asynchronous track beside the legacy synchronous image pipeline:
+#  private original + a libvips worker (services/image-worker) that produces
+#  AVIF / WebP / JPEG variants gated by a perceptual quality metric.
+#  Every value is overridable by environment; OFF changes nothing.
+# ═══════════════════════════════════════════════════════════════════════════════
+nibras:
+  base-url: ${NIBRAS_BASE_URL:${IRC_BASE_URL:http://localhost:5173}}
+  # ── Guest mode: browse without an account (docs/guest/BRIEF.md, docs/guest/API.md) ──────────────────────────────────────
+  # Kill switch and staged roll-out. PRODUCTION: set GUEST_MODE_ENABLED=false until the owner notice has been out 7 days (decision D5).
+  # Off: every /api/v1/public/** route and the sitemaps answer the same 404 as a hidden item, and GET /app/config says guestMode=false.
+  guest:
+    enabled: ${GUEST_MODE_ENABLED:true}
+    rollout-percent: ${GUEST_ROLLOUT_PERCENT:100}      # 0..100, bucketed by the guest id (SHA-256); no id = in only at 100
+    rank:
+      interval-ms: 300000                               # reel rank job: every 5 minutes (Redis lock guest:rank:lock)
+      initial-delay-ms: 60000
+      per-list: 300
+  # ── Story playback (docs/stories/STORY_PLAYBACK.md): how long items play, tray limits, backfill of the tray index ─────
+  stories:
+    image-duration-ms: ${STORY_IMAGE_DURATION_MS:5000}      # photos, text cards, linked cards
+    video-min-ms: 3000
+    video-max-ms: 60000
+    tray-max-authors: 300
+    seen-batch-max: 50
+    backfill-on-start: ${STORY_INDEX_BACKFILL:true}         # index stories created before the tray index existed (one background pass)
+    index-buckets: 16
+  # ── Create flow (docs/create/CREATE_FLOW.md): publish jobs, drafts, media probe, layout ──────────────
+  create:
+    enabled: ${CREATE_ENABLED:true}                         # false = every create endpoint answers 404 CREATE_DISABLED; legacy create paths untouched
+    limits:
+      max-items: ${CREATE_MAX_ITEMS:10}                     # photos/videos per post (owner decision 12.4)
+      max-active-jobs-per-kind: 5
+      creates-per-minute: 20
+      max-drafts: 50
+      max-draft-bytes: 65536
+      reel-max-seconds: 90
+      story-max-seconds: 60
+      video-max-bytes: 31457280                             # the 30 MiB cap, after compression
+      alt-text-max: 1000
+    progress:                                               # spec 5.4 starting weights, each row sums to 100; tune from real timings
+      images: { preparing: 5, compressing: 15, uploading: 65, processing: 15 }
+      video:  { preparing: 3, compressing: 30, uploading: 52, processing: 15 }
+      monotonic: true
+    retry:
+      max-attempts: 5
+      base-backoff-seconds: 5
+      max-backoff-seconds: 300
+    cleanup:
+      orphan-ttl-hours: 24                                  # uploads of cancelled / finally-failed jobs are deleted after this
+      finished-job-retention-days: 30
+      draft-retention-days: 180
+      analytics-retention-days: 90
+    sweeper:
+      enabled: true
+      interval-ms: 3000
+      idle-upload-minutes: 60
+      progress-event-min-interval-ms: 1000
+    probe:
+      max-bytes: 2097152                                    # the first 2 MiB of a file is enough for a photo
+      video-hard-max-bytes: 524288000
+      low-resolution-edge: 400
+      ffprobe-enabled: ${CREATE_PROBE_FFPROBE:true}         # false on an API-only deployment: the API never runs FFmpeg
+    layout:
+      reference-width: 390
+      reference-viewport-height: 844
+  # ── Private accounts and follow requests (docs/privacy/PRIVATE_ACCOUNTS.md) ─────────────────────
+  # Every account is PUBLIC until its owner switches; nothing changes for public accounts.
+  privacy:
+    enforce: ${PRIVACY_ENFORCE:true}                       # false = accounts may be private but nothing is hidden
+    any-private-cache-seconds: ${PRIVACY_ANY_PRIVATE_CACHE_SECONDS:10}
+    reactions-list: ${PRIVACY_REACTIONS_LIST:OWNER_ONLY}   # OWNER_ONLY | ACCOUNT_PRIVACY; saved posts are always owner-only
+    follow-requests:
+      rate-per-hour: ${FOLLOW_REQUESTS_RATE_PER_HOUR:60}
+      ttl-days: ${FOLLOW_REQUESTS_TTL_DAYS:0}               # 0 = pending requests never expire
+      auto-approve-on-public-default: ${FOLLOW_REQUESTS_AUTO_APPROVE_ON_PUBLIC:true}
+      max-page-size: 50
+  # ── Second-opinion image safety layer (docs/moderation/SHIELDGEMMA2.md) ──────────────────────────
+  # INERT by default: enabled=false. SHADOW stores scores only and never hides or rejects anything.
+  # ESCALATION / FULL change visibility (availability-first -> hide-until-approved on required surfaces)
+  # and are an OWNER decision; they refuse to start unless enabled=true and an api-key is set.
+  moderation:
+    shieldgemma:
+      enabled: ${SHIELDGEMMA_ENABLED:false}
+      mode: ${SHIELDGEMMA_MODE:SHADOW}                 # OFF | SHADOW | ESCALATION | FULL
+      base-url: ${SHIELDGEMMA_BASE_URL:http://localhost:8001}
+      api-key: ${SHIELDGEMMA_API_KEY:}                 # sent as X-API-Key (same convention as image-inference)
+      connect-timeout-ms: ${SHIELDGEMMA_CONNECT_TIMEOUT_MS:2000}
+      image-timeout-ms: ${SHIELDGEMMA_IMAGE_TIMEOUT_MS:60000}
+      max-inflight: ${SHIELDGEMMA_MAX_CONCURRENCY:1}
+      degraded-mode: ${SHIELDGEMMA_DEGRADED_MODE:HOLD}  # HOLD | OPENNSFW_ONLY (never approves on failure)
+      policy-pack: ${SHIELDGEMMA_POLICY_PACK:default-v1}
+      shadow-sample-rate: ${SHIELDGEMMA_SHADOW_SAMPLE_RATE:1.0}
+      monitoring-sample-rate: ${SHIELDGEMMA_MONITORING_SAMPLE_RATE:0.05}
+      required-surfaces: [avatar, profile-cover, research-promo-thumb, research-cover]
+      video:
+        max-frames: 16
+        coverage-interval-sec: 3
+        sustained-frames: 2
+        time-budget-sec: 120
+    fusion:
+      version: 1
+      # Uncalibrated starting values from the spec. Calibrate per surface on real data before enforcing.
+      first-model: { uncertain: 0.20, high: 0.50, very-high: 0.80 }
+      sg2:
+        SEXUAL:    { uncertain: 0.30, high: 0.60, very-high: 0.85 }
+        DANGEROUS: { uncertain: 0.30, high: 0.60, very-high: 0.85 }
+        VIOLENCE:  { uncertain: 0.30, high: 0.60, very-high: 0.85 }
+      surfaces:
+        avatar:        { sg2-can-clear-uncertain: false, approve-low-uncertain: false, uncertain-other-action: REVIEW }
+        profile-cover: { sg2-can-clear-uncertain: false, approve-low-uncertain: false, uncertain-other-action: REVIEW }
+      sg2-auto-reject-categories: []                   # EMPTY by default: needs an explicit owner decision
+    # ── Quarantine workflow (docs/moderation/MODERATION_WORKFLOW.md) ─────────────────────────────────
+    # PENDING_SCAN → SCANNING → APPROVED | REVIEW | REJECTED | SCAN_FAILED. OFF changes nothing (default and rollback).
+    # SHADOW enrols, scans and records every decision but hides nothing and fills no human queue.
+    # ENFORCE makes new uploads private until approved — it needs the image scorer running (with it down every upload ends
+    # SCAN_FAILED: private, loud, retryable) and grandfather-before set (assets older than it stay public).
+    workflow:
+      mode: ${MODERATION_WORKFLOW_MODE:OFF}             # OFF | SHADOW | ENFORCE
+      grandfather-before: ${MODERATION_WORKFLOW_GRANDFATHER_BEFORE:}   # ISO-8601 instant, e.g. 2026-12-20T00:00:00Z (required for ENFORCE)
+      surfaces: []                                      # empty = every surface; else media-surface keys such as [avatar, post-media]
+      consumers: ${MODERATION_WORKFLOW_CONSUMERS:2}
+      stuck-after-minutes: 15
+      rejected-retention-days: 30                       # a restricted file is kept (private, appealable) this long, then deleted
+      allow-bucket-cdn: false                           # ENFORCE refuses cdn-mode=BUCKET (the CDN would serve the bucket directly)
+      retry:
+        max-attempts: 6
+        backoff-seconds: [5, 30, 120, 600, 1800, 3600]
+        jitter-percent: 20
+      outbox:
+        batch-size: 50
+        interval-ms: 2000
+      malware:
+        enabled: ${MODERATION_MALWARE_ENABLED:false}    # ClamAV (clamd INSTREAM). Enabled + unreachable = SCAN_FAILED, never approved
+        host: ${CLAMD_HOST:localhost}
+        port: ${CLAMD_PORT:3310}
+        on-infected: REJECT                             # REJECT | REVIEW
+      appeal:
+        window-days: 14
+  images:
+    mode: ${IMAGES_MODE:OFF}                 # OFF | SHADOW (optimize + store, never serve) | ACTIVE (serve)
+    rollout-percent: ${IMAGES_ROLLOUT_PERCENT:100}
+    processing-version: ${IMAGES_PROCESSING_VERSION:1}
+    internal-token: ${IMAGES_INTERNAL_TOKEN:}   # shared secret for worker → API claim; empty disables it
+    retain-originals: true                   # private, never served (the proxy refuses originals/)
+    limits:
+      max-upload-bytes: 26214400             # 25 MB
+      max-avatar-bytes: 8388608
+      max-pixels: 80000000                   # checked before any full decode
+      max-side: 16384
+      max-frames: 200
+      job-timeout-seconds: 60
+    quality:
+      metric: ${IMAGES_QUALITY_METRIC:ssim}   # ssim (implemented, verified) | ssimulacra2 (extension point: the worker falls back to SSIM and records the metric it actually used per variant)
+      max-iterations: 5
+      no-gain-threshold: 0.05
+      keep-second-format-threshold: 0.08
+      avif: { start: 50, min: 35, max: 65, effort: 4 }
+      webp: { start: 75, min: 60, max: 85 }
+      jpeg: { start: 80, min: 70, max: 88 }
+      targets: { thumb: 65, small: 65, medium: 70, large: 75, full: 75 }        # SSIMULACRA2 scale (0-100) — used only when that metric really runs
+      ssim-targets: { thumb: 0.935, thumb2x: 0.94, small: 0.94, medium: 0.955, large: 0.965, full: 0.97, share: 0.955 }   # SSIM scale (0-1) — STARTING values, calibrate with the benchmark before ACTIVE
+    variants:
+      thumb: 150
+      thumb-retina: true
+      small: 320
+      medium: 640
+      large: 1080
+      full: 2048
+      share: true
+      share-width: 1200
+      share-height: 630
+    concurrency:
+      fast-lane-workers: 2
+      enhance-lane-workers: 1
+  # Which part of the platform this process runs: all (default; single instance) | api | video-worker.
+  # api: no ffmpeg, none of the video pipeline's @Scheduled jobs. video-worker: ONLY those jobs + the video lanes (docs/media/VIDEO_COMPRESSION.md).
+  role: ${NIBRAS_ROLE:all}
+  # ── Quality-first video pipeline (Nibras_Video_Compression_Prompt.md). Every value is overridable by environment. ──
+  video:
+    mode: ${VIDEO_MODE:OFF}                  # OFF | SHADOW (process + store, never serve) | ACTIVE (serve the result)
+    rollout-percent: ${VIDEO_ROLLOUT_PERCENT:100}
+    processing-version: ${VIDEO_PROCESSING_VERSION:1}
+    cdn-base-url: ${CDN_BASE_URL:}
+    limits:
+      max-upload-bytes: ${VIDEO_MAX_UPLOAD_BYTES:31457280}   # 30 MiB hard cap, enforced at every layer (applies to NEW uploads only)
+      enforce: ${VIDEO_LIMIT_ENFORCE:true}
+      max-width: 3840
+      max-height: 2160
+      max-fps: 120
+      job-timeout-factor: 8
+    size-policy:
+      remux-below-bytes: 3145728
+      no-gain-threshold: 0.10
+      bpp-target: 0.09
+      bpp-floor: 0.05
+      compatibility-transcode-max-size-factor: 1.2
+    top-rung-cap: 1080
+    use-cases:
+      reel:     { max-duration-s: 180 }
+      post:     { max-duration-s: 300 }
+      story:    { max-duration-s: 60 }
+      chat:     { max-duration-s: 300, single-rendition: true }
+      research: { max-duration-s: 300 }
+    quality:
+      metric: vmaf
+      max-iterations: 5
+      targets:     { r1080: 95, r720: 95, r480: 93, r360: 90, r240: 87 }   # starting values — calibrate with a human visual review
+      worst1pct:   { r1080: 85, r720: 85, r480: 80, r360: 75, r240: 70 }
+      h264: { crf: 20, min-crf: 16, max-crf: 23, compat-max-crf: 30, preset: slow, fast-lane-preset: medium }
+      av1:  { crf: 30, min-crf: 26, max-crf: 36, preset: 6 }
+    audio: { copy-if-aac-at-least-kbps: 128, aac-bitrate-kbps: 160, mono-bitrate-kbps: 96, loudnorm: false }
+    promotion:
+      enabled: ${VIDEO_PROMOTION_ENABLED:false}
+      av1-view-threshold: 1000
+    originals: { retention: keep }
+    worker:
+      enabled: ${VIDEO_WORKER_ENABLED:false}   # true ONLY on the worker deployment: the API never runs FFmpeg
+      fast-workers: ${VIDEO_FAST_WORKERS:1}
+      enhance-workers: ${VIDEO_ENHANCE_WORKERS:1}
+      promotion-workers: ${VIDEO_PROMOTION_WORKERS:1}
+      tmp-dir: ${VIDEO_TMP_DIR:}
+
+  # ── Tag & search engine (docs/search/TAG_SEARCH.md). Every weight is a starting hypothesis, tuned on the judged set. ──
+  search:
+    enabled: ${SEARCH_ENABLED:true}
+    engine: ${SEARCH_ENGINE:pg}                       # pg = PostgreSQL full-text + trigram behind the SearchEngine port
+    index:
+      content-types: [POST, REEL]                     # stories, comments and private content are NOT searchable (owner decision)
+      index-followers-only: ${SEARCH_INDEX_FOLLOWERS_ONLY:false}
+      comment-text: false
+      transport: ${SEARCH_INDEX_TRANSPORT:queue}      # queue | direct (direct = no RabbitMQ hop; used when the broker is absent)
+      consumers: 2
+      reconcile-batch: 500
+      reconcile-max-repairs: 5000
+      reindex-per-second: 200
+      max-retries: 5
+    limits:
+      max-query-length: 100
+      default-page-size: 20
+      max-page-size: 50
+      candidate-count: 400
+      min-candidates-before-relax: 30
+      snapshot-ttl-seconds: 600
+      max-pages: 20
+      search-rate-per-minute: 60
+      suggest-rate-per-minute: 240
+      feedback-rate-per-minute: 30
+    ranking:
+      active-version: ${SEARCH_RANKING_VERSION:1}     # the kill switch: point back at the previous version to roll a ranking change back
+      versions:
+        1:
+          w-text: 0.30
+          w-tag: 0.12
+          w-sem: 0.10                                  # semantic layer is a stub: its weight returns to text while it is off
+          w-eng: 0.20
+          w-qual: 0.06
+          w-fresh: 0.08
+          w-soc: 0.06
+          w-pers: 0.08
+          min-text: 0.04
+          min-tag: 0.30
+          min-sem: 0.55
+          agreement-min: 0.95
+          agreement-max: 1.15
+          spam-max-penalty: 0.6
+          per-creator-cap: 2
+          test-pool-share: 0.12
+    suggest:
+      min-distinct-users: ${SEARCH_SUGGEST_MIN_USERS:5}
+      window-days: 7
+      cache-seconds: 60
+    trending:
+      window-hours: 3
+      baseline-days: 7
+      min-posts: 5
+      min-authors: 3
+      per-account-cap: 2
+      auto-approve: ${SEARCH_TRENDING_AUTO_APPROVE:true}
+    privacy:
+      query-log-retention-days: ${SEARCH_QUERY_LOG_RETENTION_DAYS:90}
+      feedback-retention-days: 90
+      history-max: 50
+      hash-rotation-days: 30
+      hash-secret: ${SEARCH_HASH_SECRET:}              # secret; empty = random per process
+    enrichment:
+      language: true
+      ocr: ${SEARCH_OCR_ENABLED:false}                 # OFF until an engine is installed and measured good enough per language
+      asr: ${SEARCH_ASR_ENABLED:false}
+      ocr-provider: ${SEARCH_OCR_PROVIDER:none}        # none | tesseract
+      ocr-languages: [en]                              # tesseract here has English data only
+      asr-languages: []                                # empty until word-error-rate is measured per language
+    tags:
+      max-per-item: 30
+      follow-enabled: true
+      banned-action: DROP
+    sensitive:
+      terms: []                                        # EMPTY by default: the list and the support wording are an owner decision
+
+  # ── Chat media, voice, location (docs/chat/CHAT_MEDIA_LOCATION.md). Every feature has its own flag. ──────────
+  chat:
+    media:
+      flags:
+        attachments: ${CHAT_ATTACHMENTS_ENABLED:true}
+        voice: ${CHAT_VOICE_ENABLED:true}
+        static-location: ${CHAT_STATIC_LOCATION_ENABLED:true}
+        live-location: ${CHAT_LIVE_LOCATION_ENABLED:true}
+        link-previews: ${CHAT_LINK_PREVIEWS_ENABLED:true}
+      limits:
+        voice-max-seconds: ${CHAT_VOICE_MAX_SECONDS:900}        # 15 minutes
+        voice-min-millis: 1000
+        photos-per-send: 10
+        photo-max-bytes: 26214400                                # 25 MB before processing
+        video-max-bytes: 31457280                                # follows the video rule (30 MiB)
+        file-max-bytes: 52428800                                 # 50 MB documents / other files
+        audio-file-max-bytes: 52428800
+        attachments-per-message: 10
+        caption-max-chars: 1024
+        file-name-max-chars: 120
+        daily-quota-bytes: ${CHAT_DAILY_QUOTA_BYTES:0}           # 0 = unlimited (owner decision)
+      attachments:
+        url-ttl-seconds: 600                                     # signed download URLs live 10 minutes
+        url-mode: ${CHAT_URL_MODE:PROXY_SIGNED}                  # PROXY_SIGNED | PRESIGNED
+        sign-message-urls: ${CHAT_SIGN_MESSAGE_URLS:false}       # also sign url/thumbnailUrl inside message responses
+        legacy-refs: ${CHAT_LEGACY_REFS:OWNED_OR_UNKNOWN}        # ALLOW | OWNED_OR_UNKNOWN | DENY for raw storage keys
+        require-malware-scan: ${CHAT_REQUIRE_MALWARE_SCAN:false} # true: a file is never READY unless the scanner answered CLEAN
+        processing-stuck-minutes: 10
+        processing-max-attempts: 3
+        purge-delay-minutes: 60
+        uploads-per-minute-per-user: 20
+        uploads-per-minute-per-chat: 60
+        abandoned-after-hours: 24
+        archive: { max-entries: 2000, max-nesting-depth: 2, max-uncompressed-bytes: 268435456, max-entry-ratio: 100, ratio-floor-bytes: 1048576 }
+      voice:
+        target-bitrate-kbps: 48
+        sample-rate-hz: 24000
+        waveform-buckets: 64
+        silence-peak-threshold: 6
+        normalize-loudness: false
+        ffmpeg-timeout-seconds: 90
+        heard-receipts: true
+      location:
+        live-durations-seconds: [900, 3600, 28800]               # 15 min, 1 h, 8 h
+        default-live-duration-seconds: 3600
+        min-update-interval-seconds: 10
+        max-speed-kmh: 1000
+        stale-after-seconds: 120
+        redis-grace-seconds: 60
+        group-max-members: ${CHAT_LIVE_GROUP_MAX_MEMBERS:50}     # live location refused in larger groups
+        poor-accuracy-meters: 100
+        approximate-decimals: 3
+        keep-final-point: false
+        max-active-sessions-per-user: 20
+        mock-policy: ${CHAT_MOCK_LOCATION_POLICY:ALLOW_UNVERIFIED}  # ALLOW_UNVERIFIED | BLOCK
+        sweep-seconds: 30
+      link-preview:
+        connect-timeout-ms: 2000
+        read-timeout-ms: 3000
+        max-bytes: 524288
+        max-redirects: 3
+        cache-ttl-seconds: 86400
+        negative-cache-seconds: 600
+        allowed-ports: [80, 443]
+        user-agent: NibrasLinkPreview/1.0
+        previews-per-minute-per-user: 30
+
+    # Group chat v2 (docs/chat/CHAT_GROUPS.md). Every value is the spec's default; every one can be overridden by env.
+    groups:
+      enabled: ${CHAT_GROUPS_V2_ENABLED:true}                    # false = the legacy group rules (permissions beyond the old set, bans, invitations… off)
+      max-members: ${CHAT_GROUP_MAX_MEMBERS:256}                 # 2..1024
+      name-min: 1
+      name-max: 64
+      description-max: 500
+      size-based-defaults: true                                  # small (<=32) groups let everyone edit info/add; large (>=257) restrict to admins
+      small-group-max: 32
+      large-group-min: 257
+      default-history-mode: ${CHAT_GROUP_DEFAULT_HISTORY:OFF}    # what NEW members may read: OFF | LAST_50 | ALL (the legacy behaviour was ALL)
+      edit-window-minutes: ${CHAT_EDIT_WINDOW_MINUTES:15}        # 0 = unlimited
+      delete-for-everyone-hours: ${CHAT_DELETE_WINDOW_HOURS:48}  # 0 = unlimited; admins are never bound
+      max-pins: 3
+      pin-expiry-hours: [0, 24, 168, 720]                        # 0 = until unpinned
+      forward-max-targets: 5
+      forwarded-many-threshold: 5
+      poll-min-options: 2
+      poll-max-options: 12
+      mention-everyone-per-hour: 3
+      slow-mode-seconds: [0, 10, 30, 60, 300]
+      disappearing-seconds: [0, 86400, 604800, 7776000]          # off, 24 h, 7 d, 90 d
+      new-member-limit-max-minutes: 1440
+      invitation-expiry-days: 3
+      join-request-pending-max: 200
+      seen-list-max-members: 50                                  # above this: counts, not names
+      audit-retention-days: 90
+      async-fanout-threshold: 100                                # bells for groups above this go through the queue in batches
+      fanout-batch-size: 500
+      create-per-day: 10
+
+    # BF1 chat additions (docs/chat/CHAT_MEDIA_LOCATION.md + CHAT_GROUPS.md §"BF1 additions"). Every feature has a flag.
+    extras:
+      view-once:
+        enabled: ${CHAT_VIEW_ONCE_ENABLED:true}
+        open-window-days: ${CHAT_VIEW_ONCE_OPEN_DAYS:14}         # unopened view-once media expires after this
+        open-url-ttl-seconds: 60                                 # the ONE address an open hands out
+        private-prefix: chat-private/                            # never served by the media proxy; block it on the CDN too
+      worker-lane:
+        enabled: ${CHAT_WORKER_LANE_ENABLED:true}                # scan + voice normalisation on RabbitMQ (claim, retry queues, DLQ)
+        concurrency: ${CHAT_WORKER_LANE_CONCURRENCY:2}
+        claim-lease-seconds: 300
+        retry-delays-seconds: [10, 60, 300]
+        fallback-in-process: ${CHAT_WORKER_LANE_FALLBACK:true}   # broker down → run in-process (the sweeper re-drives either way)
+      saved:
+        enabled: ${CHAT_SAVED_MESSAGES_ENABLED:true}
+      events:
+        enabled: ${CHAT_GROUP_EVENTS_ENABLED:true}
+        max-active-per-group: 20
+        title-max-chars: 120
+        description-max-chars: 1000
+        reminder-minutes: [0, 10, 30, 60, 1440]
+        default-reminder-minutes: 30
+        max-days-ahead: 365
+        reminder-sweep-seconds: 60
+      scheduled:
+        max-pending-per-user: ${CHAT_SCHEDULED_MAX_PENDING:100}
+        max-days-ahead: ${CHAT_SCHEDULED_MAX_DAYS:365}
+      errors:
+        localize: ${CHAT_LOCALIZE_ERRORS:true}                   # translate chat error texts by Accept-Language / X-App-Language
+      reindex:
+        batch-size: 200
+        default-per-second: 50
+
+  # ── Reels viewer (docs/feed/REELS_VIEWER.md): share links, creator settings, name safety. Starting values. ─────
+  reels:
+    public-base-url: ${REELS_PUBLIC_BASE_URL:http://localhost:8080}   # share links {base}/reels/{id}; route /reels/* here to the backend
+    web-app-url: ${REELS_WEB_APP_URL:http://localhost:5173}           # where the share page sends browsers
+    app-scheme: ${REELS_APP_SCHEME:ikamobileapp}                      # mobile app.json "scheme" for "Open in the app"
+    repost:
+      enabled: ${REELS_REPOST_ENABLED:true}                           # owner decision §13.4
+    comments:
+      edit-window-minutes: 15
+      max-length: 500
+      max-restricted-words: 100
+    names:
+      display-name-max-graphemes: 50
+      fake-badge-policy: ${REELS_FAKE_BADGE_POLICY:STRIP}             # STRIP | REJECT
+      handle-change-days: ${HANDLE_CHANGE_DAYS:14}
+      handle-reserve-days: ${HANDLE_RESERVE_DAYS:30}
+    limits:
+      actions-per-minute: 60
+      shares-per-minute: 20
+      max-share-targets: 5
+      max-pinned: 3
+      idempotency-hours: 24
+    translation:
+      enabled: false                                                  # no provider configured: POST /reels/{id}/translate → 501
+
+  # ── Caption translation (docs/feed/REELS_VIEWER.md "v2 extras" §F). OFF until the owner picks a provider + key. ──
+  translation:
+    provider: ${TRANSLATION_PROVIDER:NONE}                            # NONE | GOOGLE | LIBRETRANSLATE | DEEPL
+    connect-timeout-ms: 3000
+    timeout-ms: 8000
+    max-chars: 2200
+    per-user-per-minute: ${TRANSLATION_PER_USER_PER_MINUTE:20}
+    google:
+      base-url: ${GOOGLE_TRANSLATE_URL:https://translation.googleapis.com/language/translate/v2}
+      api-key: ${GOOGLE_TRANSLATE_API_KEY:}                           # secret; supports ckb (Sorani) and ku (Kurmanji)
+    libre:
+      base-url: ${LIBRETRANSLATE_URL:}                                # self-hosted, e.g. http://libretranslate:5000
+      api-key: ${LIBRETRANSLATE_API_KEY:}
+      languages: ${LIBRETRANSLATE_LANGUAGES:ar,en}                    # targets the installed models cover
+    deepl:
+      base-url: ${DEEPL_URL:https://api-free.deepl.com/v2/translate}
+      api-key: ${DEEPL_API_KEY:}                                      # secret; DeepL has no Kurdish (ckb/kmr → 422)

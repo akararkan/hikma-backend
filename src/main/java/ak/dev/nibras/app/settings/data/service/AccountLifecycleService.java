@@ -67,6 +67,16 @@ public class AccountLifecycleService {
     private final ak.dev.nibras.app.security.login.repository.LoginEventRepository loginEventRepo;
     private final ak.dev.nibras.app.settings.data.repository.ExportJobRepository exportJobRepo;
     private final ak.dev.nibras.app.audit.service.AuditLogService auditLogService;
+    /** Queues the tracked, retried erasure of the stores built for feed, media, moderation, chat media and search. */
+    private final org.springframework.context.ApplicationEventPublisher events;
+
+    /** Your Activity v2 tables (watch history, settings). Optional (setter) so the constructor shape stays. */
+    private ak.dev.nibras.app.activity.v2.ActivityPurgeService activityV2Purge;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setActivityV2Purge(ak.dev.nibras.app.activity.v2.ActivityPurgeService activityV2Purge) {
+        this.activityV2Purge = activityV2Purge;
+    }
 
     @Transactional
     public AccountDeletionRequest requestDeletion(UUID userId) {
@@ -87,7 +97,11 @@ public class AccountLifecycleService {
                 .status(DeletionStatus.PENDING_DELETION)
                 .build();
         log.info("[ACCOUNT-DELETE] user {} entered PENDING_DELETION (grace 30d)", userId);
-        return deletionRepo.save(req);
+        AccountDeletionRequest saved = deletionRepo.save(req);
+        // Out of search / suggestions / live location now (reversible); the data itself is erased at the purge.
+        events.publishEvent(new ak.dev.nibras.app.settings.data.erasure.AccountErasure.Requested(userId,
+                java.util.Set.of(ak.dev.nibras.app.settings.data.erasure.AccountErasure.Phase.DEACTIVATE), "deletion-requested"));
+        return saved;
     }
 
     @Transactional
@@ -165,6 +179,9 @@ public class AccountLifecycleService {
             log.info("[ACCOUNT-DELETE] user {} activity rows deleted: {}", userId, deleted);
         });
         purgeQuietly("reel views", () -> reelViewService.deleteAll(userId));
+        purgeQuietly("activity v2 history", () -> {
+            if (activityV2Purge != null) activityV2Purge.purgeAccount(userId);
+        });
         purgeQuietly("contact hashes", () -> {
             contactHashRepo.deleteByOwnerIdAndKind(userId,
                     ak.dev.nibras.app.user.entity.UserContactHash.KIND_CONTACT);
@@ -222,6 +239,11 @@ public class AccountLifecycleService {
         req.setStatus(DeletionStatus.PURGED);
         req.setResolvedAt(LocalDateTime.now());
         deletionRepo.save(req);
+        // The newer stores (feed v2, media pipelines, moderation workflow, chat media, search) are erased by tracked,
+        // retried steps on the erasure queue — see settings/data/erasure and docs/privacy/ACCOUNT_ERASURE.md.
+        events.publishEvent(new ak.dev.nibras.app.settings.data.erasure.AccountErasure.Requested(userId,
+                java.util.Set.of(ak.dev.nibras.app.settings.data.erasure.AccountErasure.Phase.DEACTIVATE,
+                        ak.dev.nibras.app.settings.data.erasure.AccountErasure.Phase.ERASE), "account-purged"));
         log.info("[ACCOUNT-DELETE] user {} anonymized + purged", userId);
     }
 

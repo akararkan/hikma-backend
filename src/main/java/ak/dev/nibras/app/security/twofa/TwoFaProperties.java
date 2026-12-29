@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 public class TwoFaProperties {
 
     /** Issuer shown in the authenticator app. */
-    private String issuer = "IRC";
+    private String issuer = "Nibras";
 
     /** Number of recovery codes generated per set. */
     private int recoveryCodeCount = 10;

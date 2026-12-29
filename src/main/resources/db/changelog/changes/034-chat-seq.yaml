@@ -1,0 +1,47 @@
+databaseChangeLog:
+  # Chat realtime (nibras-mobile docs/chat/BRIEF.md §15, Appendix D). Additive only:
+  #   · conversations.last_seq — the per-conversation counter. A message takes its number when it becomes VISIBLE
+  #     (sent, forwarded, a system note, or released by moderation), so catch-up "everything after seq N" can never
+  #     skip a message that was held and released later, and clock skew between nodes cannot reorder it.
+  #   · chat_message_seq — seq -> message id (the message rows themselves stay in Cassandra).
+  #   · chat_message_client_ids — the durable idempotency key (conversation, sender, client id). Redis stays the fast
+  #     path; this row is written in the same transaction, before the message, so a retry after a lost reply or a
+  #     Redis outage echoes the first message instead of creating a second one.
+  # Messages sent before this change have no seq; clients keep id order for them.
+
+  - changeSet:
+      id: 034-chat-seq
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_seq bigint NOT NULL DEFAULT 0;
+              CREATE TABLE IF NOT EXISTS chat_message_seq (
+                conversation_id  uuid        NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                seq              bigint      NOT NULL,
+                message_id       bigint      NOT NULL,
+                created_at       timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT pk_chat_message_seq PRIMARY KEY (conversation_id, seq),
+                CONSTRAINT uk_chat_message_seq_message UNIQUE (message_id),
+                CONSTRAINT ck_chat_message_seq_positive CHECK (seq > 0)
+              );
+              CREATE TABLE IF NOT EXISTS chat_message_client_ids (
+                conversation_id  uuid        NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                sender_id        uuid        NOT NULL,
+                client_id        varchar(64) NOT NULL,
+                message_id       bigint      NOT NULL,
+                created_at       timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT pk_chat_message_client_ids PRIMARY KEY (conversation_id, sender_id, client_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_chat_message_client_ids_created ON chat_message_client_ids (created_at)
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              DROP TABLE IF EXISTS chat_message_client_ids;
+              DROP TABLE IF EXISTS chat_message_seq;
+              ALTER TABLE conversations DROP COLUMN IF EXISTS last_seq

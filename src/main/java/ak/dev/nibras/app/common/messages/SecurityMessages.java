@@ -86,10 +86,10 @@ public final class SecurityMessages {
             "New sign-in to your account";
     /** OTP SMS body — args: code, minutes-to-expiry. */
     public static final String NOTIF_OTP_SMS =
-            "Your IRC verification code is %s. It expires in %s minutes.";
+            "Your Nibras verification code is %s. It expires in %s minutes.";
     /** Subject line of the email-verification code message. */
     public static final String EMAIL_VERIFY_SUBJECT =
-            "Your IRC verification code";
+            "Your Nibras verification code";
     /** Email-verification body — args: code, minutes-to-expiry. */
     public static final String EMAIL_VERIFY_BODY =
             "Your verification code is %s. It expires in %s minutes. "

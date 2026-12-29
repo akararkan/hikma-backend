@@ -50,7 +50,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/logs")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT','ANALYST')")
+@PreAuthorize("hasRole('ADMIN')")
 public class AdminLogsController {
 
     private static final int EXPORT_ROW_CAP = 10_000;

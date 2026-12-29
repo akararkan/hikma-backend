@@ -31,7 +31,7 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
                          HttpServletResponse response,
                          AuthenticationException authException) throws IOException {
 
-        String traceId = UUID.randomUUID().toString();
+        String traceId = ak.dev.nibras.app.common.web.RequestIdFilter.current();
 
         log.warn("[{}] Unauthenticated request to {} {} — {}",
                 traceId, request.getMethod(), request.getRequestURI(),

@@ -27,7 +27,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/content")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: content moderation is MODERATOR RW
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: content moderation is MODERATOR RW
 public class AdminContentController {
 
     private final AdminContentService adminContentService;

@@ -24,6 +24,10 @@ public final class Sql {
         return values == null ? new UUID[0] : values.toArray(UUID[]::new);
     }
 
+    public static Integer[] ints(Collection<Integer> values) {
+        return values == null ? new Integer[0] : values.toArray(Integer[]::new);
+    }
+
     public static Long[] longs(Collection<Long> values) {
         return values == null ? new Long[0] : values.toArray(Long[]::new);
     }

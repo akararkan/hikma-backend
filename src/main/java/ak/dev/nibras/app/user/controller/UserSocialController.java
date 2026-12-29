@@ -133,9 +133,8 @@ public class UserSocialController {
     // ── Who to Follow ─────────────────────────────────────────────────────────
 
     /**
-     * Verified and popular accounts the caller doesn't yet follow — ordered by
-     * account type (PLATFORM_OFFICIAL → VERIFIED_SCHOLAR → VERIFIED_RESEARCHER
-     * → INSTITUTION → MEDIA → REGULAR) then follower count DESC.
+     * Popular accounts the caller doesn't yet follow — ordered by follower count DESC
+     * (there are no account types any more; every member is a USER).
      * Auth optional: anonymous callers get the global list without exclusions.
      */
     @GetMapping("/who-to-follow")

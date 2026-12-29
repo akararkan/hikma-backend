@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class FlexRouteTable {
 
-    public record Route(String httpMethod, String pattern, Class<?> type, HttpStatus status) { }
+    public record Route(String httpMethod, String pattern, Class<?> type, HttpStatus status, boolean stepUp) { }
 
     private final Map<String, Route> routes = new ConcurrentHashMap<>();
 

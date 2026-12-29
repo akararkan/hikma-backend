@@ -55,7 +55,7 @@ public class FlexApiRegistrar implements SmartInitializingSingleton {
                 throw new IllegalStateException("A Query must be exposed with GET: " + type.getName());
             }
 
-            routes.add(new FlexRouteTable.Route(verb.name(), ep.path(), type, ep.status()));
+            routes.add(new FlexRouteTable.Route(verb.name(), ep.path(), type, ep.status(), ep.stepUp()));
             RequestMappingInfo info = RequestMappingInfo.paths(ep.path()).methods(verb).build();
             handlerMapping.registerMapping(info, dispatcher, FlexApiDispatcher.DISPATCH_METHOD);
             log.info("[FLEX] {} {} -> {}", verb, ep.path(), type.getSimpleName());

@@ -1,0 +1,45 @@
+# Sorani Kurdish: Arabic script <-> Kurdish Latin (Hawar-style) letter table — VERSION v0, DRAFT.
+# STATUS: NEEDS NATIVE-SPEAKER REVIEW before cross-script search is enabled (nibras.search.cross-script.enabled stays false).
+# Written by an engineer from the standard Kurdish alphabet correspondences; ambiguous letters list alternatives with "|":
+#   و  is the consonant w OR the vowel u (وو = û);  ی  is the consonant y OR the vowel î.
+# Format: <arabic-script sequence> TAB <latin alternatives separated by |>. Longest sequences win. Lines starting with # are comments.
+# The reverse (Latin -> Arabic) direction is derived from the FIRST spelling only unless a line starts with "<" (latin-only rule).
+وو	û
+ڕ	rr
+ڵ	ll
+ئ	
+ا	a
+ب	b
+پ	p
+ت	t
+ج	c
+چ	ç
+ح	h
+خ	x
+د	d
+ر	r
+ز	z
+ژ	j
+س	s
+ش	ş
+ع	
+غ	x
+ف	f
+ڤ	v
+ق	q
+ک	k
+گ	g
+ل	l
+م	m
+ن	n
+و	u|w
+ۆ	o
+ه	h
+ە	e
+ی	î|y
+ێ	ê
+# Latin-only rules (Latin -> Arabic): letters with no own Arabic-script letter, and the alternates above.
+<	w	و
+<	y	ی
+<	u	و
+<	i	

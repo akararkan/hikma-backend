@@ -20,9 +20,7 @@ import java.util.UUID;
  * can deep-link into the question page (surfaced as {@code parentId} on the
  * global search hit).</p>
  *
- * <p>Reanswers (depth-1 replies) are indexed too — they are content. The
- * author-accepted answer gets a query-time weight boost in
- * {@code GlobalSearchService} via the {@code accepted} flag.</p>
+ * <p>Reanswers (depth-1 replies) are indexed too — they are content. (Q&A v2: no accepted-answer ranking boost.)</p>
  */
 @Document(indexName = "irc-answers", createIndex = false)
 @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
@@ -42,8 +40,6 @@ public class AnswerSearchDocument {
     @Field(type = FieldType.Text)    private String authorName;
     @Field(type = FieldType.Text)    private String authorUsername;
 
-    /** Author-accepted answer — boosted at query time. */
-    @Field(type = FieldType.Boolean) private Boolean accepted;
     /** Always {@code ACTIVE} — soft-deleted answers are removed from the index. */
     @Field(type = FieldType.Keyword) private String  status;
 

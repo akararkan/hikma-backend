@@ -282,11 +282,6 @@ public interface UserRepository extends JdbcRepo<User, UUID> {
               SELECT ub.blocker_id  FROM user_blocks ub WHERE ub.blocked_id  = :viewerId
           )
         ORDER BY
-            CASE u.role
-                WHEN 'SCHOLAR'    THEN 0
-                WHEN 'RESEARCHER' THEN 1
-                ELSE 2
-            END ASC,
             COALESCE(p.follower_count, 0) DESC,
             u.created_at ASC
         LIMIT :limit
@@ -300,11 +295,6 @@ public interface UserRepository extends JdbcRepo<User, UUID> {
         LEFT JOIN user_profiles p ON p.user_id = u.id
         WHERE u.deleted_at IS NULL
         ORDER BY
-            CASE u.role
-                WHEN 'SCHOLAR'    THEN 0
-                WHEN 'RESEARCHER' THEN 1
-                ELSE 2
-            END ASC,
             COALESCE(p.follower_count, 0) DESC,
             u.created_at ASC
         LIMIT :limit

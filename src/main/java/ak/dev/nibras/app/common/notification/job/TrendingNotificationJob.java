@@ -74,6 +74,8 @@ public class TrendingNotificationJob {
     private final CassandraNotificationService notifications;
     private final ak.dev.nibras.app.admin.ops.JobRunRecorder jobRunRecorder;
     private final ak.dev.nibras.app.admin.ops.JobPauseRegistry jobPause;
+    /** Banned / hidden / restricted / pending tags (new tag system) are never pushed to users. */
+    private final ak.dev.nibras.app.search.tag.LegacyTagGate tagGate;
 
     @Value("${irc.trending.notifications.enabled:true}")
     private boolean enabled;
@@ -122,7 +124,7 @@ public class TrendingNotificationJob {
                                     ContentType.RESEARCH.name())) {
             List<TrendingTagEntity> rows;
             try {
-                rows = trendingRepo.topForScope(scope, TOP_PER_SCOPE);
+                rows = tagGate.filterPromotable(trendingRepo.topForScope(scope, TOP_PER_SCOPE + 5), TrendingTagEntity::getTag);
             } catch (Exception e) {
                 log.warn("[TRENDING] could not read scope {}: {}", scope, e.getMessage());
                 continue;

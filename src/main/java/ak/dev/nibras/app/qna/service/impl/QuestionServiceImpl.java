@@ -4,7 +4,9 @@ import ak.dev.nibras.app.activity.service.UserActivityService;
 import ak.dev.nibras.app.common.enums.AuditAction;
 import ak.dev.nibras.app.common.exception.BadRequestException;
 import ak.dev.nibras.app.common.exception.DuplicateResourceException;
+import ak.dev.nibras.app.common.exception.ConflictException;
 import ak.dev.nibras.app.common.exception.ForbiddenException;
+import ak.dev.nibras.app.common.security.ContentAccessPolicy;
 import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
 import ak.dev.nibras.app.common.messages.QnaMessages;
 import ak.dev.nibras.app.common.service.FollowingIdsCache;
@@ -34,7 +36,6 @@ import ak.dev.nibras.app.research.enums.MediaType;
 import ak.dev.nibras.app.research.enums.SourceType;
 import ak.dev.nibras.app.research.service.S3StorageService;
 import ak.dev.nibras.app.user.entity.User;
-import ak.dev.nibras.app.user.enums.Role;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
@@ -62,6 +63,7 @@ import java.util.stream.Collectors;
 public class QuestionServiceImpl implements QuestionService {
 
     private final QuestionRepository questionRepository;
+    private final ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks;
     private final QuestionAnswerRepository answerRepository;
     private final AnswerAttachmentRepository attachmentRepository;
     private final AnswerSourceRepository sourceRepository;
@@ -74,6 +76,10 @@ public class QuestionServiceImpl implements QuestionService {
     private final QuestionEventPublisher eventPublisher;
     private final S3StorageService storageService;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
+    /** ENFORCE: an answer whose inline media / voice is not approved yet stays unpublished until it is. */
+    private final ak.dev.nibras.app.moderation.workflow.ContentMediaGate contentMediaGate;
+    private final ak.dev.nibras.app.media.repository.MediaAssetRepository coverAssets;
+    private final ak.dev.nibras.app.post.cassandra.service.PostMediaResolver coverResolver;
     private final MentionService mentionService;
     private final SocialGuard socialGuard;
     private final FollowingIdsCache followingIdsCache;
@@ -83,6 +89,8 @@ public class QuestionServiceImpl implements QuestionService {
     private final UserActivityService userActivityService;
     private final ak.dev.nibras.app.common.cache.CounterCache counterCache;
     private final ak.dev.nibras.app.common.cache.RateLimiter rateLimiter;
+    /** Feed v2: a published answer is friend activity ("X answered this question"). */
+    private final ak.dev.nibras.app.feed.social.FeedSignals feedSignals;
     private final ak.dev.nibras.app.qna.search.service.QnaSearchService qnaSearch;
     private final ak.dev.nibras.app.qna.search.service.AnswerSearchService answerSearch;
     private final ak.dev.nibras.app.common.tag.service.ContentTagService contentTagService;
@@ -105,6 +113,7 @@ public class QuestionServiceImpl implements QuestionService {
     @Transactional
     public QuestionResponse createQuestion(CreateQuestionRequest request, UUID authorId) {
         User author = findScholarOrThrow(authorId);
+        List<Integer> topicIds = topicLinks.validate(request.getTopicIds());
 
         java.util.Set<String> normTags =
                 ak.dev.nibras.app.common.tag.service.ContentTagService.normalize(request.getTags());
@@ -119,6 +128,7 @@ public class QuestionServiceImpl implements QuestionService {
                 .answerCount(0L)
                 .answersLocked(request.isAnswersLocked())
                 .maxAnswers(request.getMaxAnswers())
+                .coverMediaId(validateCover(request.getCoverMediaId(), authorId))
                 .build();
 
         // The id is generated when the row is inserted, so unlike the Cassandra
@@ -128,6 +138,7 @@ public class QuestionServiceImpl implements QuestionService {
         // transaction and leaves no question behind at all.
         question = questionRepository.save(question);
         storeTags(question);
+        if (topicIds != null && !topicIds.isEmpty()) fileUnderTopics(question, topicIds);
 
         ModerationOutcome moderation = contentModeration.submitOrThrow(
                 ModerationSubmission.of(ModeratedEntityType.QNA_QUESTION,
@@ -241,10 +252,25 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public QuestionResponse editQuestion(UUID questionId, EditQuestionRequest request, UUID requesterId) {
+        return editQuestion(questionId, request, requesterId, null);
+    }
+
+    @Override
+    @Transactional
+    public QuestionResponse editQuestion(UUID questionId, EditQuestionRequest request, UUID requesterId,
+                                         Long expectedVersion) {
         Question question = findQuestionOrThrow(questionId);
 
         if (!canManageQuestion(question, requesterId)) {
             throw new ForbiddenException(QnaMessages.EDIT_OWN_QUESTION_MSG);
+        }
+        ak.dev.nibras.app.common.web.Versions.require(expectedVersion, question.getVersion());
+
+        // QNA_V2 §4 — cover: replace with a validated image of the author's, or remove. Author only (checked above).
+        if (request.getCoverMediaId() != null) {
+            question.setCoverMediaId(validateCover(request.getCoverMediaId(), requesterId));
+        } else if (Boolean.TRUE.equals(request.getRemoveCover())) {
+            question.setCoverMediaId(null);
         }
 
         // Capture the prior text (title + body) so the mention delta scan
@@ -284,6 +310,8 @@ public class QuestionServiceImpl implements QuestionService {
             storeTags(question);
             tagsChanged = true;
         }
+        List<Integer> topicIds = topicLinks.validate(request.getTopicIds());
+        if (topicIds != null) fileUnderTopics(question, topicIds);
 
         // §5.5 — the edited text re-enters moderation. Without this, blocked
         // wording could be laundered in by posting something benign and
@@ -488,6 +516,16 @@ public class QuestionServiceImpl implements QuestionService {
     @Transactional(readOnly = true)
     public CursorPage<QuestionResponse> getFeedCursor(LocalDateTime cursor, int limit) {
         return getFeedCursor(null, cursor, limit);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<QuestionResponse> toResponses(List<Question> rows, UUID viewerId) {
+        if (rows.isEmpty()) return List.of();
+        java.util.Set<UUID> savedIds = viewerId == null
+                ? java.util.Collections.emptySet()
+                : saveRepository.findSavedQuestionIds(viewerId, rows.stream().map(Question::getId).toList());
+        return rows.stream().map(q -> mapper.toQuestionResponse(q, savedIds.contains(q.getId()))).toList();
     }
 
     @Override
@@ -715,6 +753,19 @@ public class QuestionServiceImpl implements QuestionService {
             return mapper.toAnswerResponse(answer);
         }
 
+        // Media hold (moderation workflow, ENFORCE only): the text is clear but the answer's inline media or voice note
+        // is still being checked. Held like a text hold (PENDING, nothing published) and released by
+        // QnaAnswerModerationApplier once every file is approved; rejected with a rejected file.
+        java.util.List<UUID> waitingMedia = contentMediaGate.unapproved(java.util.Arrays.asList(
+                answer.getMediaUrl(), answer.getMediaS3Key(), answer.getMediaThumbnailUrl(), answer.getVoiceUrl(), answer.getVoiceS3Key()));
+        if (!waitingMedia.isEmpty()) {
+            answer.setModerationStatus(ak.dev.nibras.app.moderation.enums.ModerationStatus.PENDING);
+            answerRepository.save(answer);
+            contentMediaGate.registerWaits(ModeratedEntityType.QNA_ANSWER, answer.getId(), waitingMedia);
+            log.debug("[QNA] answer {} held until {} media file(s) are approved", answer.getId(), waitingMedia.size());
+            return mapper.toAnswerResponse(answerRepository.findById(answer.getId()).orElse(answer));
+        }
+
         publishAnswer(answer);
         return mapper.toAnswerResponse(answer);
     }
@@ -845,12 +896,18 @@ public class QuestionServiceImpl implements QuestionService {
             }
 
             eventPublisher.publishQuestionAnswered(question, answer);
+            if (!isReanswer && !answer.isModerationHeld()) {
+                feedSignals.onEntity(authorId, question.getId(), question.getAuthorId(), "QUESTION",
+                        ak.dev.nibras.app.feed.core.ActionType.ANSWER, answer.getId(), false, null);
+            }
 
             userActivityService.recordQnaAnswerCreated(
                     authorId, question.getId(), answer.getId(),
                     isReanswer ? parent.getId() : null);
 
-            // @mentions in the answer body — no @followers fan-out from answers.
+            // @mentions in the answer body — no @followers fan-out from answers. The asker has just been told through
+            // QUESTION_ANSWERED (publishQuestionAnswered above), so a reply that starts with their "@name" must not
+            // tell them a second time as a mention.
             mentionService.scanAndPublish(
                     answer.getBody(),
                     MentionSource.QUESTION_ANSWER,
@@ -858,7 +915,8 @@ public class QuestionServiceImpl implements QuestionService {
                     question.getId(),
                     authorId,
                     author.getUsername(),
-                    /* allowFollowersToken */ false);
+                    /* allowFollowersToken */ false,
+                    question.getAuthorId() == null ? java.util.Set.of() : java.util.Set.of(question.getAuthorId()));
 
             answer.setPublishedAt(LocalDateTime.now());
             answerRepository.save(answer);
@@ -928,7 +986,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.EDIT_OWN_ANSWER_MSG);
         }
 
@@ -1019,11 +1077,17 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional(readOnly = true)
     public Page<QuestionAnswerResponse> getAnswers(UUID questionId, UUID requesterId, Pageable pageable) {
+        return getAnswers(questionId, requesterId, pageable, "oldest");   // legacy callers keep the old order
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<QuestionAnswerResponse> getAnswers(UUID questionId, UUID requesterId, Pageable pageable, String sort) {
         findQuestionOrThrow(questionId);
         List<UUID> blocked = requesterId == null ? null : socialGuard.findRelatedBlockedIds(requesterId);
         if (blocked != null && blocked.isEmpty()) blocked = null;
         Page<QuestionAnswer> page = answerRepository.findVisibleTopLevelAnswers(
-                questionId, requesterId, blocked, pageable);
+                questionId, requesterId, blocked, pageable, sort);
         // replyCount comes from the denormalised column on the entity now —
         // no extra GROUP-BY query per page.
         Map<UUID, AnswerReactionType> mine = batchMyReactions(page.getContent(), requesterId);
@@ -1081,8 +1145,19 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void closeQuestion(UUID questionId, UUID requesterId, String reason) {
+        closeQuestionInternal(questionId, requesterId, reason, false);
+    }
+
+    @Override
+    @Transactional
+    public void moderateCloseQuestion(UUID questionId, UUID adminId, String reason) {
+        requireAdminUser(adminId);
+        closeQuestionInternal(questionId, adminId, reason, true);
+    }
+
+    private void closeQuestionInternal(UUID questionId, UUID requesterId, String reason, boolean moderation) {
         Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
+        if (!moderation && !canManageQuestion(question, requesterId)) {
             throw new ForbiddenException(QnaMessages.CLOSE_QUESTION_FORBIDDEN_MSG);
         }
         question.setStatus(QuestionStatus.CLOSED);
@@ -1095,8 +1170,19 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void reopenQuestion(UUID questionId, UUID requesterId) {
+        reopenQuestionInternal(questionId, requesterId, false);
+    }
+
+    @Override
+    @Transactional
+    public void moderateReopenQuestion(UUID questionId, UUID adminId) {
+        requireAdminUser(adminId);
+        reopenQuestionInternal(questionId, adminId, true);
+    }
+
+    private void reopenQuestionInternal(UUID questionId, UUID requesterId, boolean moderation) {
         Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
+        if (!moderation && !canManageQuestion(question, requesterId)) {
             throw new ForbiddenException(QnaMessages.REOPEN_QUESTION_FORBIDDEN_MSG);
         }
         // Same revert rule the delete-answer path uses: answered questions
@@ -1111,8 +1197,19 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void archiveQuestion(UUID questionId, UUID requesterId) {
+        archiveQuestionInternal(questionId, requesterId, false);
+    }
+
+    @Override
+    @Transactional
+    public void moderateArchiveQuestion(UUID questionId, UUID adminId) {
+        requireAdminUser(adminId);
+        archiveQuestionInternal(questionId, adminId, true);
+    }
+
+    private void archiveQuestionInternal(UUID questionId, UUID requesterId, boolean moderation) {
         Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
+        if (!moderation && !canManageQuestion(question, requesterId)) {
             throw new ForbiddenException(QnaMessages.ARCHIVE_QUESTION_FORBIDDEN_MSG);
         }
         question.setStatus(QuestionStatus.ARCHIVED);
@@ -1124,8 +1221,19 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void deleteQuestion(UUID questionId, UUID requesterId) {
+        deleteQuestionInternal(questionId, requesterId, false);
+    }
+
+    @Override
+    @Transactional
+    public void moderateDeleteQuestion(UUID questionId, UUID adminId) {
+        requireAdminUser(adminId);
+        deleteQuestionInternal(questionId, adminId, true);
+    }
+
+    private void deleteQuestionInternal(UUID questionId, UUID requesterId, boolean moderation) {
         Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
+        if (!moderation && !canManageQuestion(question, requesterId)) {
             throw new ForbiddenException(QnaMessages.DELETE_OWN_QUESTION_MSG);
         }
 
@@ -1204,11 +1312,22 @@ public class QuestionServiceImpl implements QuestionService {
     @Override
     @Transactional
     public void deleteAnswer(UUID questionId, UUID answerId, UUID requesterId) {
+        deleteAnswerInternal(questionId, answerId, requesterId, false);
+    }
+
+    @Override
+    @Transactional
+    public void moderateDeleteAnswer(UUID questionId, UUID answerId, UUID adminId) {
+        requireAdminUser(adminId);
+        deleteAnswerInternal(questionId, answerId, adminId, true);
+    }
+
+    private void deleteAnswerInternal(UUID questionId, UUID answerId, UUID requesterId, boolean moderation) {
         Question question = findQuestionOrThrow(questionId);
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!moderation && !canRemoveAnswer(question, answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.DELETE_OWN_ANSWER_MSG);
         }
 
@@ -1217,10 +1336,6 @@ public class QuestionServiceImpl implements QuestionService {
         // counts on the question) settle back to clean baselines.
         reactionRepository.deleteAllByAnswerId(answer.getId());
         answer.setReactionCount(0L);
-        if (answer.isAccepted()) {
-            answer.setAccepted(false);
-            questionRepository.adjustAcceptedAnswerCount(question.getId(), -1);
-        }
 
         answer.setDeletedAt(LocalDateTime.now());
         answer.audit(AuditAction.DELETE, "Deleted answer");
@@ -1325,62 +1440,6 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    //  ACCEPT / UNACCEPT (multiple best answers supported)
-    // ══════════════════════════════════════════════════════════════════════════
-
-    @Override
-    @Transactional
-    public QuestionAnswerResponse acceptAnswer(UUID questionId, UUID answerId, UUID requesterId) {
-        Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
-            throw new ForbiddenException(QnaMessages.ACCEPT_AUTHOR_ONLY_MSG);
-        }
-
-        QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
-                .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
-
-        if (answer.getParentAnswerId() != null) {
-            throw new BadRequestException(QnaMessages.REANSWER_NOT_ACCEPTABLE_MSG, QnaMessages.REANSWER_NOT_ACCEPTABLE);
-        }
-
-        if (!answer.isAccepted()) {
-            answer.setAccepted(true);
-            questionRepository.adjustAcceptedAnswerCount(question.getId(), 1);
-        }
-        answer.audit(AuditAction.UPDATE, "Answer accepted as best answer");
-        answer = answerRepository.save(answer);
-
-        eventPublisher.publishAnswerAccepted(question, answer);
-
-        broadcastAnswerStatus(question, answer, requesterId, QnaRealtimeEventType.ANSWER_ACCEPTED);
-        answerSearch.indexAsync(answer);   // refresh the accepted-answer ranking boost
-        return mapper.toAnswerResponse(answer);
-    }
-
-    @Override
-    @Transactional
-    public QuestionAnswerResponse unacceptAnswer(UUID questionId, UUID answerId, UUID requesterId) {
-        Question question = findQuestionOrThrow(questionId);
-        if (!canManageQuestion(question, requesterId)) {
-            throw new ForbiddenException(QnaMessages.UNACCEPT_AUTHOR_ONLY_MSG);
-        }
-
-        QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
-                .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
-
-        if (answer.isAccepted()) {
-            answer.setAccepted(false);
-            questionRepository.adjustAcceptedAnswerCount(question.getId(), -1);
-        }
-        answer.audit(AuditAction.UPDATE, "Answer unaccepted");
-        answer = answerRepository.save(answer);
-
-        broadcastAnswerStatus(question, answer, requesterId, QnaRealtimeEventType.ANSWER_UNACCEPTED);
-        answerSearch.indexAsync(answer);   // drop the accepted-answer ranking boost
-        return mapper.toAnswerResponse(answer);
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
     //  ATTACHMENTS (upload files to answer)
     // ══════════════════════════════════════════════════════════════════════════
 
@@ -1392,7 +1451,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.ATTACHMENT_UPLOAD_OWN_ANSWER_MSG);
         }
 
@@ -1420,7 +1479,29 @@ public class QuestionServiceImpl implements QuestionService {
                 .build();
 
         attachment = attachmentRepository.save(attachment);
+        holdPublishedAnswerForNewMedia(answer, ingest.assetId(), ingest.storageKey(), ingest.url());
         return mapper.toAttachmentResponse(attachment);
+    }
+
+    /**
+     * BF3 (ENFORCE): a file attached to an answer that is ALREADY public holds the whole answer — like an edit that
+     * re-entered moderation (PENDING; out of the search index; counters untouched) — until every new file is approved.
+     * The release goes through {@code QnaAnswerModerationApplier} → {@code publishAnswerSideEffects}, which treats an
+     * answer with a publication stamp as an edit (ANSWER_EDITED, re-index), never as a second first publication.
+     *
+     * @return whether the answer was held
+     */
+    boolean holdPublishedAnswerForNewMedia(QuestionAnswer answer, Object... refs) {
+        if (answer == null || answer.getPublishedAt() == null || answer.isModerationHeld() || !contentMediaGate.enforcing()) return false;
+        java.util.List<UUID> waiting = contentMediaGate.unapproved(java.util.Arrays.asList(refs));
+        if (waiting.isEmpty()) return false;
+        answer.setModerationStatus(ak.dev.nibras.app.moderation.enums.ModerationStatus.PENDING);
+        answer.setModerationDecidedAt(LocalDateTime.now());
+        answerRepository.save(answer);
+        answerSearch.indexAsync(answer);                      // held → the stale document is pulled
+        contentMediaGate.registerWaits(ModeratedEntityType.QNA_ANSWER, answer.getId(), waiting);
+        log.info("[QNA] published answer {} held until {} newly attached file(s) are approved", answer.getId(), waiting.size());
+        return true;
     }
 
     @Override
@@ -1440,7 +1521,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.ATTACHMENT_EDIT_OWN_ANSWER_MSG);
         }
 
@@ -1472,7 +1553,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.ATTACHMENT_DELETE_OWN_ANSWER_MSG);
         }
 
@@ -1499,7 +1580,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.SOURCE_ADD_OWN_ANSWER_MSG);
         }
 
@@ -1532,7 +1613,7 @@ public class QuestionServiceImpl implements QuestionService {
         Question question = findQuestionOrThrow(questionId);
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.SOURCE_FILE_OWN_ANSWER_MSG);
         }
         AnswerSource source = sourceRepository.findById(sourceId)
@@ -1558,6 +1639,7 @@ public class QuestionServiceImpl implements QuestionService {
         source.setSourceType(ak.dev.nibras.app.research.enums.SourceType.MEDIA_FILE);
 
         source = sourceRepository.save(source);
+        holdPublishedAnswerForNewMedia(answer, ingest.assetId(), ingest.storageKey(), ingest.url());
         return mapper.toSourceResponse(source);
     }
 
@@ -1569,7 +1651,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.SOURCE_EDIT_OWN_ANSWER_MSG);
         }
 
@@ -1618,7 +1700,7 @@ public class QuestionServiceImpl implements QuestionService {
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
 
-        if (!canManageAnswer(question, answer, requesterId)) {
+        if (!canEditAnswer(answer, requesterId)) {
             throw new ForbiddenException(QnaMessages.SOURCE_DELETE_OWN_ANSWER_MSG);
         }
 
@@ -1647,6 +1729,7 @@ public class QuestionServiceImpl implements QuestionService {
         Question question = findQuestionOrThrow(questionId);
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
+        requireReactable(answer);
 
         // Block guards — refuse to react across any block edge with either the
         // answer author or the question author.
@@ -1725,6 +1808,7 @@ public class QuestionServiceImpl implements QuestionService {
         Question question = findQuestionOrThrow(questionId);
         QuestionAnswer answer = answerRepository.findByIdAndQuestionIdAndDeletedAtIsNull(answerId, questionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
+        requireReactable(answer);
 
         var existing = reactionRepository.findByAnswerIdAndUserId(answerId, requesterId);
         User actor = userRepository.findById(requesterId).orElse(null);
@@ -1972,59 +2056,88 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     /**
-     * Gate for question authoring + question-author actions. Researchers are
-     * intentionally excluded — only scholars (and admins) may post questions,
-     * lock answers, accept answers, vote best answers, etc.
+     * Question authoring: ANY member may ask (there are no scholar / researcher account types any more;
+     * sanctions and rate limits are enforced elsewhere). Returns the loaded user.
      */
     private User findScholarOrThrow(UUID userId) {
-        User user = userRepository.findById(userId)
+        return userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+    }
 
-        if (user.getRole() != Role.SCHOLAR
-                && user.getRole() != Role.ADMIN) {
-            throw new ForbiddenException(QnaMessages.ONLY_SCHOLARS_POST_MSG);
-        }
+    /** Answer / re-answer authoring: any member may answer. Returns the loaded user. */
+    private User findAnswerAuthorOrThrow(UUID userId) {
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+    }
 
-        return user;
+    /** Question-level actions (edit, lock, close, reopen, archive, delete): the question's author only. */
+    private boolean canManageQuestion(Question question, UUID requesterId) {
+        return question.getAuthor() != null
+                && ContentAccessPolicy.canEdit(requesterId, question.getAuthor().getId());
+    }
+
+    /** EDIT of an answer (text, attachments, sources): the answer's author only — not the question's author, not an ADMIN. */
+    private boolean canEditAnswer(QuestionAnswer answer, UUID requesterId) {
+        return answer.getAuthor() != null
+                && ContentAccessPolicy.canEdit(requesterId, answer.getAuthor().getId());
     }
 
     /**
-     * Gate for answer / reanswer authoring. Both scholars and researchers are
-     * allowed (plus admins). Researchers cannot post questions but they can
-     * answer them.
+     * REMOVAL of an answer by a member: its author, or the author of the question it answers (a thread owner may
+     * remove — never edit — replies in their own thread). A platform ADMIN removes content through the
+     * moderation path ({@link #moderateDeleteAnswer}), with a reason.
      */
-    private User findAnswerAuthorOrThrow(UUID userId) {
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+    private boolean canRemoveAnswer(Question question, QuestionAnswer answer, UUID requesterId) {
+        return canEditAnswer(answer, requesterId)
+                || (question.getAuthor() != null
+                    && ContentAccessPolicy.isOwner(requesterId, question.getAuthor().getId()));
+    }
 
-        if (user.getRole() != Role.SCHOLAR
-                && user.getRole() != Role.RESEARCHER
-                && user.getRole() != Role.ADMIN) {
-            throw new ForbiddenException(QnaMessages.ONLY_SCHOLARS_RESEARCHERS_ANSWER_MSG);
+    private static final long MAX_COVER_BYTES = 10L * 1024 * 1024;
+
+    /**
+     * QNA_V2 §4: a cover must be an image asset that belongs to the author, is usable (READY / PROCESSING) and is at most
+     * 10 MiB as uploaded. Quarantine and optimization are handled at READ time (the cover simply stays hidden until the
+     * moderation workflow approves it and a displayable variant exists), so a freshly uploaded cover can be attached at once.
+     * Ids from the optimized-image pipeline (no media asset row) go through the post resolver for its precise errors.
+     */
+    private UUID validateCover(UUID mediaId, UUID ownerId) {
+        if (mediaId == null) return null;
+        var asset = coverAssets.findById(mediaId).orElse(null);
+        if (asset != null) {
+            if (!ownerId.equals(asset.getOwnerId())) {
+                throw new BadRequestException(QnaMessages.COVER_MEDIA_NOT_FOUND_MSG.formatted(mediaId), QnaMessages.MEDIA_NOT_FOUND);
+            }
+            if (asset.getType() != ak.dev.nibras.app.media.enums.MediaAssetType.IMAGE) {
+                throw new BadRequestException(QnaMessages.COVER_NOT_IMAGE_MSG, QnaMessages.COVER_NOT_IMAGE);
+            }
+            var st = asset.getStatus();
+            if (st != ak.dev.nibras.app.media.enums.MediaStatus.READY && st != ak.dev.nibras.app.media.enums.MediaStatus.PROCESSING) {
+                throw new BadRequestException(QnaMessages.COVER_MEDIA_NOT_READY_MSG.formatted(mediaId, st), QnaMessages.MEDIA_NOT_READY);
+            }
+            if (asset.getOriginalBytes() != null && asset.getOriginalBytes() > MAX_COVER_BYTES) {
+                throw new BadRequestException(QnaMessages.COVER_TOO_LARGE_MSG, QnaMessages.COVER_TOO_LARGE);
+            }
+            return mediaId;
         }
-
-        return user;
+        var resolved = coverResolver.resolve(ownerId, List.of(mediaId.toString()));   // MEDIA_NOT_FOUND / MEDIA_NOT_READY / pipeline hints
+        if (resolved.types().isEmpty() || !"IMAGE".equals(resolved.types().get(0))) {
+            throw new BadRequestException(QnaMessages.COVER_NOT_IMAGE_MSG, QnaMessages.COVER_NOT_IMAGE);
+        }
+        return mediaId;
     }
 
-    private boolean canManageQuestion(Question question, UUID requesterId) {
-        if (requesterId == null) return false;
-
-        User requester = userRepository.findById(requesterId).orElse(null);
-        if (requester == null) return false;
-
-        return question.getAuthor().getId().equals(requesterId)
-                || requester.getRole() == Role.ADMIN;
+    /** QNA_V2 §3: a reply (a comment under an answer) carries no reactions; only top-level answers do. */
+    private static void requireReactable(QuestionAnswer answer) {
+        if (answer.getParentAnswerId() != null) {
+            throw new ConflictException(QnaMessages.QNA_REPLY_REACTIONS_DISABLED_MSG, QnaMessages.QNA_REPLY_REACTIONS_DISABLED);
+        }
     }
 
-    private boolean canManageAnswer(Question question, QuestionAnswer answer, UUID requesterId) {
-        if (requesterId == null) return false;
-
-        User requester = userRepository.findById(requesterId).orElse(null);
-        if (requester == null) return false;
-
-        return answer.getAuthor().getId().equals(requesterId)
-                || question.getAuthor().getId().equals(requesterId)
-                || requester.getRole() == Role.ADMIN;
+    private void requireAdminUser(UUID adminId) {
+        User admin = userRepository.findById(adminId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", adminId));
+        ContentAccessPolicy.requireModerator(admin);
     }
 
     private void broadcastQuestionLifecycle(Question question, UUID actorId, QnaRealtimeEventType type) {
@@ -2126,6 +2239,13 @@ public class QuestionServiceImpl implements QuestionService {
     }
 
     /** Stores the tag set of a question: the rows of {@code question_tags} are replaced as a whole. */
+    /** Replaces the question's topics with already-validated ids and shows them on the object in hand. */
+    private void fileUnderTopics(Question question, List<Integer> topicIds) {
+        topicLinks.replace(ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.QUESTION, question.getId(), topicIds);
+        question.setTopics(topicLinks.refsFor(ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.QUESTION, List.of(question.getId()))
+                .getOrDefault(question.getId(), List.of()));
+    }
+
     private void storeTags(Question question) {
         questionRepository.deleteTags(question.getId());
         if (question.getTags() != null && !question.getTags().isEmpty()) {

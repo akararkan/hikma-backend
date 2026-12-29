@@ -54,6 +54,26 @@ import java.util.UUID;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    /** BF1: optional per-feature translators of AppException texts (see {@link ErrorMessageLocalizer}). */
+    private List<ErrorMessageLocalizer> localizers = List.of();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLocalizers(List<ErrorMessageLocalizer> localizers) {
+        this.localizers = localizers == null ? List.of() : localizers;
+    }
+
+    private String localizedMessage(AppException ex, HttpServletRequest request) {
+        for (ErrorMessageLocalizer l : localizers) {
+            try {
+                java.util.Optional<String> t = l.localize(ex, request);
+                if (t != null && t.isPresent() && !t.get().isBlank()) return t.get();
+            } catch (RuntimeException ignored) {
+                // a translator must never cost the client its error body
+            }
+        }
+        return ex.getMessage();
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     //  1. BUSINESS EXCEPTIONS
     // ══════════════════════════════════════════════════════════════════════════
@@ -72,7 +92,7 @@ public class GlobalExceptionHandler {
         ApiErrorResponse body = ApiErrorResponse.builder()
                 .status(status.value())
                 .error(status.getReasonPhrase())
-                .message(ex.getMessage())
+                .message(localizedMessage(ex, request))
                 .path(request.getRequestURI())
                 .errorCode(ex.getErrorCode())
                 .details(ex.getDetails().isEmpty() ? null : ex.getDetails())
@@ -86,6 +106,18 @@ public class GlobalExceptionHandler {
     //  2. VALIDATION EXCEPTIONS
     // ══════════════════════════════════════════════════════════════════════════
 
+    /** Paths whose request values are personal data and must not be echoed or logged. */
+    static boolean isSensitiveValuePath(HttpServletRequest request) {
+        String uri = request == null ? null : request.getRequestURI();
+        return uri != null && (uri.startsWith("/api/v1/signup/") || uri.equals("/api/v1/signup")
+                || uri.startsWith("/api/v1/me/contacts"));
+    }
+
+    /** Blank the rejected value on sign-up / contacts requests; keep field name and message. */
+    static Object rejectedValueFor(HttpServletRequest request, Object value) {
+        return isSensitiveValuePath(request) ? null : value;
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorResponse> handleValidation(
             MethodArgumentNotValidException ex, HttpServletRequest request) {
@@ -97,12 +129,14 @@ public class GlobalExceptionHandler {
                 .map(fe -> new ApiErrorResponse.FieldError(
                         fe.getField(),
                         fe.getDefaultMessage(),
-                        fe.getRejectedValue()))
+                        rejectedValueFor(request, fe.getRejectedValue())))
                 .toList();
 
-        log.warn("[{}] Validation failed on {} {} — {} field error(s): {}",
+        // Never log rejected values: they can be phone numbers, codes, passwords or birth dates.
+        log.warn("[{}] Validation failed on {} {} — {} field error(s) on field(s): {}",
                 traceId, request.getMethod(), request.getRequestURI(),
-                fieldErrors.size(), fieldErrors);
+                fieldErrors.size(),
+                fieldErrors.stream().map(ApiErrorResponse.FieldError::getField).toList());
 
         ApiErrorResponse body = ApiErrorResponse.builder()
                 .status(HttpStatus.BAD_REQUEST.value())
@@ -147,7 +181,8 @@ public class GlobalExceptionHandler {
         String traceId = traceId();
         String requiredType = ex.getRequiredType() != null
                 ? ex.getRequiredType().getSimpleName() : "unknown";
-        String received = String.valueOf(ex.getValue());
+        boolean sensitivePath = isSensitiveValuePath(request);
+        String received = sensitivePath ? "[redacted]" : String.valueOf(ex.getValue());
 
         // Hot-path antipattern: the frontend templated `undefined` / `null`
         // into the URL because the JS variable wasn't hydrated before the
@@ -190,8 +225,9 @@ public class GlobalExceptionHandler {
             HttpMessageNotReadableException ex, HttpServletRequest request) {
 
         String traceId = traceId();
+        // The Jackson message can quote the offending input, so log only the exception class.
         log.warn("[{}] Malformed request body on {} {} — {}",
-                traceId, request.getMethod(), request.getRequestURI(), ex.getMessage());
+                traceId, request.getMethod(), request.getRequestURI(), ex.getClass().getSimpleName());
 
         ApiErrorResponse body = ApiErrorResponse.builder()
                 .status(HttpStatus.BAD_REQUEST.value())
@@ -361,9 +397,15 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({NoHandlerFoundException.class, NoResourceFoundException.class})
-    public ResponseEntity<ApiErrorResponse> handleNotFound(
+    public ResponseEntity<?> handleNotFound(
             Exception ex, HttpServletRequest request) {
 
+        // Guest mode: one constant 404 for every missing public route, logged at DEBUG with no path.
+        if (request.getRequestURI() != null && request.getRequestURI().startsWith(ak.dev.nibras.app.guest.web.GuestPublicFilter.PREFIX)) {
+            log.debug("[GUEST] no handler for a public route");
+            return ak.dev.nibras.app.guest.web.GuestCachePolicy.notFound(
+                    ak.dev.nibras.app.guest.web.GuestCachePolicy.hasCredentials(request));
+        }
         String traceId = traceId();
         log.warn("[{}] No handler found for {} {}",
                 traceId, request.getMethod(), request.getRequestURI());
@@ -401,8 +443,23 @@ public class GlobalExceptionHandler {
         String rootMsg = ex.getRootCause() != null
                 ? ex.getRootCause().getMessage() : ex.getMessage();
 
-        log.error("[{}] Data integrity violation on {} {} — {}",
-                traceId, request.getMethod(), request.getRequestURI(), rootMsg);
+        // The database's username rules (change set 038) refuse a bad or reserved username; that is the person's input, not a server fault.
+        if (rootMsg != null && (rootMsg.contains("invalid username") || rootMsg.contains("reserved username"))) {
+            boolean reserved = rootMsg.contains("reserved username");
+            log.warn("[{}] Username refused on {} {}", traceId, request.getMethod(), request.getRequestURI());
+            return ResponseEntity.badRequest().body(ApiErrorResponse.builder()
+                    .status(HttpStatus.BAD_REQUEST.value())
+                    .error("Bad Request")
+                    .message(reserved ? "That username isn't available."
+                            : "Usernames use lower-case letters, numbers, dots and underscores (3 to 30 characters).")
+                    .path(request.getRequestURI())
+                    .errorCode(reserved ? "USERNAME_RESERVED" : "USERNAME_INVALID")
+                    .traceId(traceId)
+                    .build());
+        }
+
+        log.error("[{}] Data integrity violation on {} {}",
+                traceId, request.getMethod(), request.getRequestURI());
 
         ApiErrorResponse body = ApiErrorResponse.builder()
                 .status(HttpStatus.CONFLICT.value())
@@ -682,7 +739,7 @@ public class GlobalExceptionHandler {
                 .map(v -> new ApiErrorResponse.FieldError(
                         v.getPropertyPath() == null ? null : v.getPropertyPath().toString(),
                         v.getMessage(),
-                        v.getInvalidValue()))
+                        rejectedValueFor(request, v.getInvalidValue())))
                 .toList();
 
         log.warn("[{}] Constraint violation on {} {} — {} error(s)",
@@ -845,8 +902,7 @@ public class GlobalExceptionHandler {
         // Prefer the request's existing correlation id (set by a filter into
         // MDC) so the error response joins up with access/audit logs; fall
         // back to a fresh id that is still self-correlating via our own log line.
-        String mdc = org.slf4j.MDC.get("traceId");
-        return (mdc != null && !mdc.isBlank()) ? mdc : UUID.randomUUID().toString();
+        return ak.dev.nibras.app.common.web.RequestIdFilter.current();
     }
 
     /**

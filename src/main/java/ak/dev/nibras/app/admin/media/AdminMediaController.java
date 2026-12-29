@@ -172,6 +172,8 @@ public class AdminMediaController {
     @RequiresStepUp
     public ResponseEntity<Void> delete(@PathVariable UUID assetId,
                                        @RequestBody(required = false) ReasonBody body) {
+        // A takedown of a member's media (a post image, a Q&A cover, ...) needs a stated reason, like every takedown.
+        String reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(body != null ? body.reason() : null);
         MediaAsset asset = require(assetId);
         boolean shared = asset.getContentHash() != null
                 && assetRepository.countByContentHashAndIdNot(asset.getContentHash(), assetId) > 0;
@@ -195,10 +197,10 @@ public class AdminMediaController {
         assetRepository.delete(asset);
 
         moderationRecorder.decision("MEDIA", assetId.toString(), "ADMIN_MEDIA_DELETE",
-                body != null ? body.reason() : null, null,
+                reason, null,
                 "sharedObjects=" + shared + ", renditions=" + renditions.size());
         adminAuditor.record(AuditOperation.DELETE, "MediaAsset", assetId,
-                "ADMIN_MEDIA_DELETE", body != null ? body.reason() : null);
+                "ADMIN_MEDIA_DELETE", reason);
         return ResponseEntity.accepted().build();
     }
 

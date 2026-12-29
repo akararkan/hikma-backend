@@ -35,7 +35,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/chat")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: chat metadata oversight is MODERATOR-visible
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: chat metadata oversight is MODERATOR-visible
 public class AdminChatController {
 
     private final ConversationRepository conversationRepository;

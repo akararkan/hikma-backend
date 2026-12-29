@@ -16,13 +16,19 @@ public final class QnaMessages {
     public static final String QUESTION_CLOSED          = "QUESTION_CLOSED";
     public static final String ANSWERS_LOCKED           = "ANSWERS_LOCKED";
     public static final String ANSWER_LIMIT_REACHED     = "ANSWER_LIMIT_REACHED";
-    public static final String REANSWER_NOT_ACCEPTABLE  = "REANSWER_NOT_ACCEPTABLE";
     public static final String ATTACHMENT_MISMATCH      = "ATTACHMENT_MISMATCH";
     public static final String SOURCE_MISMATCH          = "SOURCE_MISMATCH";
     public static final String MISSING_FILE             = "MISSING_FILE";
     public static final String MISSING_COLLECTION_NAME  = "MISSING_COLLECTION_NAME";
     public static final String MISSING_OLD_NAME         = "MISSING_OLD_NAME";
     public static final String MISSING_NEW_NAME         = "MISSING_NEW_NAME";
+
+    // Q&A v2 (docs/qna/QNA_V2.md) — codes unchanged, text moved here from the throw sites
+    public static final String QNA_REPLY_REACTIONS_DISABLED = "QNA_REPLY_REACTIONS_DISABLED";
+    public static final String COVER_NOT_IMAGE              = "COVER_NOT_IMAGE";
+    public static final String COVER_TOO_LARGE              = "COVER_TOO_LARGE";
+    public static final String MEDIA_NOT_FOUND              = "MEDIA_NOT_FOUND";
+    public static final String MEDIA_NOT_READY              = "MEDIA_NOT_READY";
 
     // Block-edge codes passed to SocialGuard.requireNotBlockedBetween — the
     // message ("This interaction is not allowed.") lives in SocialGuard.
@@ -47,12 +53,22 @@ public final class QnaMessages {
             "Answers are locked for this question";
     public static final String ANSWER_LIMIT_REACHED_MSG =
             "Maximum number of answers (%s) reached";
-    public static final String REANSWER_NOT_ACCEPTABLE_MSG =
-            "Reanswers cannot be accepted as best answer";
     public static final String ATTACHMENT_MISMATCH_MSG =
             "Attachment does not belong to this answer";
     public static final String SOURCE_MISMATCH_MSG =
             "Source does not belong to this answer";
+    public static final String QNA_REPLY_REACTIONS_DISABLED_MSG =
+            "Replies cannot be reacted to.";
+    public static final String COVER_NOT_IMAGE_MSG =
+            "The cover must be an image.";
+    public static final String COVER_TOO_LARGE_MSG =
+            "The cover image is larger than 10 MB.";
+    /** Template: the media id. */
+    public static final String COVER_MEDIA_NOT_FOUND_MSG =
+            "Media %s does not exist or is not yours.";
+    /** Template: the media id, the asset status. */
+    public static final String COVER_MEDIA_NOT_READY_MSG =
+            "Media %s is not ready (%s).";
     public static final String MISSING_FILE_MSG =
             "File is required";
     public static final String MISSING_COLLECTION_NAME_MSG =
@@ -70,7 +86,7 @@ public final class QnaMessages {
     public static final String EDIT_OWN_QUESTION_MSG =
             "You can only edit your own question";
     public static final String EDIT_OWN_ANSWER_MSG =
-            "You can only edit your own answer or answers on your question";
+            "You can only edit your own answer";
     public static final String DELETE_OWN_QUESTION_MSG =
             "You can only delete your own question";
     public static final String DELETE_OWN_ANSWER_MSG =
@@ -87,10 +103,6 @@ public final class QnaMessages {
             "Only the question author can unlock answers";
     public static final String ANSWER_LIMIT_AUTHOR_ONLY_MSG =
             "Only the question author can set the answer limit";
-    public static final String ACCEPT_AUTHOR_ONLY_MSG =
-            "Only the question author can accept answers";
-    public static final String UNACCEPT_AUTHOR_ONLY_MSG =
-            "Only the question author can unaccept answers";
     public static final String ATTACHMENT_UPLOAD_OWN_ANSWER_MSG =
             "You can only upload attachments to your own answer";
     public static final String ATTACHMENT_EDIT_OWN_ANSWER_MSG =
@@ -105,10 +117,6 @@ public final class QnaMessages {
             "You can only edit sources on your own answer";
     public static final String SOURCE_DELETE_OWN_ANSWER_MSG =
             "You can only delete sources from your own answer";
-    public static final String ONLY_SCHOLARS_POST_MSG =
-            "Only scholars can post questions";
-    public static final String ONLY_SCHOLARS_RESEARCHERS_ANSWER_MSG =
-            "Only scholars and researchers can answer questions";
 
     // ── validation copy (plain literals — annotation values must be
     //    compile-time constants, never templates) ────────────────────────

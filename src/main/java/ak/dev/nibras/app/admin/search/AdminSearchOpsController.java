@@ -66,7 +66,7 @@ public class AdminSearchOpsController {
 
     /** Per-index existence + doc count for the 7 platform indices. */
     @GetMapping("/indices")
-    @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")   // observability read (§6 matrix)
+    @PreAuthorize("hasRole('ADMIN')")   // observability read (§6 matrix)
     public ResponseEntity<List<Map<String, Object>>> indices() {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map.Entry<String, Class<?>> e : INDICES.entrySet()) {
@@ -127,7 +127,7 @@ public class AdminSearchOpsController {
     // ── query analytics (anonymous collector, search-ops.md §7) ─────────
 
     @GetMapping("/analytics/top-queries")
-    @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> topQueries(
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "ALL") String scope,
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "7") int days,
@@ -143,7 +143,7 @@ public class AdminSearchOpsController {
 
     /** Searches that returned zero hits — the content-gap / taxonomy signal. */
     @GetMapping("/analytics/zero-results")
-    @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> zeroResults(
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "ALL") String scope,
             @org.springframework.web.bind.annotation.RequestParam(defaultValue = "7") int days,
@@ -165,7 +165,7 @@ public class AdminSearchOpsController {
      * drift is reported as unknown rather than pretending.
      */
     @GetMapping("/health")
-    @PreAuthorize("hasAnyRole('ADMIN','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Map<String, Object>> health() {
         Map<String, Object> body = new LinkedHashMap<>();
         List<Map<String, Object>> rows = new ArrayList<>();

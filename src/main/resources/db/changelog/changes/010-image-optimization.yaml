@@ -1,0 +1,140 @@
+databaseChangeLog:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Image optimization pipeline (Nibras_Image_Optimization_Prompt_Enhanced.md §10).
+  # Additive: media_assets / media_renditions are untouched. media_images.id IS the
+  # media_assets.id of the same upload, so every existing owner, attachment, quota and
+  # deletion rule keeps applying; the new tables only carry what the optimizer adds.
+  # ───────────────────────────────────────────────────────────────────────────
+  - changeSet:
+      id: 010-media-images
+      author: nibras
+      comment: >
+        One row per optimized image. original_sha256 is nullable because a presigned (direct-to-
+        storage) upload only learns its hash when the worker first reads the bytes; the unique key
+        uses it only once known. status follows the §9.2 state machine.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_images (
+                id                  uuid PRIMARY KEY REFERENCES media_assets (id) ON DELETE CASCADE,
+                owner_id            uuid NOT NULL,
+                surface             varchar(24),
+                source              varchar(24) NOT NULL DEFAULT 'UPLOAD',
+                original_key        text NOT NULL,
+                original_sha256     char(64),
+                original_size_bytes bigint,
+                original_format     varchar(16),
+                original_mime       varchar(64),
+                original_width      integer,
+                original_height     integer,
+                has_real_alpha      boolean,
+                is_animated         boolean NOT NULL DEFAULT false,
+                content_class       varchar(16),
+                placeholder_type    varchar(16),
+                placeholder_hash    text,
+                dominant_color      varchar(9),
+                phash               bigint,
+                tier_cap            integer,
+                status              varchar(16) NOT NULL,
+                processing_version  integer NOT NULL,
+                config_hash         varchar(32) NOT NULL,
+                error_code          varchar(48),
+                error_message       varchar(300),
+                attempts            integer NOT NULL DEFAULT 0,
+                created_at          timestamptz NOT NULL DEFAULT now(),
+                updated_at          timestamptz NOT NULL DEFAULT now(),
+                processed_at        timestamptz,
+                CONSTRAINT ck_mi_status CHECK (status IN
+                  ('UPLOADED','VALIDATING','PROCESSING','PARTIAL','READY','REJECTED','FAILED'))
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_media_images_job
+                ON media_images (original_sha256, owner_id, processing_version, config_hash)
+                WHERE original_sha256 IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_media_images_status ON media_images (status, created_at);
+              CREATE INDEX IF NOT EXISTS idx_media_images_owner ON media_images (owner_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_media_images_sha ON media_images (original_sha256);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_images;
+
+  - changeSet:
+      id: 010-media-image-variants
+      author: nibras
+      comment: >
+        One row per produced file. A variant whose dimensions equal another's is an ALIAS
+        (alias_of_variant_id) and owns no bytes of its own. (image, version, variant, format)
+        is unique, so a repeated result message is an idempotent upsert.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_image_variants (
+                id                  uuid PRIMARY KEY,
+                image_id            uuid NOT NULL REFERENCES media_images (id) ON DELETE CASCADE,
+                processing_version  integer NOT NULL,
+                variant             varchar(12) NOT NULL,
+                format              varchar(8) NOT NULL,
+                mime_type           varchar(32) NOT NULL,
+                width               integer NOT NULL,
+                height              integer NOT NULL,
+                size_bytes          bigint NOT NULL,
+                quality             integer,
+                lossless            boolean NOT NULL DEFAULT false,
+                encoder_effort      integer,
+                quality_metric      varchar(16),
+                quality_score       numeric(6,2),
+                no_gain             boolean NOT NULL DEFAULT false,
+                alias_of_variant_id uuid REFERENCES media_image_variants (id) ON DELETE SET NULL,
+                alias_of            varchar(24),
+                storage_key         text NOT NULL,
+                lane                varchar(8),
+                encode_ms           integer,
+                created_at          timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT uq_miv UNIQUE (image_id, processing_version, variant, format),
+                CONSTRAINT ck_miv_variant CHECK (variant IN ('THUMB','THUMB2X','SMALL','MEDIUM','LARGE','FULL','SHARE')),
+                CONSTRAINT ck_miv_format CHECK (format IN ('avif','webp','jpeg','png'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_miv_image ON media_image_variants (image_id, processing_version);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_image_variants;
+
+  - changeSet:
+      id: 010-media-image-jobs
+      author: nibras
+      comment: >
+        Job identity and the atomic claim (spec §9.5): (image, lane, processing_version,
+        config_hash). A worker may only start a job it wins with a compare-and-set on state, so a
+        duplicate message or a second worker can never process the same job twice; a claim that
+        outlives claim_timeout is treated as a crashed worker and may be re-claimed.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_image_jobs (
+                image_id           uuid NOT NULL REFERENCES media_images (id) ON DELETE CASCADE,
+                lane               varchar(8) NOT NULL,
+                processing_version integer NOT NULL,
+                config_hash        varchar(32) NOT NULL,
+                state              varchar(12) NOT NULL DEFAULT 'QUEUED',
+                attempts           integer NOT NULL DEFAULT 0,
+                claimed_by         varchar(64),
+                claimed_at         timestamptz,
+                finished_at        timestamptz,
+                last_error         varchar(300),
+                created_at         timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (image_id, lane, processing_version, config_hash),
+                CONSTRAINT ck_mij_lane CHECK (lane IN ('FAST','ENHANCE')),
+                CONSTRAINT ck_mij_state CHECK (state IN ('QUEUED','CLAIMED','DONE','REJECTED','FAILED'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_mij_state ON media_image_jobs (state, claimed_at);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_image_jobs;

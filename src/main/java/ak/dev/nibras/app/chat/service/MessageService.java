@@ -103,6 +103,10 @@ public class MessageService {
     private final ChatSettingsService chatSettings;
     private final org.springframework.data.cassandra.core.CassandraOperations cassandraOps;
     private final PollService pollService;
+    /** CH1: attachments / voice / location seam (docs/chat/CHAT_MEDIA_LOCATION.md). No-ops when every flag is off. */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaHooks mediaHooks;
+    /** SHARE cards: validates a reference on send (the sender must be able to see and share the item). */
+    private final ak.dev.nibras.app.sharing.ShareCardService shareCards;
     private final ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository mediaGalleryRepo;
     private final ak.dev.nibras.app.chat.repository.ConversationDraftRepository draftRepo;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
@@ -110,6 +114,15 @@ public class MessageService {
      *  body, poll, location label and contact name passes through it before the
      *  Cassandra write. */
     private final ContentModerationService contentModeration;
+    // Group chat v2 (docs/chat/CHAT_GROUPS.md)
+    private final ak.dev.nibras.app.chat.group.GroupProperties groupProps;
+    private final ak.dev.nibras.app.chat.group.GroupSendPolicy groupSendPolicy;
+    private final ak.dev.nibras.app.chat.group.GroupStore groupStore;
+    private final ak.dev.nibras.app.chat.group.GroupFanoutService groupFanout;
+    private final ak.dev.nibras.app.chat.group.ExpiringFilesService expiringFiles;
+    private final ak.dev.nibras.app.chat.group.MessageInfoService messageInfo;
+    /** Per-conversation numbers + durable idempotency (change set 034, docs/chat/BRIEF.md §15). */
+    private final ak.dev.nibras.app.chat.seq.ChatSeqStore seqStore;
 
     // ── SEND ──────────────────────────────────────────────────────────────────
 
@@ -134,11 +147,27 @@ public class MessageService {
         }
 
         try {
+            // Durable idempotency: the same (conversation, sender, client id) is the same message, even after the
+            // Redis key expired or Redis was down. Written before the message, in this transaction.
+            Long earlier = seqStore.claimClientId(conversationId, senderId, req.getClientNonce(), messageId);
+            if (earlier != null) {
+                idempotency.release(senderId, req.getClientNonce());
+                return echoExisting(earlier, senderId, conversationId, req);
+            }
+
             // Permission — group vs direct.
             SendDecision decision = SendDecision.ALLOW;
             UUID directPeer = null;
             if (convo.isGroup()) {
                 authorizeGroupSend(senderMember, convo);
+                // v2 rules: media / links / polls / newcomer limit / @everyone (server-side, never trusts the client).
+                groupSendPolicy.authorize(convo, senderMember,
+                        req.getType() == null ? "TEXT" : req.getType().name(), req.getBody(), req.getPoll() != null);
+            } else if (convo.isSaved()) {
+                // BF1: saved messages — only the owner ever writes here; nobody else is ever delivered to.
+                if (!senderId.equals(convo.getOwnerId())) {
+                    throw new ForbiddenException(ChatMessages.NOT_A_MEMBER_MSG, ChatMessages.NOT_A_MEMBER);
+                }
             } else {
                 directPeer = otherDirectMember(conversationId, senderId);
                 decision = permissionEngine.authorizeDirectSend(senderId, directPeer);
@@ -169,14 +198,29 @@ public class MessageService {
                 throw new BadRequestException(ChatMessages.POLL_PAYLOAD_REQUIRED_MSG);
             }
 
+            // CH1: attachment ids are validated, linked and turned into refs; raw refs follow the legacy-refs
+            // policy; a static pin is normalised and a live handle may only come from LiveLocationService.
+            ak.dev.nibras.app.chat.attachments.ChatMediaHooks.Prepared prepared =
+                    mediaHooks.prepare(senderId, conversationId, req, messageId, convo.getDisappearingSeconds());
+            if (prepared.typeOverride() != null) req.setType(prepared.typeOverride());
+            req.setLocation(mediaHooks.prepareLocation(req.getType(), req.getLocation()));
+
             // Location / contact payloads — required by their types, forbidden otherwise.
-            String locationJson = payloadJson(req.getType() == MessageType.LOCATION,
+            String locationJson = payloadJson(
+                    req.getType() == MessageType.LOCATION || req.getType() == MessageType.LIVE_LOCATION,
                     req.getLocation(), "LOCATION", "location");
             String contactJson = payloadJson(req.getType() == MessageType.CONTACT,
                     req.getContact(), "CONTACT", "contact");
 
+            String shareJson = null;
+            if (req.getType() == MessageType.SHARE) {
+                shareJson = shareCards.validatedReferenceJson(senderId, req.getShare());
+            } else if (req.getShare() != null) {
+                throw new BadRequestException(ChatMessages.SHARE_PAYLOAD_TYPE_MISMATCH_MSG);
+            }
+
             String type = req.getType() != null ? req.getType().name() : MessageType.TEXT.name();
-            List<MediaRef> media = buildMedia(req.getMedia());
+            List<MediaRef> media = prepared.usesAttachments() ? prepared.refs() : buildMedia(req.getMedia());
             Set<UUID> mentions = resolveMentions(req.getBody());
 
             // Automated moderation runs BEFORE the Cassandra write, so a blocked
@@ -189,7 +233,7 @@ public class MessageService {
 
             MessageResponse response = persist(convo, senderId, messageId, type,
                     req.getBody(), media, mentions, req.getReplyToId(), null, pollJson,
-                    locationJson, contactJson, moderation);
+                    locationJson, contactJson, shareJson, moderation);
 
             // Sending clears the user's draft for this conversation (Telegram).
             try { draftRepo.deleteByUserIdAndConversationId(senderId, conversationId); }
@@ -203,6 +247,9 @@ public class MessageService {
                         messageId, moderation.status());
                 return response;
             }
+
+            // Visible now, so it takes the conversation's next number (a held message is numbered on release).
+            response = response.withSeq(seqStore.assign(conversationId, messageId));
 
             // Redact the notification/inbox preview for disappearing conversations so
             // the body doesn't linger in a push notification either.
@@ -224,6 +271,7 @@ public class MessageService {
             // believe a blocked message had been delivered. Re-scoring the retry
             // costs one inference call, and chat-send rate limiting already bounds
             // how often that can happen.
+            mediaHooks.unlink(messageId);
             idempotency.release(senderId, req.getClientNonce());
             throw e;
         }
@@ -236,6 +284,7 @@ public class MessageService {
         MessageByIdEntity src = messageByIdRepo.findById(sourceMessageId)
                 .filter(m -> !Boolean.TRUE.equals(m.getDeleted()))
                 .orElseThrow(() -> new ResourceNotFoundException("Message", "id", sourceMessageId));
+        mediaHooks.assertForwardable(src);   // CH1: a live location can never be forwarded
 
         // Must be able to read the source.
         ConversationMember srcMember = memberRepo.findMember(src.getConversationId(), senderId)
@@ -270,6 +319,12 @@ public class MessageService {
         UUID directPeer = null;
         if (target.isGroup()) {
             authorizeGroupSend(targetMember, target);
+            groupSendPolicy.authorize(target, targetMember, src.getType(), src.getBody(), false);
+        } else if (target.isSaved()) {
+            // BF1: forwarding into your own saved messages.
+            if (!senderId.equals(target.getOwnerId())) {
+                throw new ForbiddenException(ChatMessages.NOT_TARGET_MEMBER_MSG, ChatMessages.NOT_A_MEMBER);
+            }
         } else {
             directPeer = otherDirectMember(targetConversationId, senderId);
             decision = permissionEngine.authorizeDirectSend(senderId, directPeer);
@@ -306,7 +361,8 @@ public class MessageService {
             MessageResponse response = persist(target, senderId, messageId, src.getType(),
                     src.getBody(), src.getMedia(), null, null, src.getConversationId(),
                     src.getPoll(), // forwarded poll keeps the definition; votes start fresh
-                    src.getLocation(), src.getContact(), moderation);
+                    src.getLocation(), src.getContact(), src.getShare(), moderation);
+            mediaHooks.onForward(src, messageId, senderId, targetConversationId, target.getDisappearingSeconds());
 
             if (moderation.held()) {
                 log.debug("[CHAT] forward {} held for moderation ({}), delivery deferred",
@@ -314,11 +370,14 @@ public class MessageService {
                 return response;
             }
 
+            response = response.withSeq(seqStore.assign(targetConversationId, messageId));
+
             String preview = target.getDisappearingSeconds() > 0
                     ? disappearingPreview(src.getType(), src.getMedia())
                     : previewOf(src.getBody(), src.getType(), src.getMedia());
             dispatch(target, senderId, directPeer, decision, request, requestJustCreated,
                     response, preview, false);
+            messageInfo.recordForward(sourceMessageId);   // "forwarded many times" marker (docs/chat/CHAT_GROUPS.md)
             return response;
         } catch (RuntimeException e) {
             idempotency.release(senderId, nonce);
@@ -347,6 +406,11 @@ public class MessageService {
         if (!userId.equals(m.getSenderId())) {
             throw new ForbiddenException(
                     ChatMessages.EDIT_OWN_MESSAGES_ONLY_MSG, ChatMessages.ACCESS_FORBIDDEN);
+        }
+        if (groupProps.isEnabled() && !ak.dev.nibras.app.chat.group.GroupRules.withinEditWindow(
+                m.getCreatedAt(), Instant.now(), groupProps.getEditWindowMinutes())) {
+            throw new ForbiddenException("Messages can only be edited for " + groupProps.getEditWindowMinutes()
+                    + " minutes after they are sent.", "EDIT_WINDOW_EXPIRED");
         }
         // §5.5 — an edit re-enters moderation. Without this, blocked text could be
         // laundered in by sending something benign and immediately PATCHing it.
@@ -390,6 +454,9 @@ public class MessageService {
             // still holding the previous text that no longer exists anywhere — so
             // they are told the message is now blank rather than left showing it.
             chatSearch.deleteAsync(messageId);
+            // The inbox preview still holds the previous text: swap in the non-revealing placeholder a held send gets.
+            conversationRepo.refreshLastMessagePreview(m.getConversationId(), messageId,
+                    disappearingPreview(m.getType(), m.getMedia()));
             broadcastEdit(m.getConversationId(), messageId, null, now);
             log.debug("[CHAT] edit of {} held for moderation ({})", messageId, moderation.status());
             return mapById(messageId, userId);
@@ -404,6 +471,13 @@ public class MessageService {
             return mapById(messageId, userId);
         }
 
+        // The conversation list reads last_message_preview as stored, so an edit of the newest message must rewrite
+        // it (the repository guard makes this a no-op once a newer message owns the pointer). A disappearing
+        // conversation keeps its placeholder: the body never goes to Postgres.
+        if (ttl <= 0) {
+            conversationRepo.refreshLastMessagePreview(m.getConversationId(), messageId,
+                    previewOf(body, m.getType(), m.getMedia()));
+        }
         broadcastEdit(m.getConversationId(), messageId, body, now);
         return mapById(messageId, userId);
     }
@@ -419,6 +493,9 @@ public class MessageService {
 
     // ── DELETE (soft) ─────────────────────────────────────────────────────────────
 
+    /** Inbox preview of a message deleted for everyone — the text the app shows on MESSAGE_DELETED. */
+    static final String DELETED_PREVIEW = "Message deleted";
+
     @Transactional
     public void delete(long messageId, UUID userId) {
         MessageByIdEntity m = messageByIdRepo.findById(messageId)
@@ -427,6 +504,13 @@ public class MessageService {
 
         Conversation convo = conversationRepo.findById(m.getConversationId()).orElse(null);
         boolean own = userId.equals(m.getSenderId());
+        boolean removedByAdmin = false;
+        if (own && groupProps.isEnabled() && !ak.dev.nibras.app.chat.group.GroupRules.withinDeleteWindow(
+                m.getCreatedAt(), Instant.now(), groupProps.getDeleteForEveryoneHours())) {
+            throw new ForbiddenException("You can delete a message for everyone only within "
+                    + groupProps.getDeleteForEveryoneHours() + " hours. You can still delete it for yourself.",
+                    "DELETE_WINDOW_EXPIRED");
+        }
         if (!own) {
             // Group admins/owners may delete anyone's message.
             ConversationMember me = memberRepo.findMember(m.getConversationId(), userId).orElse(null);
@@ -436,9 +520,18 @@ public class MessageService {
                 throw new ForbiddenException(
                         ChatMessages.DELETE_MESSAGE_FORBIDDEN_MSG, ChatMessages.ACCESS_FORBIDDEN);
             }
+            removedByAdmin = true;
         }
-        messageRepo.tombstone(m.getConversationId(), m.getBucket(), messageId);
-        messageByIdRepo.tombstone(messageId);
+        if (removedByAdmin) {
+            // The placeholder says WHO removed it ("Removed by an admin"): systemEvent = REMOVED_BY_ADMIN on the tombstone.
+            messageRepo.tombstoneRemovedByAdmin(m.getConversationId(), m.getBucket(), messageId);
+            messageByIdRepo.tombstoneRemovedByAdmin(messageId);
+            groupStore.audit(m.getConversationId(), userId, "MESSAGE_REMOVED_BY_ADMIN", m.getSenderId(), "{}");   // never content
+        } else {
+            messageRepo.tombstone(m.getConversationId(), m.getBucket(), messageId);
+            messageByIdRepo.tombstone(messageId);
+        }
+        expiringFiles.forget(messageId);
         reactionService.clear(messageId);
         chatSearch.deleteAsync(messageId);
         pinRepo.deletePin(m.getConversationId(), messageId); // a deleted message can't stay pinned
@@ -446,7 +539,13 @@ public class MessageService {
         hiddenRepo.deleteByMessageId(messageId); // and its per-user "delete for me" rows
         if (StringUtils.hasText(m.getPoll())) pollService.clear(messageId); // poll votes + counts
         dropGalleryRows(m);                      // shared-media gallery index rows
+        mediaHooks.onMessageDeleted(messageId);  // CH1: stored files go after the safety delay; a live share ends
         dropStoredMedia(m);                      // R2 objects (asset-aware, forwards excluded)
+        // Delete for everyone: the stored inbox preview must not keep showing the deleted text after a reload. Same
+        // text the app writes live on MESSAGE_DELETED; only while this message is still the conversation's newest.
+        // The list keeps the deleted message as the newest one and flags it, so the app can say "This message was
+        // deleted" / "You deleted this message" instead of quoting an older message or the deleted text.
+        conversationRepo.markLastMessageDeleted(m.getConversationId(), messageId, DELETED_PREVIEW);
 
         List<UUID> recipients = memberRepo.findReadableMemberIds(m.getConversationId());
         broadcaster.broadcast(recipients, ChatRealtimeEvent.builder()
@@ -545,17 +644,43 @@ public class MessageService {
 
     @Transactional
     public void pinMessage(UUID conversationId, long messageId, UUID userId) {
+        pinMessage(conversationId, messageId, userId, null);
+    }
+
+    /**
+     * Pins a message. In a group at most {@code nibras.chat.groups.max-pins} (default 3) may be pinned at once, and a
+     * pin may expire (24 h / 7 d / 30 d). {@code expiryHours} null or 0 = until unpinned.
+     */
+    @Transactional
+    public void pinMessage(UUID conversationId, long messageId, UUID userId, Integer expiryHours) {
         Conversation convo = requirePinnable(conversationId, userId);
+        if (expiryHours != null && expiryHours != 0 && !groupProps.getPinExpiryHours().contains(expiryHours)) {
+            throw new BadRequestException("Choose a pin duration of 24 hours, 7 days, 30 days or until unpinned.");
+        }
         MessageByIdEntity m = messageByIdRepo.findById(messageId)
                 .filter(x -> conversationId.equals(x.getConversationId()) && !Boolean.TRUE.equals(x.getDeleted()))
                 .orElseThrow(() -> new ResourceNotFoundException("Message", "id", messageId));
         if (pinRepo.findByConversationIdAndMessageId(conversationId, messageId).isPresent()) return; // idempotent
+        if (convo.isGroup() && groupProps.isEnabled() && groupStore.pinCount(conversationId) >= groupProps.getMaxPins()) {
+            throw new ak.dev.nibras.app.common.exception.BadRequestException(
+                    "You can pin up to " + groupProps.getMaxPins() + " messages. Unpin one first.", "PIN_LIMIT");
+        }
         pinRepo.save(ConversationPin.builder()
                 .conversationId(conversationId).messageId(m.getMessageId()).pinnedBy(userId)
+                .expiresAt(expiryHours == null || expiryHours == 0 ? null : LocalDateTime.now().plusHours(expiryHours))
                 .build());
-        systemMessages.write(conversationId, SystemEventType.PINNED, userId, senderLabel(userId) + " pinned a message");
+        Map<String, Object> pp = new LinkedHashMap<>();
+        pp.put("actor", senderLabel(userId));
+        systemMessages.write(conversationId, SystemEventType.PINNED, userId,
+                ak.dev.nibras.app.chat.group.GroupI18n.english("chat.group.message_pinned", pp),
+                ak.dev.nibras.app.chat.group.GroupI18n.paramsJson("chat.group.message_pinned", pp), null, null);
+        if (convo.isGroup()) groupStore.audit(conversationId, userId, "MESSAGE_PINNED", null, "{}");
         broadcaster.broadcast(memberRepo.findReadableMemberIds(conversationId), ChatRealtimeEvent.builder()
                 .eventType(ChatRealtimeEventType.CONVERSATION_UPDATED)
+                .conversationId(conversationId).messageId(messageId).memberChange("PINNED")
+                .build());
+        broadcaster.broadcast(memberRepo.findReadableMemberIds(conversationId), ChatRealtimeEvent.builder()
+                .eventType(ChatRealtimeEventType.PIN_CHANGED)
                 .conversationId(conversationId).messageId(messageId).memberChange("PINNED")
                 .build());
     }
@@ -564,6 +689,11 @@ public class MessageService {
     public void unpinMessage(UUID conversationId, long messageId, UUID userId) {
         requirePinnable(conversationId, userId);
         if (pinRepo.deletePin(conversationId, messageId) > 0) {
+            Map<String, Object> up = new LinkedHashMap<>();
+            up.put("actor", senderLabel(userId));
+            systemMessages.write(conversationId, SystemEventType.UNPINNED, userId,
+                    ak.dev.nibras.app.chat.group.GroupI18n.english("chat.group.message_unpinned", up),
+                    ak.dev.nibras.app.chat.group.GroupI18n.paramsJson("chat.group.message_unpinned", up), null, null);
             broadcaster.broadcast(memberRepo.findReadableMemberIds(conversationId), ChatRealtimeEvent.builder()
                     .eventType(ChatRealtimeEventType.CONVERSATION_UPDATED)
                     .conversationId(conversationId).messageId(messageId).memberChange("UNPINNED")
@@ -603,7 +733,7 @@ public class MessageService {
     private MessageResponse persist(Conversation convo, UUID senderId, long messageId, String type,
                                     String body, List<MediaRef> media, Set<UUID> mentions,
                                     Long replyToId, UUID forwardedFrom, String pollJson,
-                                    String locationJson, String contactJson,
+                                    String locationJson, String contactJson, String shareJson,
                                     ModerationOutcome moderation) {
         boolean held = moderation != null && moderation.held();
         String moderationMarker = ChatModeration.marker(moderation);
@@ -619,7 +749,7 @@ public class MessageService {
                 .replyToId(replyToId).forwardedFrom(forwardedFrom)
                 .mentions(mentions == null || mentions.isEmpty() ? null : mentions)
                 .poll(pollJson)
-                .location(locationJson).contact(contactJson)
+                .location(locationJson).contact(contactJson).share(shareJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
                 // A held row has not been fanned out; the applier flips this when it is.
                 .delivered(!held)
@@ -631,7 +761,7 @@ public class MessageService {
                 .replyToId(replyToId).forwardedFrom(forwardedFrom)
                 .mentions(mentions == null || mentions.isEmpty() ? null : mentions)
                 .poll(pollJson)
-                .location(locationJson).contact(contactJson)
+                .location(locationJson).contact(contactJson).share(shareJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
                 // A held row has not been fanned out; the applier flips this when it is.
                 .delivered(!held)
@@ -643,6 +773,12 @@ public class MessageService {
                     .ttl(java.time.Duration.ofSeconds(ttl)).build();
             cassandraOps.insert(row, opts);
             cassandraOps.insert(byId, opts);
+            if (forwardedFrom == null && media != null && !media.isEmpty()) {
+                // The message row expires by TTL; its stored files must go at the same moment.
+                List<String> keys = new ArrayList<>();
+                for (MediaRef ref : media) { keys.add(ref.getStorageKey()); keys.add(ref.getThumbnailKey()); }
+                expiringFiles.register(convo.getId(), messageId, keys, LocalDateTime.ofInstant(now, ZoneOffset.UTC).plusSeconds(ttl));
+            }
         } else {
             messageRepo.save(row);
             messageByIdRepo.save(byId);
@@ -655,8 +791,9 @@ public class MessageService {
         // is not cleared to leave Cassandra yet.
         String inboxPreview = (ttl > 0 || held)
                 ? disappearingPreview(type, media) : previewOf(body, type, media);
+        // A held message names no sender in the list yet: the other members cannot see it until it is released.
         conversationRepo.advanceLastMessage(convo.getId(), messageId,
-                LocalDateTime.ofInstant(now, ZoneOffset.UTC), inboxPreview);
+                LocalDateTime.ofInstant(now, ZoneOffset.UTC), inboxPreview, held ? null : senderId);
 
         // The sender has, by definition, "read" their own message — advance their
         // own marker so they're never shown as unread on their own latest message
@@ -757,6 +894,10 @@ public class MessageService {
         if (!disappearing) chatSearch.indexAsync(m);
 
         if (edited) {
+            // A held edit swapped the inbox preview for the placeholder; the released text takes its place again
+            // (a no-op once a newer message owns the pointer).
+            conversationRepo.refreshLastMessagePreview(convo.getId(), messageId, disappearing
+                    ? disappearingPreview(m.getType(), m.getMedia()) : previewOf(m.getBody(), m.getType(), m.getMedia()));
             broadcastEdit(m.getConversationId(), messageId, m.getBody(),
                     m.getEditedAt() != null ? m.getEditedAt() : Instant.now());
             return;
@@ -775,9 +916,12 @@ public class MessageService {
         // no-op and the placeholder preview would stick. This swaps the preview in
         // place, and only while this message is still the newest one.
         conversationRepo.refreshLastMessagePreview(convo.getId(), messageId, preview);
+        conversationRepo.setLastMessageSender(convo.getId(), messageId, m.getSenderId());
 
         MessageResponse response = mapById(messageId, m.getSenderId());
         if (response == null) return;
+        // Released: numbered now, after everything already visible, so catch-up by number cannot skip it.
+        response = response.withSeq(seqStore.assign(convo.getId(), messageId));
         UUID directPeer = convo.isDirect() ? directPeerOrNull(convo.getId(), m.getSenderId()) : null;
         dispatch(convo, m.getSenderId(), directPeer, SendDecision.ALLOW, null, false,
                 response, preview, false);
@@ -940,6 +1084,11 @@ public class MessageService {
             }
         }
 
+        // Group extras: mention badges (one UPDATE) and @everyone bells in batches — see GroupFanoutService.
+        if (convo.isGroup() && decision == SendDecision.ALLOW) {
+            groupFanout.afterSend(convo, senderId, response, preview, silent, recipients);
+        }
+
         // Bell notifications (skip restricted; request → one MESSAGE_REQUEST).
         // The sender label comes from the already-hydrated response — no extra read.
         if (decision == SendDecision.ROUTE_TO_REQUEST) {
@@ -952,11 +1101,18 @@ public class MessageService {
             unreadBadge.invalidateAll(others);                    // one DEL, not one per member
             if (!silent) {
                 Set<UUID> online = presence.onlineAmong(others);  // one MGET, not one per member
-                Set<UUID> muted  = Set.copyOf(memberRepo.findCurrentlyMutedIds(conversationId));
+                Set<UUID> muted  = new HashSet<>(memberRepo.findCurrentlyMutedIds(conversationId));
+                // "Mentions only" members hear about @mentions (handled above) and nothing else.
+                if (convo.isGroup()) muted.addAll(groupStore.mentionsOnlyMembers(conversationId));
+                List<UUID> bellTargets = new ArrayList<>(others.size());
                 for (UUID r : others) {
-                    if (!online.contains(r) && !muted.contains(r) && !mentionBelled.contains(r)) {
-                        chatNotifications.notifyNewMessage(r, senderId, conversationId, label, preview);
-                    }
+                    if (!online.contains(r) && !muted.contains(r) && !mentionBelled.contains(r)) bellTargets.add(r);
+                }
+                if (convo.isGroup() && groupProps.isEnabled() && bellTargets.size() > groupProps.getAsyncFanoutThreshold()) {
+                    // Big group: batched jobs on the queue, not a loop inside the sender's request.
+                    groupFanout.enqueueBells("MESSAGE", conversationId, senderId, label, preview, bellTargets);
+                } else {
+                    for (UUID r : bellTargets) chatNotifications.notifyNewMessage(r, senderId, conversationId, label, preview);
                 }
             }
         }
@@ -1146,7 +1302,7 @@ public class MessageService {
 
     private MessageResponse echoExisting(long existingId, UUID senderId, UUID conversationId, SendMessageRequest req) {
         MessageResponse mapped = mapById(existingId, senderId);
-        if (mapped != null) return mapped;
+        if (mapped != null) return mapped.withSeq(seqStore.seqsOf(List.of(existingId)).get(existingId));
         // Winner still writing — echo from the request so the client can reconcile.
         return new MessageResponse(existingId, conversationId, senderId, null, null,
                 req.getType() != null ? req.getType().name() : MessageType.TEXT.name(),
@@ -1155,6 +1311,9 @@ public class MessageService {
     }
 
     private String previewOf(String body, String type, List<MediaRef> media) {
+        // CH1: a lock screen / notification shows only "Location" — no caption, no address, no map (spec §6.5).
+        if ("LOCATION".equals(type) || "LIVE_LOCATION".equals(type)) return "📍 Location";
+        if ("SHARE".equals(type) && !StringUtils.hasText(body)) return "🔗 Shared content";
         if (StringUtils.hasText(body)) {
             return body.length() <= 160 ? body : body.substring(0, 159) + "…";
         }

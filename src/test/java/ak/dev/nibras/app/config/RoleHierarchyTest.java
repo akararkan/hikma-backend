@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.config;
 
+import ak.dev.nibras.app.user.enums.Role;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.core.GrantedAuthority;
@@ -11,6 +12,7 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/** Two roles only: ADMIN sits above USER, and no other authority is reachable from either. */
 class RoleHierarchyTest {
 
     private static Set<String> reachable(String role) {
@@ -21,27 +23,24 @@ class RoleHierarchyTest {
     }
 
     @Test
-    void adminReachesEveryStaffAndContentRole() {
-        assertThat(reachable("ROLE_ADMIN")).containsExactlyInAnyOrder(
-                "ROLE_ADMIN", "ROLE_MODERATOR", "ROLE_SUPPORT", "ROLE_ANALYST",
-                "ROLE_SCHOLAR", "ROLE_RESEARCHER", "ROLE_USER");
-    }
-
-    @Test
-    void scholarInheritsResearcherAndUser() {
-        assertThat(reachable("ROLE_SCHOLAR"))
-                .containsExactlyInAnyOrder("ROLE_SCHOLAR", "ROLE_RESEARCHER", "ROLE_USER");
-    }
-
-    @Test
-    void staffRolesInheritUserButNotEachOther() {
-        for (String staff : new String[]{"ROLE_MODERATOR", "ROLE_SUPPORT", "ROLE_ANALYST"}) {
-            assertThat(reachable(staff)).containsExactlyInAnyOrder(staff, "ROLE_USER");
-        }
+    void adminReachesAdminAndUserOnly() {
+        assertThat(reachable("ROLE_ADMIN")).containsExactlyInAnyOrder("ROLE_ADMIN", "ROLE_USER");
     }
 
     @Test
     void plainUserReachesOnlyItself() {
         assertThat(reachable("ROLE_USER")).containsExactly("ROLE_USER");
+    }
+
+    @Test
+    void retiredRolesCarryNoAuthority() {
+        for (String retired : new String[]{"ROLE_SCHOLAR", "ROLE_RESEARCHER", "ROLE_MODERATOR", "ROLE_SUPPORT", "ROLE_ANALYST"}) {
+            assertThat(reachable(retired)).containsExactly(retired);   // reaches only itself — grants nothing
+        }
+    }
+
+    @Test
+    void theEnumHasExactlyTwoValues() {
+        assertThat(Role.values()).containsExactly(Role.USER, Role.ADMIN);
     }
 }

@@ -15,5 +15,15 @@ public enum SystemEventType {
     AVATAR_CHANGED,
     DISAPPEARING_CHANGED,
     PINNED,
-    OWNERSHIP_TRANSFERRED
+    OWNERSHIP_TRANSFERRED,
+    // ── v2 (docs/chat/CHAT_GROUPS.md §system messages) ──
+    MEMBER_JOINED,          // via invite link / accepted invitation / approved request
+    MEMBER_BANNED,
+    PERMISSIONS_CHANGED,    // permissions, slow mode, announcement mode, approval, history rule
+    INVITE_LINK_RESET,
+    UNPINNED,
+    // ── BF1: group events and meeting points (docs/chat/CHAT_GROUPS.md §events) ──
+    EVENT_CREATED,
+    EVENT_UPDATED,
+    EVENT_CANCELLED
 }

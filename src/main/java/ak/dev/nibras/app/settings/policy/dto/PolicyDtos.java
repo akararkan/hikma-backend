@@ -9,7 +9,8 @@ public final class PolicyDtos {
 
     public record AppConfigResponse(String minSupportedVersion,
                                     boolean forceUpdate,
-                                    String latestVersion) {}
+                                    String latestVersion,
+                                    boolean guestMode) {}
 
     public record PolicyDocResponse(String key,
                                     String version,

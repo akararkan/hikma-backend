@@ -71,6 +71,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class CassandraPostService {
 
+    /** Guest mode: tells the CDN and the guest projection that this changed (fire-and-forget, never throws). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.guest.events.GuestVisibilityChangedPublisher guestPurge;
+
+
+    private final PostTopicIndex postTopicIndex;
+    private final ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks;
     private final PostByIdRepository       postByIdRepo;
     private final PostByAuthorRepository   postByAuthorRepo;
     /**
@@ -85,9 +92,13 @@ public class CassandraPostService {
     private final FeedTimelineService      feedTimelineService;
     private final PostSearchService        postSearchService;
     private final CassandraSoundService    soundService;
+    /** Reels viewer: the immutable publish time and the sound a reel uses (docs/feed/REELS_VIEWER.md). */
+    private final org.springframework.beans.factory.ObjectProvider<ak.dev.nibras.app.feed.reels.viewer.ReelMetaStore> reelMeta;
     private final CassandraHashtagService  hashtagService;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
     private final UserActivityService      userActivityService;
+    /** Feed v2: reposts become friend-shared stories; a removed post retracts all its social context. */
+    private final ak.dev.nibras.app.feed.social.FeedSignals feedSignals;
 
     // Cascade-delete dependencies. Optional via @Autowired(required=false)
     // semantics is not used here — Spring will fail fast if any of these isn't
@@ -106,13 +117,44 @@ public class CassandraPostService {
     private final MediaByPostRepository      mediaByPostRepo;
     private final PostCounterRepository      postCounterRepo;
     private final NotificationRepository     notificationRepo;
+    /** Quarantine workflow: posts wait for their media to be approved (inert unless ENFORCE). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.PostPublicationGate mediaGate;
+    /** Create flow: per-post settings, cleaned up when the post is deleted. Absent in unit tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings;
+    /** Realtime (Redis → every instance's post SSE): tells open viewers a post was deleted. Absent in unit tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.realtime.PostRealtimePublisher realtimePublisher;
 
     /**
      * Create a post and persist it across every denormalized table that needs
      * a copy. The returned entity is the canonical posts_by_id row.
      */
     public PostByIdEntity createPost(CreatePostCommand cmd) {
-        UUID    id        = UUID.randomUUID();
+        return createPost(cmd, null);
+    }
+
+    /**
+     * Same as {@link #createPost(CreatePostCommand)} with an id chosen by the caller, so a retry after a crash is idempotent
+     * (Create flow, docs/create/CREATE_FLOW.md 10.6): when a live post with this id already exists, that post is returned
+     * (its feed rows are re-written with its own stored time, which are plain upserts) instead of a second one being created.
+     * A deleted post's id is never reused: the call then falls back to a fresh id.
+     */
+    public PostByIdEntity createPost(CreatePostCommand cmd, UUID fixedId) {
+        UUID chosen = fixedId;
+        if (fixedId != null) {
+            PostByIdEntity prior = postByIdRepo.findById(fixedId).orElse(null);
+            if (prior != null && !DELETED.equals(prior.getStatus())) {
+                log.info("[POST] {} already exists (a retry after an interrupted create): adopted, not created twice", fixedId);
+                repairFeedRows(prior);
+                return prior;
+            }
+            if (prior != null) chosen = null;          // a deleted post's id never comes back
+        }
+        final UUID id = chosen != null ? chosen : UUID.randomUUID();
+        // The topic is checked before anything is moderated or written.
+        Integer topicId = usableTopic(cmd.topicId());
         Instant now       = Instant.now();
         String  preview   = preview(cmd.textContent());
 
@@ -124,6 +166,10 @@ public class CassandraPostService {
                         .field("body", cmd.textContent())
                         .field("location", cmd.locationName())
                         .field("audio_track", cmd.audioTrackName()));
+
+        // Quarantine workflow (ENFORCE): media that is not approved yet keeps the post hidden and unpublished.
+        List<UUID> waitingMedia = mediaGate == null ? List.of() : mediaGate.unapproved(cmd.mediaIds());
+        boolean mediaHeld = !waitingMedia.isEmpty();
 
         // For reels, prefer the VIDEO-typed URL so feed rows always point to playable media.
         // For other post types, the first URL (typically the cover image) is correct.
@@ -139,7 +185,7 @@ public class CassandraPostService {
                 // "PUBLISHED" when moderation cleared it inline, otherwise
                 // "PENDING_REVIEW" — already hidden by PostHydrator.isServable,
                 // the single-post 404 gate, and GlobalSearchService.DEAD_STATUSES.
-                .status(moderation.postStatus())
+                .status(mediaHeld && !moderation.held() ? "PENDING_REVIEW" : moderation.postStatus())
                 .visibility(cmd.visibility())
                 .textContent(cmd.textContent())
                 .audioTrackUrl(cmd.audioTrackUrl())
@@ -153,10 +199,12 @@ public class CassandraPostService {
                 .mediaTypes(cmd.mediaTypes())
                 .mediaIds(cmd.mediaIds())
                 .thumbnailUrl(cmd.thumbnailUrl())
+                .topicId(topicId)
                 .createdAt(now)
                 .updatedAt(now)
                 .build();
         postByIdRepo.save(canonical);
+        postTopicIndex.add(canonical);
 
         // 2. profile feed entry
         postByAuthorRepo.save(PostByAuthorEntity.builder()
@@ -191,16 +239,45 @@ public class CassandraPostService {
         // writes) and kept synchronous so trending counts stay accurate.
         if (cmd.soundId() != null) {
             soundService.recordPostUsage(cmd.soundId(), id, cmd.authorId(), now);
+            if ("REEL".equals(cmd.postType())) {
+                try { reelMeta.ifAvailable(m -> m.recordSound(id, cmd.authorId(), cmd.soundId())); }
+                catch (Exception ex) { log.debug("[POST] reel sound not recorded for {}: {}", id, ex.getMessage()); }
+            }
         }
 
-        if (moderation.held()) {
-            log.debug("[POST] {} held for moderation ({}), publication deferred",
-                      id, moderation.status());
+        if (mediaHeld) {
+            mediaGate.registerWaits(id, waitingMedia);   // re-checks: an asset approved meanwhile publishes at once
+        }
+        if (moderation.held() || mediaHeld) {
+            log.debug("[POST] {} held for moderation ({}) / media {}, publication deferred",
+                      id, moderation.status(), mediaHeld ? "pending" : "clear");
             return canonical;
         }
 
         publishSideEffects(canonical, preview, coverMedia);
         return canonical;
+    }
+
+    /** The per-author and reel rows of a post, as idempotent upserts keyed on the post's own stored time. */
+    private void repairFeedRows(PostByIdEntity c) {
+        try {
+            String preview = preview(c.getTextContent());
+            String coverMedia = "REEL".equals(c.getPostType())
+                    ? firstVideoUrl(c.getMediaUrls(), c.getMediaTypes())
+                    : (c.getMediaUrls() == null || c.getMediaUrls().isEmpty() ? null : c.getMediaUrls().get(0));
+            postTopicIndex.add(c);
+            postByAuthorRepo.save(PostByAuthorEntity.builder()
+                    .authorId(c.getAuthorId()).createdAt(c.getCreatedAt()).postId(c.getId()).postType(c.getPostType())
+                    .visibility(c.getVisibility()).textPreview(preview).mediaUrl(coverMedia).build());
+            if ("REEL".equals(c.getPostType())) {
+                reelsByDayRepo.save(ReelsByDayEntity.builder()
+                        .dayBucket(c.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate().toString())
+                        .createdAt(c.getCreatedAt()).postId(c.getId()).authorId(c.getAuthorId())
+                        .textPreview(preview).mediaUrl(coverMedia).build());
+            }
+        } catch (RuntimeException e) {
+            log.warn("[POST] could not re-write the feed rows of adopted post {}: {}", c.getId(), e.getMessage());
+        }
     }
 
     /**
@@ -216,6 +293,12 @@ public class CassandraPostService {
         UUID authorId = post.getAuthorId();
         Instant createdAt = post.getCreatedAt();
 
+        // A reel's publish time is the moment it first became visible (inline or after moderation), never the upload.
+        if ("REEL".equalsIgnoreCase(post.getPostType())) {
+            try { reelMeta.ifAvailable(m -> m.markPublished(id, authorId, Instant.now())); }
+            catch (Exception ex) { log.debug("[POST] reel publish time not recorded for {}: {}", id, ex.getMessage()); }
+        }
+
         // 4. async fanout — never blocks the response
         feedTimelineService.fanoutAsync(id, authorId, createdAt, post.getPostType(),
                                        preview, coverMedia, post.getVisibility());
@@ -230,6 +313,12 @@ public class CassandraPostService {
         //    fan-out picks ContentType.REEL vs POST correctly.
         hashtagService.indexEntitiesForPost(id, authorId, post.getPostType(),
                                             post.getTextContent(), createdAt, coverMedia);
+
+        // 7. a repost is a share of the ORIGINAL post: friends of the reposter see "X shared this"
+        if (post.getSharedPostId() != null) {
+            feedSignals.shared(authorId, post.getSharedPostId(),
+                    post.getTextContent() != null && !post.getTextContent().isBlank());
+        }
 
         // 8. record on the author's activity feed.
         try {
@@ -250,6 +339,27 @@ public class CassandraPostService {
             if ("VIDEO".equalsIgnoreCase(types.get(i))) return urls.get(i);
         }
         return urls.isEmpty() ? null : urls.get(0);
+    }
+
+    /** Status of a soft-deleted post. */
+    public static final String DELETED = "DELETED";
+    /** Status of a post an admin took down (AdminContentService). */
+    static final String REMOVED = "REMOVED";
+
+    /** A {@link ak.dev.nibras.app.post.enums.PostVisibility} name (any case), or 400 INVALID_VISIBILITY. */
+    private static String validVisibility(String raw) {
+        try {
+            return ak.dev.nibras.app.post.enums.PostVisibility.valueOf(raw.trim().toUpperCase(java.util.Locale.ROOT)).name();
+        } catch (IllegalArgumentException unknown) {
+            throw new ak.dev.nibras.app.common.exception.BadRequestException(
+                    "Visibility must be PUBLIC, FOLLOWERS_ONLY or ONLY_ME.", "INVALID_VISIBILITY");
+        }
+    }
+
+    /** {@code null} stays null; anything else must be an approved, public, live topic (400 otherwise). */
+    private Integer usableTopic(Integer topicId) {
+        if (topicId == null) return null;
+        return topicLinks.validate(List.of(topicId)).get(0);
     }
 
     public PostByIdEntity getById(UUID postId) {
@@ -282,10 +392,13 @@ public class CassandraPostService {
      */
     public PostByIdEntity editPost(UUID postId, UUID actorId, EditPostCommand cmd) {
         PostByIdEntity existing = postByIdRepo.findById(postId).orElse(null);
-        if (existing == null) return null;
-        if (!actorId.equals(existing.getAuthorId())) {
-            throw new SecurityException(PostMessages.NOT_AUTHOR_MSG);
+        // An admin-REMOVED post is refused like a deleted one (404): an edit must never move it out of REMOVED — a
+        // borderline re-moderation would otherwise set PENDING_REVIEW, and an approval would then publish it.
+        if (existing == null || DELETED.equals(existing.getStatus()) || REMOVED.equalsIgnoreCase(existing.getStatus())) {
+            return null;
         }
+        // EDIT is the author's alone — an ADMIN moderates (admin takedown) but never edits (RBAC policy).
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.requireEdit(actorId, existing.getAuthorId());
 
         boolean changed = false;
         String previousText = existing.getTextContent();
@@ -301,8 +414,9 @@ public class CassandraPostService {
             textChanged = true;
             changedFields.add("textContent");
         }
-        if (cmd.visibility()  != null && !cmd.visibility().equals(existing.getVisibility())) {
-            existing.setVisibility(cmd.visibility());   changed = true; changedFields.add("visibility");
+        String visibility = cmd.visibility() == null ? null : validVisibility(cmd.visibility());
+        if (visibility != null && !visibility.equals(existing.getVisibility())) {
+            existing.setVisibility(visibility);   changed = true; changedFields.add("visibility");
         }
         if (cmd.mediaUrls()   != null) {
             existing.setMediaUrls(cmd.mediaUrls());     changed = true; changedFields.add("mediaUrls");
@@ -315,6 +429,15 @@ public class CassandraPostService {
         if (cmd.locationName()   != null) { existing.setLocationName(cmd.locationName());     changed = true; changedFields.add("locationName"); }
         if (cmd.locationLat()    != null) { existing.setLocationLat(cmd.locationLat());       changed = true; changedFields.add("locationLat"); }
         if (cmd.locationLng()    != null) { existing.setLocationLng(cmd.locationLng());       changed = true; changedFields.add("locationLng"); }
+        Integer previousTopic = existing.getTopicId();
+        if (Boolean.TRUE.equals(cmd.clearTopic()) || (cmd.topicId() != null && !cmd.topicId().equals(previousTopic))) {
+            Integer next = Boolean.TRUE.equals(cmd.clearTopic()) ? null : usableTopic(cmd.topicId());
+            existing.setTopicId(next);
+            postTopicIndex.remove(previousTopic, existing.getCreatedAt(), postId);
+            postTopicIndex.add(existing);
+            changed = true;
+            changedFields.add("topicId");
+        }
 
         if (!changed) {
             log.info("[POST] edit {} no-op (author={}) — request had no recognised fields", postId, actorId);
@@ -325,6 +448,8 @@ public class CassandraPostService {
         // a visibility-only PATCH has nothing new to score.
         boolean heldByEdit = false;
         boolean wasPublished = "PUBLISHED".equalsIgnoreCase(existing.getStatus());
+        // Quarantine workflow: a post already waiting for its media must not be released by a text edit that clears.
+        boolean mediaWaitsPending = mediaGate != null && mediaGate.hasWaits(postId);
         if (textChanged || cmd.locationName() != null || cmd.audioTrackName() != null) {
             ModerationOutcome moderation = contentModeration.submitOrThrow(
                     ModerationSubmission.of(ModeratedEntityType.POST, postId.toString(),
@@ -336,15 +461,36 @@ public class CassandraPostService {
                 heldByEdit = true;
                 existing.setStatus(moderation.postStatus());
                 log.info("[POST] edit {} re-entered moderation ({})", postId, moderation.status());
-            } else if ("REJECTED".equals(existing.getStatus())
-                    || "PENDING_REVIEW".equals(existing.getStatus())) {
+            } else if (!mediaWaitsPending && ("REJECTED".equals(existing.getStatus())
+                    || "PENDING_REVIEW".equals(existing.getStatus()))) {
                 // The edit cleared and the post was previously held — release it.
                 existing.setStatus("PUBLISHED");
             }
         }
 
+        // Quarantine workflow (ENFORCE): an edit that adds or swaps media is held exactly like a new post — the post is
+        // hidden again while any of its CURRENT media is unapproved, and re-published (edit side effects only) when the
+        // last one clears. Inert unless the workflow is enforcing.
+        List<UUID> editWaiting = List.of();
+        boolean mediaHeldByEdit = false;
+        boolean touchWaits = false;
+        if (mediaGate != null && cmd.mediaUrls() != null) {
+            editWaiting = mediaGate.unapprovedUrls(cmd.mediaUrls());
+            mediaHeldByEdit = !editWaiting.isEmpty();
+            touchWaits = mediaHeldByEdit || mediaWaitsPending;
+            if (mediaHeldByEdit && "PUBLISHED".equalsIgnoreCase(existing.getStatus())) {
+                existing.setStatus("PENDING_REVIEW");
+                log.info("[POST] edit {} added unapproved media {} — post hidden until it is approved", postId, editWaiting);
+            }
+        }
+
         existing.setUpdatedAt(Instant.now());
         postByIdRepo.save(existing);
+        // Any saved edit can change what a guest may see (audience, caption, held status, media): always refresh the projection.
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+        if (touchWaits) {
+            mediaGate.replaceWaits(postId, editWaiting, wasPublished);
+        }
 
         // Best-effort mirror onto the profile-feed denorm row. We don't have
         // a primary-key-aware updateRow on posts_by_author — re-save with the
@@ -385,6 +531,21 @@ public class CassandraPostService {
                 }
             }
             log.info("[POST] edit {} held ({}), publication deferred", postId, existing.getStatus());
+            return existing;
+        }
+        if (mediaHeldByEdit) {
+            // Same withdrawal as a held text edit: the post leaves search and the tag feeds until its media is approved.
+            if (wasPublished) {
+                try {
+                    hashtagService.clearEntitiesForPost(postId, previousText, existing.getCreatedAt());
+                } catch (Exception e) {
+                    log.warn("[POST] tag withdrawal failed for media-held edit {}: {}", postId, e.getMessage());
+                }
+                try { postSearchService.deleteAsync(postId); } catch (Exception e) {
+                    log.warn("[POST] de-index failed for media-held edit {}: {}", postId, e.getMessage());
+                }
+            }
+            log.info("[POST] edit {} held for media approval, publication deferred", postId);
             return existing;
         }
 
@@ -449,14 +610,16 @@ public class CassandraPostService {
      *   <li>reactions_by_post / views_by_post / shares_by_post / media_by_post
      *       partition deletes</li>
      *   <li>post_counters row delete</li>
-     *   <li>posts_by_author profile-feed row + posts_by_id canonical row</li>
+     *   <li>posts_by_author profile-feed row; the posts_by_id canonical row is
+     *       kept with status {@code DELETED} (soft delete — see below)</li>
      *   <li>Elasticsearch index entry, hashtag fan-out, Postgres notifications</li>
      * </ol>
      * The user-partitioned tables {@code reactions_by_user} and the per-author
      * feed_by_user rows aren't swept here — they're partitioned by user, so a
      * server-side cleanup would need to walk every user. They expire naturally
      * (feed via TTL; reactions_by_user is fine to leave a dangling row because
-     * read paths join through posts_by_id and skip the missing parent).</p>
+     * read paths join through posts_by_id and skip any parent that is not
+     * PUBLISHED).</p>
      */
     public boolean deletePost(UUID postId) {
         PostByIdEntity canonical = postByIdRepo.findById(postId).orElse(null);
@@ -476,14 +639,51 @@ public class CassandraPostService {
                 log.warn("[POST] profile-feed cleanup failed for {}: {}", postId, e.getMessage());
             }
         }
-        postByIdRepo.deleteById(postId);
+        // Soft delete: the record stays — status DELETED, hidden from every
+        // read path except the admin point read — so reports, moderation history
+        // and legal holds that point at this post still resolve. Its comments,
+        // reactions, saves and media are removed below, as before.
+        canonical.setStatus(DELETED);
+        canonical.setUpdatedAt(java.time.Instant.now());
+        postByIdRepo.save(canonical);
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
+        postTopicIndex.remove(canonical.getTopicId(), canonical.getCreatedAt(), postId);
+        feedSignals.postRemoved(postId);
         try { postSearchService.deleteAsync(postId); }
         catch (Exception e) { log.warn("[POST] ES delete failed for {}: {}", postId, e.getMessage()); }
+        // Create flow: the creator's per-post choices and any cached watermarked download copies go with the post.
+        if (postSettings != null) {
+            try { postSettings.delete(postId); }
+            catch (Exception e) { log.debug("[POST] settings cleanup skipped for {}: {}", postId, e.getMessage()); }
+        }
+
+        // Reels: the reel_meta row outlives a delete made through the posts endpoint, and its owner can no longer
+        // unpin it (the reel is unavailable), so a kept pin would hold one of their pin slots for good.
+        if ("REEL".equalsIgnoreCase(canonical.getPostType()) && reelMeta != null) {
+            try {
+                reelMeta.ifAvailable(m -> m.one(postId).filter(meta -> meta.pinnedAt() != null)
+                        .ifPresent(meta -> m.setPinned(postId, meta.authorId(), false)));
+            } catch (Exception e) {
+                log.debug("[POST] reel unpin skipped for {}: {}", postId, e.getMessage());
+            }
+        }
+        // Realtime: open viewers (the reel pager drops the reel) learn of the delete. Best-effort — never fails it.
+        if (realtimePublisher != null) {
+            try {
+                realtimePublisher.publish(postId, ak.dev.nibras.app.post.realtime.PostRealtimeEvent.builder()
+                        .eventType(ak.dev.nibras.app.post.realtime.PostRealtimeEventType.POST_DELETED)
+                        .postId(postId)
+                        .actorId(canonical.getAuthorId())
+                        .build());
+            } catch (Exception e) {
+                log.debug("[POST] POST_DELETED broadcast failed for {}: {}", postId, e.getMessage());
+            }
+        }
 
         final PostByIdEntity snapshot = canonical;
         taskExecutor.execute(() -> cascadeDelete(postId, snapshot));
 
-        log.info("[POST] hard-deleted {} (author={}); cascade running async",
+        log.info("[POST] soft-deleted {} (author={}); cascade running async",
                 postId, canonical.getAuthorId());
         return true;
     }
@@ -626,6 +826,8 @@ public class CassandraPostService {
             UUID authorId,
             String postType,
             String visibility,
+            /** The text. {@code body} (the v1 contract name), {@code text} and {@code content} are accepted too. */
+            @com.fasterxml.jackson.annotation.JsonAlias({"body", "text", "content"})
             String textContent,
             String audioTrackUrl,
             String audioTrackName,
@@ -644,7 +846,9 @@ public class CassandraPostService {
             String thumbnailUrl,
             /** Optional — when set, this post is registered as a use of the
              *  sound library entry, incrementing its use_count. */
-            UUID   soundId
+            UUID   soundId,
+            /** Optional — the topic the post is filed under ({@code topics.id}). */
+            Integer topicId
     ) {}
 
     /**
@@ -668,6 +872,10 @@ public class CassandraPostService {
             Double locationLng,
             @com.fasterxml.jackson.annotation.JsonAlias({"media", "images"})
             List<String> mediaUrls,
-            List<String> mediaTypes
+            List<String> mediaTypes,
+            /** Move the post to another topic. */
+            Integer topicId,
+            /** {@code true}: take the post out of its topic. */
+            Boolean clearTopic
     ) {}
 }

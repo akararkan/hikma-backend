@@ -13,4 +13,7 @@ public class CreateInviteLinkRequest {
 
     @Positive(message = ChatMessages.VAL_MAX_USES_POSITIVE)
     private Integer maxUses;
+
+    /** Joining through THIS link needs an admin's approval (a join request is created instead of joining). */
+    private Boolean requiresApproval;
 }

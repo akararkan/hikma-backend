@@ -81,6 +81,26 @@ public class CassandraNotificationService {
     private final NotificationEmailFormatter   emailFormatter;
     private final PushNotifier                 pushNotifier;
 
+    // ── Suggestions brief §6: the bundled follow_back push (optional: absent ⇒ the usual follower push) ──
+    private org.springframework.beans.factory.ObjectProvider<ak.dev.nibras.app.suggestions.service.FollowBackNotifier> followBack;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setFollowBack(org.springframework.beans.factory.ObjectProvider<ak.dev.nibras.app.suggestions.service.FollowBackNotifier> followBack) {
+        this.followBack = followBack;
+    }
+
+    // ── Notifications v2 collaborators (optional: absent ⇒ exactly the pre-v2 behaviour) ──
+    private ak.dev.nibras.app.notify.NotificationPolicyService policy;
+    private ak.dev.nibras.app.notify.NotificationSeenStore     seenStore;
+    private ak.dev.nibras.app.notify.NotificationActorTrail    actorTrail;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setV2(ak.dev.nibras.app.notify.NotificationPolicyService policy,
+                      ak.dev.nibras.app.notify.NotificationSeenStore seenStore,
+                      ak.dev.nibras.app.notify.NotificationActorTrail actorTrail) {
+        this.policy = policy; this.seenStore = seenStore; this.actorTrail = actorTrail;
+    }
+
     public record DeliverRequest(
             UUID             userId,         // recipient
             NotificationKind kind,
@@ -152,10 +172,33 @@ public class CassandraNotificationService {
         if (req.userId() == null || req.kind() == null) return Optional.empty();
         if (suppressed(req))                            return Optional.empty();
 
-        Optional<UUID> delivered = req.kind().aggregable() && req.groupKey() != null
-                ? aggregateInto(req)
-                : insertFresh(req);
-        delivered.ifPresent(id -> maybeSendPush(req));
+        boolean aggregating = req.kind().aggregable() && req.groupKey() != null;
+        boolean windowOpen = aggregating && activeGroupRepo.find(req.userId(), req.groupKey()).isPresent();
+
+        // v2: the ordered rules of brief §3.3 (settings, mutes, visibility, quiet hours, caps, cool-down, duplicates).
+        ak.dev.nibras.app.notify.NotificationPolicyService.Verdict verdict = null;
+        try { verdict = policy == null ? null : policy.evaluate(req, windowOpen); }
+        catch (Exception e) { log.debug("[NOTIF] policy skipped: {}", e.getMessage()); }
+        if (verdict != null && !verdict.outcome().createInbox()) {
+            log.debug("[NOTIF] {} → {} dropped: {}", req.kind(), req.userId(), verdict.outcome().reason());
+            return Optional.empty();
+        }
+
+        Optional<UUID> delivered = aggregating ? aggregateInto(req) : insertFresh(req);
+        final var v = verdict;
+        delivered.ifPresent(id -> {
+            if (actorTrail != null) actorTrail.push(id, req.actorId());
+            if (followBackTakesPush(req)) return;                                // bundled later; the inbox row stays
+            if (v == null) { maybeSendPush(req); return; }                       // v2 off: legacy path, unchanged
+            if (windowOpen && seenStore != null) {                               // a row that got a new actor is unseen again
+                try { seenStore.clear(req.userId(), id); } catch (Exception ignored) { /* cosmetic */ }
+            }
+            var mode = v.outcome().push();
+            if (mode == ak.dev.nibras.app.notify.NotificationDecision.PushMode.NOW
+                    || mode == ak.dev.nibras.app.notify.NotificationDecision.PushMode.NOW_SILENT) {
+                maybeSendPushV2(req, id, v, mode == ak.dev.nibras.app.notify.NotificationDecision.PushMode.NOW_SILENT);
+            }
+        });
         return delivered;
     }
 
@@ -438,12 +481,53 @@ public class CassandraNotificationService {
      * prunes tokens the provider reports as unregistered. Runs after the row is
      * persisted so the badge counter read is already up to date.
      */
+    /** A new follower you do not follow: the suggestions notifier bundles the push (10 minutes, quiet hours). */
+    private boolean followBackTakesPush(DeliverRequest req) {
+        if (req.kind() != NotificationKind.NEW_FOLLOWER || req.actorId() == null || followBack == null) return false;
+        try {
+            var n = followBack.getIfAvailable();
+            return n != null && n.takeOver(req.userId(), req.actorId());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void maybeSendPush(DeliverRequest req) {
         try {
             pushNotifier.deliver(req.userId(), req.kind(), req.title(), req.body(),
                     req.resourceType(), req.resourceId(), unreadCountFor(req.userId()));
         } catch (Exception e) {
             log.debug("[NOTIF] push handoff skipped: {}", e.getMessage());
+        }
+    }
+
+    private void maybeSendPushV2(DeliverRequest req, UUID notificationId,
+                                 ak.dev.nibras.app.notify.NotificationPolicyService.Verdict v, boolean silent) {
+        try {
+            String actorName = null;
+            if (req.actorId() != null) {
+                actorName = userRepo.findActiveById(req.actorId())
+                        .map(u -> u.getFullName() == null || u.getFullName().isBlank() ? "@" + u.getUsername() : u.getFullName()).orElse(null);
+            }
+            long count = currentAggregateCount(req.userId(), null, notificationId, req);
+            var job = new PushNotifier.V2Job(req.userId(), req.kind(), v.type(), notificationId, req.groupKey(),
+                    req.title(), req.body(), req.resourceType(), req.resourceId(), actorName, count,
+                    v.settings().previewMode(), silent, unreadCountFor(req.userId()));
+            pushNotifier.deliverV2(job, sent -> { if (Boolean.TRUE.equals(sent)) policy.pushSent(req.userId(), v.type(), req.groupKey()); });
+        } catch (Exception e) {
+            log.debug("[NOTIF] push v2 handoff skipped: {}", e.getMessage());
+        }
+    }
+
+    /** Aggregate count of the row a push is about (1 when unknown): used for "Aryan and 4 others". */
+    private long currentAggregateCount(UUID userId, Instant createdAt, UUID notificationId, DeliverRequest req) {
+        try {
+            return lookupRepo.findById(notificationId)
+                    .map(m -> notificationRepo.findRow(m.getUserId(), m.getCreatedAt(), notificationId)
+                            .map(r -> r.getAggregateCount() == null ? 1L : r.getAggregateCount()).orElse(1L))
+                    .orElse(1L);
+        } catch (Exception e) {
+            return 1L;
         }
     }
 
@@ -475,6 +559,7 @@ public class CassandraNotificationService {
             p.put("resourceId",     n.getResourceId()   == null ? null : n.getResourceId().toString());
             p.put("groupKey",       n.getGroupKey());
             p.put("createdAt",      n.getCreatedAt().toString());
+            addV2Fields(p, n.getType(), n.getResourceType(), n.getResourceId(), n.getAggregateCount());
             // {event, data} envelope — NotificationRedisSubscriber routes on
             // "event" and forwards "data" as the SSE payload. Publishing the
             // flat map would arrive as a notification event with data=null.
@@ -483,6 +568,18 @@ public class CassandraNotificationService {
         } catch (Exception e) {
             log.debug("[NOTIF] realtime publish skipped: {}", e.getMessage());
         }
+    }
+
+    /** Additive v2 fields on the SSE `notification` payload (contract §2.4); the legacy keys stay as they were. */
+    private static void addV2Fields(Map<String, Object> p, String kind, String resourceType, UUID resourceId, Long count) {
+        var cat = ak.dev.nibras.app.notify.NotificationCatalogue.forKind(kind);
+        p.put("typeKey", cat.key());
+        p.put("priority", cat.priority().name());
+        p.put("route", ak.dev.nibras.app.notify.NotificationRoutes.of(kind, resourceType, resourceId));
+        p.put("targetType", ak.dev.nibras.app.notify.NotificationRoutes.targetTypeOf(resourceType));
+        p.put("targetId", resourceId == null ? null : resourceId.toString());
+        p.put("actorCount", count == null ? 1L : count);
+        p.put("seen", Boolean.FALSE);
     }
 
     private void publishRealtimeCoalesce(DeliverRequest req, NotifActiveGroupEntity head, long newCount) {
@@ -497,6 +594,7 @@ public class CassandraNotificationService {
             p.put("resourceId",     req.resourceId() == null ? null : req.resourceId().toString());
             p.put("groupKey",       req.groupKey());
             p.put("coalesced",      Boolean.TRUE);
+            addV2Fields(p, req.kind().name(), req.resourceType(), req.resourceId(), newCount);
             redis.convertAndSend(REDIS_CHANNEL_PREFIX + req.userId(),
                     objectMapper.writeValueAsString(Map.of("event", "notification", "data", p)));
         } catch (Exception e) {

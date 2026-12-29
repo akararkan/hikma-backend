@@ -1,0 +1,269 @@
+databaseChangeLog:
+  # Tag & Search engine (docs/search/TAG_SEARCH.md). Additive only. pg_trgm / unaccent already exist (001); pgvector is NOT
+  # installed in this database, so no vector column is created (the semantic layer is a documented stub).
+  # Content ids are UUIDs (posts live in Cassandra under UUID keys), not the spec's illustrative BIGINTs.
+  - changeSet:
+      id: 019-tag-search
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS tags (
+                id              bigserial PRIMARY KEY,
+                canonical_key   text NOT NULL,
+                loose_key       text NOT NULL,
+                display_name    text NOT NULL,
+                kind            text NOT NULL DEFAULT 'USER',
+                language        text,
+                script          text,
+                status          text NOT NULL DEFAULT 'ACTIVE',
+                merged_into     bigint REFERENCES tags(id),
+                topic_id        integer,
+                description     jsonb,
+                created_at      timestamptz NOT NULL DEFAULT now(),
+                updated_at      timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT uq_tags_canonical UNIQUE (canonical_key),
+                CONSTRAINT ck_tags_kind CHECK (kind IN ('USER','AUTO','TOPIC','PLACE')),
+                CONSTRAINT ck_tags_status CHECK (status IN ('ACTIVE','PENDING_REVIEW','RESTRICTED','HIDDEN','BANNED'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_tags_loose ON tags (loose_key);
+              CREATE INDEX IF NOT EXISTS idx_tags_status ON tags (status);
+              CREATE INDEX IF NOT EXISTS idx_tags_trgm ON tags USING gin (canonical_key gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_tags_merged ON tags (merged_into) WHERE merged_into IS NOT NULL;
+
+              CREATE TABLE IF NOT EXISTS tag_aliases (
+                alias_key    text PRIMARY KEY,
+                tag_id       bigint NOT NULL REFERENCES tags(id),
+                alias_kind   text NOT NULL,
+                approved     boolean NOT NULL DEFAULT false,
+                proposed_by  text NOT NULL DEFAULT 'SYSTEM',
+                created_at   timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_tag_aliases_tag ON tag_aliases (tag_id);
+              CREATE INDEX IF NOT EXISTS idx_tag_aliases_pending ON tag_aliases (created_at) WHERE approved = false;
+
+              CREATE TABLE IF NOT EXISTS content_tags (
+                content_type text   NOT NULL,
+                content_id   uuid   NOT NULL,
+                tag_id       bigint NOT NULL REFERENCES tags(id),
+                position     smallint NOT NULL,
+                source       text   NOT NULL DEFAULT 'AUTHOR',
+                confidence   numeric(4,3),
+                created_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (content_type, content_id, tag_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_content_tags_tag ON content_tags (tag_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_content_tags_content ON content_tags (content_id);
+
+              CREATE TABLE IF NOT EXISTS search_documents (
+                content_type     text   NOT NULL,
+                content_id       uuid   NOT NULL,
+                author_id        uuid   NOT NULL,
+                version          bigint NOT NULL,
+                post_type        text,
+                language         text,
+                language_conf    numeric(4,3),
+                caption_text     text,
+                tags_text        text,
+                ocr_text         text,
+                asr_text         text,
+                alt_text         text,
+                place_text       text,
+                tsv_strict       tsvector,
+                tsv_loose        tsvector,
+                visibility       text   NOT NULL,
+                moderation_state text   NOT NULL,
+                published_at     timestamptz NOT NULL,
+                thumbnail_url    text,
+                duration_sec     integer,
+                quality_score    numeric(5,4),
+                spam_score       numeric(5,4) NOT NULL DEFAULT 0,
+                spam_reasons     text,
+                dup_key          text,
+                enrichment_state jsonb NOT NULL DEFAULT '{}'::jsonb,
+                indexed_at       timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (content_type, content_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_sd_tsv_strict ON search_documents USING gin (tsv_strict);
+              CREATE INDEX IF NOT EXISTS idx_sd_tsv_loose ON search_documents USING gin (tsv_loose);
+              CREATE INDEX IF NOT EXISTS idx_sd_author ON search_documents (author_id);
+              CREATE INDEX IF NOT EXISTS idx_sd_published ON search_documents (published_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_sd_dup ON search_documents (dup_key) WHERE dup_key IS NOT NULL;
+
+              CREATE TABLE IF NOT EXISTS search_vocab (
+                term text PRIMARY KEY,
+                df   integer NOT NULL DEFAULT 1
+              );
+              CREATE INDEX IF NOT EXISTS idx_search_vocab_trgm ON search_vocab USING gin (term gin_trgm_ops);
+
+              CREATE TABLE IF NOT EXISTS search_enrichment (
+                content_type text NOT NULL,
+                content_id   uuid NOT NULL,
+                layer        text NOT NULL,
+                state        text NOT NULL DEFAULT 'PENDING',
+                body         text,
+                confidence   numeric(4,3),
+                language     text,
+                attempts     integer NOT NULL DEFAULT 0,
+                error        text,
+                updated_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (content_type, content_id, layer),
+                CONSTRAINT ck_se_layer CHECK (layer IN ('LANGUAGE','OCR','ASR','EMBED','AUTOTAG')),
+                CONSTRAINT ck_se_state CHECK (state IN ('PENDING','DONE','SKIPPED_LOW_QUALITY','FAILED'))
+              );
+
+              CREATE TABLE IF NOT EXISTS tag_stats_hourly (
+                tag_id           bigint NOT NULL REFERENCES tags(id),
+                bucket           timestamptz NOT NULL,
+                region           text NOT NULL DEFAULT 'ALL',
+                language         text NOT NULL DEFAULT 'ALL',
+                new_posts        integer NOT NULL DEFAULT 0,
+                distinct_authors integer NOT NULL DEFAULT 0,
+                distinct_viewers integer NOT NULL DEFAULT 0,
+                searches         integer NOT NULL DEFAULT 0,
+                PRIMARY KEY (tag_id, bucket, region, language)
+              );
+
+              CREATE TABLE IF NOT EXISTS trending_tags (
+                tag_id       bigint NOT NULL REFERENCES tags(id),
+                region       text NOT NULL DEFAULT 'ALL',
+                language     text NOT NULL DEFAULT 'ALL',
+                score        double precision NOT NULL,
+                posts_recent integer NOT NULL,
+                authors_recent integer NOT NULL,
+                state        text NOT NULL DEFAULT 'AUTO',
+                hold_reason  text,
+                computed_at  timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (tag_id, region, language),
+                CONSTRAINT ck_trending_state CHECK (state IN ('AUTO','HELD','PINNED','SUPPRESSED'))
+              );
+
+              CREATE TABLE IF NOT EXISTS search_query_log (
+                id            bigserial PRIMARY KEY,
+                user_hash     text,
+                query_norm    text NOT NULL,
+                query_cluster text,
+                language      text,
+                intent        text,
+                result_count  integer,
+                zero_result   boolean NOT NULL DEFAULT false,
+                created_at    timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_sql_created ON search_query_log (created_at);
+              CREATE INDEX IF NOT EXISTS idx_sql_cluster ON search_query_log (query_cluster);
+
+              CREATE TABLE IF NOT EXISTS search_feedback (
+                id            bigserial PRIMARY KEY,
+                query_log_id  bigint REFERENCES search_query_log(id) ON DELETE CASCADE,
+                query_cluster text,
+                content_type  text NOT NULL,
+                content_id    uuid NOT NULL,
+                position      smallint NOT NULL,
+                event         text NOT NULL,
+                dwell_ms      integer,
+                created_at    timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_sf_event CHECK (event IN ('IMPRESSION','CLICK','WATCH_COMPLETE','SAVE','SHARE','FOLLOW'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_sf_cluster_content ON search_feedback (query_cluster, content_id);
+              CREATE INDEX IF NOT EXISTS idx_sf_content ON search_feedback (content_id, event);
+              CREATE INDEX IF NOT EXISTS idx_sf_created ON search_feedback (created_at);
+
+              CREATE TABLE IF NOT EXISTS user_search_history (
+                user_id    uuid NOT NULL,
+                query_text text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, query_text)
+              );
+              CREATE INDEX IF NOT EXISTS idx_ush_user_time ON user_search_history (user_id, created_at DESC);
+
+              CREATE TABLE IF NOT EXISTS user_search_settings (
+                user_id                 uuid PRIMARY KEY,
+                history_enabled         boolean NOT NULL DEFAULT true,
+                personalization_enabled boolean NOT NULL DEFAULT true,
+                hidden_from_search      boolean NOT NULL DEFAULT false,
+                updated_at              timestamptz NOT NULL DEFAULT now()
+              );
+
+              CREATE TABLE IF NOT EXISTS suggestion_terms (
+                term_type    text NOT NULL,
+                term_key     text NOT NULL,
+                term_display text NOT NULL,
+                language     text,
+                popularity   numeric(12,4) NOT NULL DEFAULT 0,
+                distinct_users integer NOT NULL DEFAULT 0,
+                eligible     boolean NOT NULL DEFAULT true,
+                updated_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (term_type, term_key),
+                CONSTRAINT ck_st_type CHECK (term_type IN ('TAG','PERSON','QUERY'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_suggest_trgm ON suggestion_terms USING gin (term_key gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_suggest_prefix ON suggestion_terms (term_type, term_key text_pattern_ops);
+
+              CREATE TABLE IF NOT EXISTS search_people (
+                user_id      uuid PRIMARY KEY,
+                username     text NOT NULL,
+                display_name text,
+                handle_key   text NOT NULL,
+                name_strict  text,
+                name_loose   text,
+                searchable   boolean NOT NULL DEFAULT true,
+                updated_at   timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_sp_handle_trgm ON search_people USING gin (handle_key gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_sp_name_trgm ON search_people USING gin (name_loose gin_trgm_ops);
+              CREATE INDEX IF NOT EXISTS idx_sp_handle_prefix ON search_people (handle_key text_pattern_ops);
+
+              CREATE TABLE IF NOT EXISTS tag_follows (
+                user_id    uuid NOT NULL,
+                tag_id     bigint NOT NULL REFERENCES tags(id),
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, tag_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_tag_follows_tag ON tag_follows (tag_id);
+
+              CREATE TABLE IF NOT EXISTS search_judgments (
+                id           bigserial PRIMARY KEY,
+                query_text   text NOT NULL,
+                language     text NOT NULL,
+                content_type text NOT NULL,
+                content_id   uuid NOT NULL,
+                grade        smallint NOT NULL,
+                judged_by    text NOT NULL,
+                synthetic    boolean NOT NULL DEFAULT false,
+                created_at   timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_sj_grade CHECK (grade BETWEEN 0 AND 3)
+              );
+
+              CREATE TABLE IF NOT EXISTS tag_admin_audit (
+                id         bigserial PRIMARY KEY,
+                tag_id     bigint REFERENCES tags(id),
+                admin_id   uuid NOT NULL,
+                action     text NOT NULL,
+                details    jsonb,
+                created_at timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_tag_audit_tag ON tag_admin_audit (tag_id, created_at DESC);
+
+              CREATE TABLE IF NOT EXISTS search_reindex_state (
+                id         text PRIMARY KEY,
+                cursor     text,
+                processed  bigint NOT NULL DEFAULT 0,
+                state      text NOT NULL DEFAULT 'IDLE',
+                started_at timestamptz,
+                updated_at timestamptz NOT NULL DEFAULT now()
+              );
+
+              CREATE TABLE IF NOT EXISTS search_sensitive_terms (
+                term_key    text PRIMARY KEY,
+                support_key text NOT NULL DEFAULT 'support.default',
+                created_at  timestamptz NOT NULL DEFAULT now()
+              );
+      rollback:
+        - sql:
+            sql: >
+              DROP TABLE IF EXISTS search_sensitive_terms, search_reindex_state, tag_admin_audit, search_judgments, tag_follows,
+              search_people, suggestion_terms, user_search_settings, user_search_history, search_feedback, search_query_log,
+              trending_tags, tag_stats_hourly, search_enrichment, search_vocab, search_documents, content_tags, tag_aliases, tags CASCADE;

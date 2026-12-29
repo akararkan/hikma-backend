@@ -136,6 +136,34 @@ public interface QuestionAnswerRepository extends JdbcRepo<QuestionAnswer, UUID>
                      AND r.restricted_id = a.author_id))
         """;
 
+    /** Sorted pages (QNA_V2 §2): {@code top} = most helpful first (reactions, then oldest), {@code newest}. */
+    default Page<QuestionAnswer> findVisibleTopLevelAnswers(UUID questionId, UUID requesterId,
+                                                            List<UUID> blockedIds, Pageable pageable, String sort) {
+        UUID[] blocked = Sql.uuids(blockedIds);
+        String s = sort == null ? "top" : sort.trim().toLowerCase(java.util.Locale.ROOT);
+        List<QuestionAnswer> rows = switch (s) {
+            case "newest" -> findVisibleTopLevelAnswerRowsNewest(questionId, requesterId, blocked,
+                    Paging.limit(pageable), Paging.offset(pageable));
+            case "oldest" -> findVisibleTopLevelAnswerRows(questionId, requesterId, blocked,
+                    Paging.limit(pageable), Paging.offset(pageable));
+            default -> findVisibleTopLevelAnswerRowsTop(questionId, requesterId, blocked,
+                    Paging.limit(pageable), Paging.offset(pageable));
+        };
+        return Paging.of(pageable, rows, () -> countVisibleTopLevelAnswers(questionId, requesterId, blocked));
+    }
+
+    @Query("SELECT a.* " + VISIBLE_TOP_LEVEL + " ORDER BY a.reaction_count DESC, a.created_at ASC LIMIT :limit OFFSET :offset")
+    List<QuestionAnswer> findVisibleTopLevelAnswerRowsTop(@Param("questionId") UUID questionId,
+                                                          @Param("requesterId") UUID requesterId,
+                                                          @Param("blockedIds") UUID[] blockedIds,
+                                                          @Param("limit") int limit, @Param("offset") long offset);
+
+    @Query("SELECT a.* " + VISIBLE_TOP_LEVEL + " ORDER BY a.created_at DESC LIMIT :limit OFFSET :offset")
+    List<QuestionAnswer> findVisibleTopLevelAnswerRowsNewest(@Param("questionId") UUID questionId,
+                                                             @Param("requesterId") UUID requesterId,
+                                                             @Param("blockedIds") UUID[] blockedIds,
+                                                             @Param("limit") int limit, @Param("offset") long offset);
+
     @Query("SELECT a.* " + VISIBLE_TOP_LEVEL + " ORDER BY a.created_at ASC LIMIT :limit OFFSET :offset")
     List<QuestionAnswer> findVisibleTopLevelAnswerRows(@Param("questionId") UUID questionId,
                                                        @Param("requesterId") UUID requesterId,

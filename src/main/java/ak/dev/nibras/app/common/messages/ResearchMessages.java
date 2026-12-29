@@ -21,7 +21,6 @@ public final class ResearchMessages {
     public static final String CONSTRAINT_VIOLATION           = "CONSTRAINT_VIOLATION";
     public static final String CONTRIBUTOR_DELETED            = "CONTRIBUTOR_DELETED";
     public static final String CONTRIBUTOR_IS_OWNER           = "CONTRIBUTOR_IS_OWNER";
-    public static final String CONTRIBUTOR_NOT_ELIGIBLE       = "CONTRIBUTOR_NOT_ELIGIBLE";
     public static final String CONTRIBUTOR_RESEARCH_MISMATCH  = "CONTRIBUTOR_RESEARCH_MISMATCH";
     public static final String COVER_UPLOAD_ERROR             = "COVER_UPLOAD_ERROR";
     public static final String COVER_UPLOAD_FAILED            = "COVER_UPLOAD_FAILED";
@@ -112,8 +111,6 @@ public final class ResearchMessages {
             "The corresponding researcher cannot also be listed as a contributor";
     public static final String CONTRIBUTOR_IS_OWNER_ADDED_MSG =
             "The corresponding researcher cannot be added as a contributor";
-    public static final String CONTRIBUTOR_NOT_ELIGIBLE_MSG =
-            "Contributors must be a researcher or scholar (user %s)";
     public static final String CONTRIBUTOR_RESEARCH_MISMATCH_MSG =
             "Contributor does not belong to this research";
     public static final String COVER_UPLOAD_ERROR_MSG =
@@ -254,8 +251,6 @@ public final class ResearchMessages {
             "You can only hide your own comments or comments on your research";
     public static final String UNHIDE_OWN_COMMENTS_ONLY_MSG =
             "You can only unhide your own comments or comments on your research";
-    public static final String ONLY_RESEARCHERS_MANAGE_MSG =
-            "Only researchers can manage researches";
     public static final String NOT_RESEARCH_OWNER_MSG =
             "You do not own this research";
 

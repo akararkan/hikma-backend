@@ -57,20 +57,26 @@ public enum NotificationCategory {
             NotificationType.UNBLOCKED,
             NotificationType.RESTRICTED,
             NotificationType.CONNECTION_REQUEST,
-            NotificationType.CONNECTION_ACCEPTED
+            NotificationType.CONNECTION_ACCEPTED,
+            NotificationType.FOLLOW_REQUEST,
+            NotificationType.FOLLOW_REQUEST_APPROVED
     );
 
     private static final Set<NotificationType> CHAT_TYPES = EnumSet.of(
             NotificationType.NEW_MESSAGE,
             NotificationType.MESSAGE_REQUEST,
-            NotificationType.ADDED_TO_GROUP
+            NotificationType.ADDED_TO_GROUP,
+            NotificationType.SHARE_RECEIVED
     );
 
     private static final Set<NotificationType> SYSTEM_TYPES = EnumSet.of(
             NotificationType.SYSTEM_MESSAGE,
             NotificationType.SYSTEM_ANNOUNCEMENT,
             NotificationType.ACCOUNT_WARNING,
-            NotificationType.TRENDING_DIGEST
+            NotificationType.TRENDING_DIGEST,
+            NotificationType.CONTENT_PUBLISHED,
+            NotificationType.CONTENT_REVIEW,
+            NotificationType.SECURITY_LOGIN
     );
 
     /**

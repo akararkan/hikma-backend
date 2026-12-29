@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.user.mapper;
 
+import ak.dev.nibras.app.security.ProfileViewer;
 import ak.dev.nibras.app.user.dto.response.*;
 import ak.dev.nibras.app.user.entity.*;
 import ak.dev.nibras.app.user.enums.BadgeType;
@@ -16,46 +17,129 @@ import java.util.UUID;
 @Component
 public class UserMapper {
 
+    /** Optimized avatar / cover variants; optional so the mapper stays constructible without the media stack. */
+    private ak.dev.nibras.app.media.service.ProfileMediaVariants profileMedia;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setProfileMedia(ak.dev.nibras.app.media.service.ProfileMediaVariants profileMedia) { this.profileMedia = profileMedia; }
+
+    /** Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md): fills {@code ProfileResponse.accountPrivate}. Optional. */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        this.privateAccounts = privateAccounts;
+    }
+
+    /** The server-side verified flag. Optional so the mapper stays constructible without the database. */
+    private ak.dev.nibras.app.user.service.VerifiedLookup verifiedLookup;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVerifiedLookup(ak.dev.nibras.app.user.service.VerifiedLookup verifiedLookup) { this.verifiedLookup = verifiedLookup; }
+
+    private boolean verified(UUID id) { return verifiedLookup != null && verifiedLookup.isVerified(id); }
+
     /**
-     * {@link #toResponse(User)} for a list (followers, blocked users, …), keyed by
-     * user id. Pass users that were read together: their profiles, and the
-     * profiles' lists, are then read once for all of them.
+     * {@link #toResponse(User)} for a list (followers, search, blocked users, …), keyed by user id, shown to the viewer
+     * of the current request. Pass users that were read together: their verified flags are read once for all of them.
      */
     public Map<UUID, UserResponse> toResponses(Collection<User> users) {
+        return toResponses(users, ProfileViewer.current());
+    }
+
+    public Map<UUID, UserResponse> toResponses(Collection<User> users, ProfileViewer viewer) {
         Map<UUID, UserResponse> out = new LinkedHashMap<>();
-        for (User u : users) out.put(u.getId(), toResponse(u));
+        java.util.Set<UUID> verifiedIds = verifiedLookup == null ? java.util.Set.of()
+                : verifiedLookup.verifiedAmong(users.stream().map(User::getId).toList());   // one query for the list
+        java.util.Set<UUID> locked = lockedFor(viewer, users.stream().map(User::getId).toList());   // one query for the list
+        for (User u : users) {
+            UUID id = u.getId();
+            boolean full = viewer.seesPrivateFieldsOf(id);
+            UserResponse r = build(u, full, viewer.isSelf(id), verifiedIds.contains(id));
+            out.put(id, !full && locked.contains(id) ? r.asPrivateCard() : r);
+        }
         return out;
     }
 
     /**
-     * Full mapping including public profile data.
-     * Call this for any user response — the profile is always loaded within the transaction.
+     * A member as the CURRENT request's viewer may see them: nobody without a token gets e-mail, role or
+     * e-mail verification, and a PRIVATE account shows non-followers only its locked-profile header. Self and ADMIN see all.
      */
     public UserResponse toResponse(User u) {
-        return toResponse(u, false);
+        return toResponse(u, ProfileViewer.current());
     }
 
     /**
-     * @param includePrivateFields true for the owner's own profile (includes profileViews etc.)
+     * @param own true for the account holder's own profile (adds the private fields and profileViews); false is the
+     *            current request's viewer, exactly as {@link #toResponse(User)}.
      */
-    public UserResponse toResponse(User u, boolean includePrivateFields) {
+    public UserResponse toResponse(User u, boolean own) {
+        return own ? build(u, true, true, verified(u.getId())) : toResponse(u);
+    }
+
+    /** The one place that decides what {@code viewer} sees of {@code u}. */
+    public UserResponse toResponse(User u, ProfileViewer viewer) {
+        UUID id = u.getId();
+        boolean full = viewer.seesPrivateFieldsOf(id);
+        UserResponse r = build(u, full, viewer.isSelf(id), verified(id));
+        return full ? r : applyPrivacy(r, viewer);
+    }
+
+    /**
+     * The viewer-independent stranger view: no private fields and no private-account reduction. It is what the profile
+     * cache holds; {@link #applyPrivacy} then adapts it to each viewer.
+     */
+    public UserResponse toPublicBase(User u) {
+        return build(u, false, false, verified(u.getId()));
+    }
+
+    /** Applies the private-account rule to an already built stranger view (never call for self/ADMIN, who see everything). */
+    public UserResponse applyPrivacy(UserResponse r, ProfileViewer viewer) {
+        if (r == null) return null;
+        UserResponse stranger = r.withoutPrivateFields();
+        if (viewer.seesPrivateFieldsOf(r.id())) return stranger;
+        return lockedFor(viewer, List.of(r.id())).contains(r.id()) ? stranger.asPrivateCard() : stranger;
+    }
+
+    /** Which of {@code ids} are PRIVATE accounts this viewer may not see into. Fails closed: an error locks them all. */
+    private java.util.Set<UUID> lockedFor(ProfileViewer viewer, Collection<UUID> ids) {
+        if (privateAccounts == null || ids.isEmpty()) return java.util.Set.of();
+        try {
+            return privateAccounts.hiddenFor(viewer.id(), ids);
+        } catch (Exception e) {
+            return new java.util.HashSet<>(ids);
+        }
+    }
+
+    private UserResponse build(User u, boolean includeAccountFields, boolean own, boolean verified) {
         UserProfile p = u.getProfile();
         return new UserResponse(
             u.getId(),
             u.getFname(),
             u.getLname(),
             u.getUsername(),
-            u.getEmail(),
-            u.getRole(),
-            resolveBadges(u),
-            u.isEmailVerified(),
-            p != null ? toProfileResponse(p, includePrivateFields) : null,
-            u.getCreatedAt()
+            includeAccountFields ? u.getEmail() : null,
+            includeAccountFields ? u.getRole() : null,
+            badges(verified),
+            verified,
+            includeAccountFields ? Boolean.valueOf(u.isEmailVerified()) : null,
+            p != null ? toProfileResponse(p, own) : null,
+            u.getCreatedAt(),
+            status(u, own)
         );
+    }
+
+    /** Account status as the API reports it. Restrictions are shown only to the member. */
+    public static String status(User u, boolean own) {
+        if (u.getDeletedAt() != null) return "DEACTIVATED";
+        if (u.isSuspended()) return "SUSPENDED";
+        if (own && u.isPostingRestricted()) return "RESTRICTED";
+        if (own && !u.isEnabled()) return "UNVERIFIED";
+        return "ACTIVE";
     }
 
     public ProfileResponse toProfileResponse(UserProfile profile, boolean includePrivateFields) {
         UserProfile p = profile;
+        Map<UUID, ak.dev.nibras.app.media.service.ProfileMediaVariants.ProfileMedia> media =
+                profileMedia == null ? Map.of() : profileMedia.of(p.getAvatarMediaId(), p.getCoverMediaId());
         return new ProfileResponse(
             p.getDisplayName(),
             p.getAvatarUrl(),
@@ -88,25 +172,30 @@ public class UserMapper {
                 .toList(),
             p.getAttachments().stream()
                 .map(this::toAttachmentResponse)
-                .toList()
+                .toList(),
+            p.getAvatarMediaId() == null ? null : media.get(p.getAvatarMediaId()),
+            p.getCoverMediaId() == null ? null : media.get(p.getCoverMediaId()),
+            accountPrivate(p.getUserId())
         );
     }
 
+    private Boolean accountPrivate(UUID userId) {
+        if (privateAccounts == null || userId == null) return null;
+        try { return privateAccounts.isPrivate(userId); } catch (Exception e) { return null; }
+    }
+
     /**
-     * Badges follow directly from {@link User#getRole()} — no separate
-     * verification workflow. SCHOLAR carries researcher privileges already, so
-     * a scholar receives only the (higher) Scholar badge rather than both.
+     * Badges used to be derived from the role (Scholar / Researcher). Those account types no longer
+     * exist — every member is a USER — so no role-derived badge is produced. The only badge is VERIFIED,
+     * from an approved verification, and it always agrees with the top-level {@code verified} flag.
      */
     public List<BadgeDto> resolveBadges(User user) {
-        List<BadgeDto> badges = new ArrayList<>(1);
-        if (user.getRole() == Role.SCHOLAR) {
-            badges.add(new BadgeDto(
-                BadgeType.VERIFIED_SCHOLAR, "Scholar", "teal", "ti-certificate", 1));
-        } else if (user.getRole() == Role.RESEARCHER) {
-            badges.add(new BadgeDto(
-                BadgeType.VERIFIED_RESEARCHER, "Researcher", "purple", "ti-flask", 2));
-        }
-        return badges;
+        return badges(verified(user.getId()));
+    }
+
+    /** {@code badges}: a single VERIFIED badge for a verified member, otherwise empty. */
+    private static List<BadgeDto> badges(boolean verified) {
+        return verified ? List.of(new BadgeDto(BadgeType.VERIFIED, "Verified", "primary", "badge-check", 0)) : List.of();
     }
 
     public TopicDto toTopicDto(UserTopicSpecialization s) {

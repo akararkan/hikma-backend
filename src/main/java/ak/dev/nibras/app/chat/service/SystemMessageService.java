@@ -46,6 +46,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class SystemMessageService {
 
+    /** Numbers each system note (change set 034). */
+    private final ak.dev.nibras.app.chat.seq.ChatSeqStore seqStore;
+
     private final SnowflakeIdGenerator snowflake;
     private final MessageByConversationRepository messageRepo;
     private final MessageByIdRepository messageByIdRepo;
@@ -73,6 +76,17 @@ public class SystemMessageService {
     @org.springframework.transaction.annotation.Transactional
     public long write(UUID conversationId, SystemEventType event, UUID actorId, String text,
                       List<UUID> knownRecipients, Map<UUID, User> knownUsers) {
+        return write(conversationId, event, actorId, text, null, knownRecipients, knownUsers);
+    }
+
+    /**
+     * Same, plus structured parameters ({@code {"k":"chat.group.member_added","p":{"actor":"…","target":"…","n":3}}})
+     * so clients can render the event in the viewer's language with correct plural and name handling. {@code text}
+     * stays the English fallback every older client already shows.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public long write(UUID conversationId, SystemEventType event, UUID actorId, String text, String systemParams,
+                      List<UUID> knownRecipients, Map<UUID, User> knownUsers) {
         long id = snowflake.nextId();
         int bucket = ChatBuckets.bucketOf(id);
         Instant now = Instant.now();
@@ -80,19 +94,21 @@ public class SystemMessageService {
         MessageByConversationEntity row = MessageByConversationEntity.builder()
                 .conversationId(conversationId).bucket(bucket).messageId(id)
                 .senderId(actorId).type(MessageType.SYSTEM.name())
-                .body(text).systemEvent(event.name())
+                .body(text).systemEvent(event.name()).systemParams(systemParams)
                 .deleted(false).createdAt(now)
                 .build();
         messageRepo.save(row);
         messageByIdRepo.save(MessageByIdEntity.builder()
                 .messageId(id).conversationId(conversationId).bucket(bucket)
                 .senderId(actorId).type(MessageType.SYSTEM.name())
-                .body(text).systemEvent(event.name())
+                .body(text).systemEvent(event.name()).systemParams(systemParams)
                 .deleted(false).createdAt(now)
                 .build());
 
+        // A system note has no sender to name in the list ("You: …" would be wrong for "X joined").
         conversationRepo.advanceLastMessage(conversationId, id,
-                LocalDateTime.ofInstant(now, ZoneOffset.UTC), text);
+                LocalDateTime.ofInstant(now, ZoneOffset.UTC), text, null);
+        long seq = seqStore.assign(conversationId, id);   // system notes are numbered like any visible message
 
         List<UUID> recipients = knownRecipients != null
                 ? knownRecipients : memberRepo.findReadableMemberIds(conversationId);
@@ -104,7 +120,7 @@ public class SystemMessageService {
         ChatRealtimeEvent evt = ChatRealtimeEvent.builder()
                 .eventType(ChatRealtimeEventType.MESSAGE_NEW)
                 .conversationId(conversationId)
-                .message(mapper.toMessage(row, users, List.of(), null))
+                .message(mapper.toMessage(row, users, List.of(), null).withSeq(seq))
                 .build();
         broadcaster.broadcast(recipients, evt);
         return id;

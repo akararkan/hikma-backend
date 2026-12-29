@@ -20,7 +20,7 @@ public final class SavedLogViewHandlers {
 
     private SavedLogViewHandlers() { }
 
-    private static final String STAFF = "hasAnyRole('ADMIN','MODERATOR','SUPPORT','ANALYST')";
+    private static final String STAFF = "hasRole('ADMIN')";
 
     @Component
     @RequiredArgsConstructor

@@ -37,4 +37,13 @@ public class EditQuestionRequest {
     /** {@code null} leaves keywords unchanged. */
     @Size(max = 2000, message = QnaMessages.VAL_QUESTION_KEYWORDS_MAX)
     private String keywords;
+
+    /** Replacement topic set; {@code null} leaves it unchanged, an empty list clears it. */
+    private List<Integer> topicIds;
+
+    /** New cover image (an uploaded image asset that is yours). {@code null} leaves the cover unchanged. */
+    private java.util.UUID coverMediaId;
+
+    /** {@code true} removes the cover (ignored when {@code coverMediaId} is set). */
+    private Boolean removeCover;
 }

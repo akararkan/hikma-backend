@@ -46,6 +46,11 @@ public class MediaAssetService {
     private final S3StorageService storage;
     private final MediaProperties props;
     private final MediaQuotaService quotaService;
+    /** The 30 MiB video rule and the quality-first pipeline (takes over the presigned flow in ACTIVE mode). */
+    private final ak.dev.nibras.app.media.video.VideoService videoPipeline;
+    /** Quarantine workflow: the uploaded file is private until scanned (ENFORCE). Never throws. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.ModerationWorkflowService moderationWorkflow;
 
     // ── Upload intent ────────────────────────────────────────────────────────
 
@@ -55,6 +60,8 @@ public class MediaAssetService {
 
         // Validate declared size against the type cap (§20.2). Magic-byte / ffprobe
         // validation happens in the worker before any decode (§20.8).
+        // Video: the 30 MiB rule first, with the contract error (413 VIDEO_TOO_LARGE) — nothing is stored or queued above it.
+        if (type.isVideo()) videoPipeline.assertDeclaredWithinLimit(ownerId, "post", req.sizeBytes());
         long cap = type.isVideo() ? props.getLimits().getVideoMaxBytes()
                                   : props.getLimits().getImageMaxBytes();
         if (req.sizeBytes() > cap) {
@@ -75,6 +82,13 @@ public class MediaAssetService {
                 MediaAsset ref = dedupReference(ownerId, existing.get(), tier);
                 return new UploadIntentResponse(ref.getId(), null, true, ref.getStatus().name());
             }
+        }
+
+        // ACTIVE: the quality-first pipeline owns the upload — private original, exact-length presign, same response shape.
+        if (type.isVideo() && videoPipeline.takesOver(ownerId)) {
+            var r = videoPipeline.uploadUrl(ownerId, new ak.dev.nibras.app.media.video.VideoService.UploadUrlRequest(
+                    req.mime(), req.sizeBytes(), req.sha256(), null, "post", null, req.type()), tier);
+            return new UploadIntentResponse(r.videoId(), r.uploadUrl(), false, r.status());
         }
 
         MediaAsset asset = assetRepo.save(MediaAsset.builder()
@@ -138,6 +152,14 @@ public class MediaAssetService {
     @Transactional
     public void complete(UUID ownerId, UUID assetId) {
         MediaAsset asset = owned(ownerId, assetId);
+        enrolInQuarantine(asset);
+        if (videoPipeline.owns(assetId)) {            // created by the new pipeline's presign: it verifies the ACTUAL size
+            videoPipeline.complete(ownerId, assetId);
+            return;
+        }
+        if (asset.getType().isVideo() && asset.getStatus() == MediaStatus.PENDING) {
+            videoPipeline.verifyLegacyUpload(ownerId, assetId, rawKey(assetId));   // 413 + object deleted when oversize
+        }
         if (asset.getStatus() != MediaStatus.PENDING) {
             return; // idempotent — already uploading/processing/ready
         }
@@ -148,6 +170,18 @@ public class MediaAssetService {
         // FAILED_VALIDATION, surfaced on the status poll. Publish is
         // afterCommit, so the message can't beat this row's commit.
         eventPublisher.publishProcessRequested(assetId, "complete");
+    }
+
+    /** Presigned flow: the bytes are now in storage (raw/…, private) — register the asset for scanning before anything else happens. */
+    private void enrolInQuarantine(MediaAsset asset) {
+        if (moderationWorkflow == null || asset == null || asset.getType() == null) return;
+        ak.dev.nibras.app.media.enums.MediaKind kind = switch (asset.getType()) {
+            case IMAGE -> ak.dev.nibras.app.media.enums.MediaKind.IMAGE;
+            case AUDIO -> ak.dev.nibras.app.media.enums.MediaKind.AUDIO;
+            case DOCUMENT -> ak.dev.nibras.app.media.enums.MediaKind.FILE;
+            default -> ak.dev.nibras.app.media.enums.MediaKind.VIDEO;
+        };
+        moderationWorkflow.intake(asset.getId(), asset.getOwnerId(), ak.dev.nibras.app.media.enums.MediaSurface.POST_MEDIA, kind, null);
     }
 
     // ── Read status ──────────────────────────────────────────────────────────

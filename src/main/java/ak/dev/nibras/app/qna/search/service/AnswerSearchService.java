@@ -29,8 +29,7 @@ import java.util.UUID;
  * Index-only: query-time search is served by the unified
  * {@code /api/v1/search?types=ANSWER} endpoint ({@code GlobalSearchService}).
  * Mirrors {@code QnaSearchService} (which owns the question index): async,
- * best-effort, Postgres canonical. Accept/unaccept re-indexes so the
- * {@code accepted} ranking boost stays current.
+ * best-effort, Postgres canonical.
  */
 @Slf4j
 @Service
@@ -149,7 +148,6 @@ public class AnswerSearchService {
                 .authorId(a.getAuthor() == null ? null : a.getAuthor().getId().toString())
                 .authorName(a.getAuthor() == null ? null : a.getAuthor().getFullName())
                 .authorUsername(a.getAuthor() == null ? null : a.getAuthor().getUsername())
-                .accepted(a.isAccepted())
                 .status("ACTIVE")
                 .reactionCount(a.getReactionCount())
                 .createdAt(a.getCreatedAt() == null ? null

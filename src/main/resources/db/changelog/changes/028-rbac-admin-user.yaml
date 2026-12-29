@@ -1,0 +1,51 @@
+databaseChangeLog:
+  - changeSet:
+      id: 028-rbac-admin-user
+      author: nibras
+      comment: >
+        Two roles only: USER and ADMIN. SCHOLAR and RESEARCHER become USER (every member may publish
+        everything). The staff tiers MODERATOR / SUPPORT / ANALYST also become USER — LEAST PRIVILEGE:
+        nobody is promoted to ADMIN automatically. Every changed account is recorded in
+        rbac_role_migration so an owner can re-grant ADMIN by hand, and so the change can be rolled back.
+      changes:
+        - sql:
+            sql: >
+              CREATE TABLE IF NOT EXISTS rbac_role_migration (
+                user_id     UUID PRIMARY KEY,
+                old_role    VARCHAR(32) NOT NULL,
+                new_role    VARCHAR(32) NOT NULL,
+                migrated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+              );
+        - sql:
+            sql: >
+              INSERT INTO rbac_role_migration (user_id, old_role, new_role)
+              SELECT id, role, 'USER' FROM users
+               WHERE role IN ('SCHOLAR','RESEARCHER','MODERATOR','SUPPORT','ANALYST')
+              ON CONFLICT (user_id) DO NOTHING;
+        - sql:
+            sql: >
+              UPDATE users SET role = 'USER'
+               WHERE role IN ('SCHOLAR','RESEARCHER','MODERATOR','SUPPORT','ANALYST');
+        - sql:
+            sql: >
+              UPDATE user_invites SET role = 'USER'
+               WHERE role IN ('SCHOLAR','RESEARCHER','MODERATOR','SUPPORT','ANALYST');
+        - sql:
+            sql: >
+              UPDATE platform_announcements SET audience_role = 'USER'
+               WHERE audience_role IN ('SCHOLAR','RESEARCHER','MODERATOR','SUPPORT','ANALYST');
+        - sql:
+            sql: >
+              DELETE FROM media_quotas
+               WHERE role IN ('SCHOLAR','RESEARCHER','MODERATOR','SUPPORT','ANALYST');
+      rollback:
+        - sql:
+            sql: >
+              UPDATE users u SET role = m.old_role
+                FROM rbac_role_migration m
+               WHERE m.user_id = u.id AND u.role = 'USER';
+        - sql:
+            sql: >
+              INSERT INTO media_quotas (role, daily_bytes, daily_uploads, enabled)
+              VALUES ('RESEARCHER', 8589934592, 200, true), ('SCHOLAR', 8589934592, 200, true)
+              ON CONFLICT (role) DO NOTHING;

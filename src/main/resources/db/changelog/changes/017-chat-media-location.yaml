@@ -1,0 +1,142 @@
+databaseChangeLog:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Chat media, voice, location (Nibras_Chat_Voice_Files_Location_Groups_Prompt.md §2, §3, §4, §6, §10).
+  # Additive. Messages stay in Cassandra (message_by_id / message_by_conversation); these tables only carry what
+  # the spec adds around them: the attachment life cycle, live-location sessions and per-user chat preferences.
+  # Conversation and user ids are uuid, message ids are Cassandra snowflakes (bigint) — the spec's illustrative
+  # BIGINT keys are adapted to what the repository already uses.
+  # ───────────────────────────────────────────────────────────────────────────
+  - changeSet:
+      id: 017-chat-attachments
+      author: nibras
+      comment: >
+        One row per uploaded chat attachment. state follows the spec §2.2 life cycle
+        (UPLOADING → PROCESSING → READY | FAILED | BLOCKED | DELETED); receivers only ever see READY.
+        storage_key is the object key in the PRIVATE area; message_id is set when a send links it.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS chat_attachments (
+                id                 uuid PRIMARY KEY,
+                uploader_id        uuid NOT NULL,
+                conversation_id    uuid NOT NULL,
+                message_id         bigint,
+                kind               varchar(16) NOT NULL,
+                state              varchar(16) NOT NULL,
+                display_name       varchar(300),
+                mime_type          varchar(128),
+                declared_mime      varchar(128),
+                size_bytes         bigint,
+                declared_size_bytes bigint NOT NULL,
+                sha256             char(64),
+                storage_key        text,
+                thumbnail_key      text,
+                asset_id           uuid,
+                upload_session_id  uuid,
+                duration_ms        integer,
+                waveform           bytea,
+                no_sound           boolean NOT NULL DEFAULT false,
+                width              integer,
+                height             integer,
+                blurhash           varchar(64),
+                scan_result        varchar(16),
+                fail_code          varchar(64),
+                attempts           integer NOT NULL DEFAULT 0,
+                download_only      boolean NOT NULL DEFAULT false,
+                created_at         timestamptz NOT NULL DEFAULT now(),
+                updated_at         timestamptz NOT NULL DEFAULT now(),
+                ready_at           timestamptz,
+                deleted_at         timestamptz,
+                purge_after        timestamptz
+              );
+              CREATE INDEX IF NOT EXISTS idx_chat_att_conv_state ON chat_attachments (conversation_id, state);
+              CREATE INDEX IF NOT EXISTS idx_chat_att_uploader   ON chat_attachments (uploader_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_chat_att_message    ON chat_attachments (message_id) WHERE message_id IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_chat_att_key        ON chat_attachments (storage_key) WHERE storage_key IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_chat_att_processing ON chat_attachments (updated_at) WHERE state = 'PROCESSING';
+              CREATE INDEX IF NOT EXISTS idx_chat_att_purge      ON chat_attachments (purge_after) WHERE purge_after IS NOT NULL;
+        - rollback:
+            - sql:
+                sql: DROP TABLE IF EXISTS chat_attachments;
+
+  - changeSet:
+      id: 017-chat-attachments-expiry
+      author: nibras
+      comment: >
+        Disappearing messages (spec §2.4, §7.3): the moment a READY attachment's file must go, copied from the
+        conversation's timer when the attachment is linked to its message. A separate changeSet because
+        017-chat-attachments had already been applied when this column was added.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE chat_attachments ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+              CREATE INDEX IF NOT EXISTS idx_chat_att_expiry ON chat_attachments (expires_at) WHERE expires_at IS NOT NULL AND state = 'READY';
+        - rollback:
+            - sql:
+                sql: ALTER TABLE chat_attachments DROP COLUMN IF EXISTS expires_at;
+
+  - changeSet:
+      id: 017-chat-live-location-sessions
+      author: nibras
+      comment: >
+        One row per live-location share (spec §6.4). The LATEST position lives in Redis only — there is no trail
+        and no coordinate column here, by design. end_reason: EXPIRED | STOPPED_BY_USER | REVOKED |
+        PERMISSION_LOST | SIGNED_OUT.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS chat_live_location_sessions (
+                id              uuid PRIMARY KEY,
+                message_id      bigint NOT NULL,
+                user_id         uuid NOT NULL,
+                conversation_id uuid NOT NULL,
+                approximate     boolean NOT NULL DEFAULT false,
+                started_at      timestamptz NOT NULL DEFAULT now(),
+                ends_at         timestamptz NOT NULL,
+                extended_count  integer NOT NULL DEFAULT 0,
+                last_update_at  timestamptz,
+                ended_at        timestamptz,
+                end_reason      varchar(24)
+              );
+              CREATE INDEX IF NOT EXISTS idx_chat_live_active_user ON chat_live_location_sessions (user_id) WHERE ended_at IS NULL;
+              CREATE INDEX IF NOT EXISTS idx_chat_live_active_conv ON chat_live_location_sessions (conversation_id) WHERE ended_at IS NULL;
+              CREATE INDEX IF NOT EXISTS idx_chat_live_expiry      ON chat_live_location_sessions (ends_at) WHERE ended_at IS NULL;
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_live_message ON chat_live_location_sessions (message_id);
+        - rollback:
+            - sql:
+                sql: DROP TABLE IF EXISTS chat_live_location_sessions;
+
+  - changeSet:
+      id: 017-chat-user-preferences
+      author: nibras
+      comment: >
+        Per-user chat PREFERENCES (spec §2.7) beside the existing chat_user_settings privacy trio (read receipts,
+        last seen, typing), which is unchanged. who_can_add_me: EVERYONE | FRIENDS | NOBODY (default FRIENDS).
+        autodownload is a small JSON document {"photos":{"wifi":true,"mobile":true},…}.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS chat_user_preferences (
+                user_id            uuid PRIMARY KEY,
+                who_can_add_me     varchar(10) NOT NULL DEFAULT 'FRIENDS',
+                blur_unknown_media boolean NOT NULL DEFAULT true,
+                link_previews      boolean NOT NULL DEFAULT true,
+                voice_speed        numeric(2,1) NOT NULL DEFAULT 1.0,
+                autodownload       text,
+                updated_at         timestamptz NOT NULL DEFAULT now()
+              );
+        - rollback:
+            - sql:
+                sql: DROP TABLE IF EXISTS chat_user_preferences;

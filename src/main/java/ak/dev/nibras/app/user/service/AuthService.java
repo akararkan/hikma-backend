@@ -11,6 +11,9 @@ public interface AuthService {
 
     AuthResponse login(AuthRequests.LoginRequest request, HttpServletResponse response);
 
+    /** Starts the first session of an account that was just created by phone sign-up (token pair + cookies; no password step). */
+    AuthResponse startSessionForNewAccount(ak.dev.nibras.app.user.entity.User user, HttpServletResponse response);
+
     /**
      * Completes a login that stopped at the second factor. Accepts either the
      * authenticator's TOTP code or a single-use recovery code.

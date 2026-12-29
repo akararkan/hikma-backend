@@ -1,0 +1,149 @@
+databaseChangeLog:
+  # Reels viewer v2 extras (docs/feed/REELS_VIEWER.md "v2 extras"). Additive only; each changeset has a rollback.
+
+  # Creator permissions that did not exist before: download (watermarked copy) and the remix attribution.
+  - changeSet:
+      id: 023-reel-meta-extras
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE reel_meta ADD COLUMN IF NOT EXISTS download_allowed boolean NOT NULL DEFAULT false;
+              ALTER TABLE reel_meta ADD COLUMN IF NOT EXISTS remix_of_reel_id uuid;
+              ALTER TABLE reel_meta ADD COLUMN IF NOT EXISTS remix_of_author_id uuid;
+              CREATE INDEX IF NOT EXISTS idx_reel_meta_remix_of ON reel_meta (remix_of_reel_id) WHERE remix_of_reel_id IS NOT NULL
+      rollback:
+        - sql:
+            sql: |
+              DROP INDEX IF EXISTS idx_reel_meta_remix_of;
+              ALTER TABLE reel_meta DROP COLUMN IF EXISTS remix_of_author_id;
+              ALTER TABLE reel_meta DROP COLUMN IF EXISTS remix_of_reel_id;
+              ALTER TABLE reel_meta DROP COLUMN IF EXISTS download_allowed
+
+  # A creator's defaults for new reels (both OFF per spec §13.5).
+  - changeSet:
+      id: 023-reel-creator-settings
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_creator_settings (
+                user_id         uuid        PRIMARY KEY,
+                allow_download  boolean     NOT NULL DEFAULT false,
+                allow_remix     boolean     NOT NULL DEFAULT false,
+                updated_at      timestamptz NOT NULL DEFAULT now()
+              )
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_creator_settings
+
+  # Named save collections. Items stay on the Cassandra save rows (collection_name); this registry lets a collection
+  # exist while empty and keeps names unique per user (case-insensitive).
+  - changeSet:
+      id: 023-save-collections
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS save_collections (
+                user_id     uuid        NOT NULL,
+                name        varchar(64) NOT NULL,
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                updated_at  timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_save_collections_user_name ON save_collections (user_id, lower(name))
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS save_collections
+
+  # Watermarked download copies: one per (reel, source version). Revoking the permission deletes the row and object.
+  - changeSet:
+      id: 023-reel-downloads
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_downloads (
+                id            uuid        PRIMARY KEY,
+                reel_id       uuid        NOT NULL,
+                source_key    text        NOT NULL,
+                status        varchar(16) NOT NULL,
+                storage_key   text,
+                size_bytes    bigint,
+                error_code    varchar(64),
+                created_at    timestamptz NOT NULL DEFAULT now(),
+                updated_at    timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_reel_downloads_status CHECK (status IN ('PENDING','READY','FAILED'))
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_reel_downloads_source ON reel_downloads (reel_id, source_key)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_downloads
+
+  # Remix jobs: the remixer's clip + the original, composed side by side into a new reel of the remixer.
+  - changeSet:
+      id: 023-reel-remixes
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_remixes (
+                id               uuid        PRIMARY KEY,
+                remixer_id       uuid        NOT NULL,
+                source_reel_id   uuid        NOT NULL,
+                source_author_id uuid        NOT NULL,
+                clip_asset_id    uuid        NOT NULL,
+                audio_mode       varchar(16) NOT NULL,
+                caption          text,
+                status           varchar(16) NOT NULL,
+                result_reel_id   uuid,
+                error_code       varchar(64),
+                created_at       timestamptz NOT NULL DEFAULT now(),
+                updated_at       timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_reel_remixes_status CHECK (status IN ('PENDING','PROCESSING','READY','FAILED')),
+                CONSTRAINT ck_reel_remixes_audio CHECK (audio_mode IN ('ORIGINAL','MINE','BOTH'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_reel_remixes_remixer ON reel_remixes (remixer_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_reel_remixes_pending ON reel_remixes (status, updated_at) WHERE status IN ('PENDING','PROCESSING')
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_remixes
+
+  # Caption translations, cached per (reel, target language, caption hash) so an edited caption is re-translated.
+  - changeSet:
+      id: 023-reel-translations
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS reel_translations (
+                reel_id      uuid        NOT NULL,
+                target_lang  varchar(8)  NOT NULL,
+                source_hash  varchar(64) NOT NULL,
+                source_lang  varchar(8),
+                provider     varchar(32) NOT NULL,
+                text         text        NOT NULL,
+                created_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (reel_id, target_lang, source_hash)
+              )
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS reel_translations

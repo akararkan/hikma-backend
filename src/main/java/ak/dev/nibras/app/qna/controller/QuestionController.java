@@ -101,9 +101,12 @@ public class QuestionController {
     public ResponseEntity<QuestionResponse> editQuestion(
             @PathVariable UUID questionId,
             @Valid @RequestBody EditQuestionRequest request,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(QnaMessages.AUTH_REQUIRED_MSG);
-        return ResponseEntity.ok(questionService.editQuestion(questionId, request, user.getId()));
+        QuestionResponse edited = questionService.editQuestion(questionId, request, user.getId(),
+                ak.dev.nibras.app.common.web.Versions.parseIfMatch(ifMatch));
+        return ResponseEntity.ok().eTag(ak.dev.nibras.app.common.web.Versions.etag(edited.version())).body(edited);
     }
 
     @GetMapping("/{questionId}")
@@ -115,7 +118,8 @@ public class QuestionController {
         // Dedupe key: authenticated viewers by user id, anonymous by client IP
         // so refreshing the same tab doesn't inflate the counter.
         String viewerKey = viewerId != null ? viewerId.toString() : clientFingerprint(request);
-        return ResponseEntity.ok(questionService.getQuestion(questionId, viewerId, viewerKey));
+        QuestionResponse q = questionService.getQuestion(questionId, viewerId, viewerKey);
+        return ResponseEntity.ok().eTag(ak.dev.nibras.app.common.web.Versions.etag(q.version())).body(q);
     }
 
     /**
@@ -133,7 +137,7 @@ public class QuestionController {
     /**
      * Live event stream for a single question.
      *
-     * <p>Subscribers receive every answer, reanswer, reaction, accept/unaccept,
+     * <p>Subscribers receive every answer, reanswer, reaction,
      * feedback and lifecycle update on this question in near real time.
      * Event names mirror {@code QnaRealtimeEventType}; payload schema is
      * {@code QnaRealtimeEvent}. A {@code connected} handshake fires on
@@ -189,9 +193,11 @@ public class QuestionController {
     public ResponseEntity<Page<QuestionAnswerResponse>> getAnswers(
             @PathVariable UUID questionId,
             @PageableDefault(size = 20) Pageable pageable,
+            @RequestParam(required = false) String sort,
             @AuthenticationPrincipal User user) {
         UUID requesterId = user != null ? user.getId() : null;
-        return ResponseEntity.ok(questionService.getAnswers(questionId, requesterId, pageable));
+        // QNA_V2 §2: sort=top (default) | newest | oldest. No accepted-first ordering any more.
+        return ResponseEntity.ok(questionService.getAnswers(questionId, requesterId, pageable, sort));
     }
 
     @PostMapping("/{questionId}/answers")
@@ -296,7 +302,7 @@ public class QuestionController {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    //  REACTIONS (apply to top-level answers AND reanswers)
+    //  REACTIONS (top-level answers only — replies carry none, see QNA_V2.md §3)
     // ══════════════════════════════════════════════════════════════════════════
 
     @PostMapping("/{questionId}/answers/{answerId}/react")
@@ -322,30 +328,6 @@ public class QuestionController {
         if (user == null) throw new UnauthorizedException(QnaMessages.AUTH_REQUIRED_MSG);
         return ResponseEntity.ok(
                 questionService.removeAnswerReaction(questionId, answerId, user.getId()));
-    }
-
-    // ══════════════════════════════════════════════════════════════════════════
-    //  ACCEPT / UNACCEPT (multiple best answers)
-    // ══════════════════════════════════════════════════════════════════════════
-
-    @PostMapping("/{questionId}/answers/{answerId}/accept")
-    @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<QuestionAnswerResponse> acceptAnswer(
-            @PathVariable UUID questionId,
-            @PathVariable UUID answerId,
-            @AuthenticationPrincipal User user) {
-        if (user == null) throw new UnauthorizedException(QnaMessages.AUTH_REQUIRED_MSG);
-        return ResponseEntity.ok(questionService.acceptAnswer(questionId, answerId, user.getId()));
-    }
-
-    @DeleteMapping("/{questionId}/answers/{answerId}/accept")
-    @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<QuestionAnswerResponse> unacceptAnswer(
-            @PathVariable UUID questionId,
-            @PathVariable UUID answerId,
-            @AuthenticationPrincipal User user) {
-        if (user == null) throw new UnauthorizedException(QnaMessages.AUTH_REQUIRED_MSG);
-        return ResponseEntity.ok(questionService.unacceptAnswer(questionId, answerId, user.getId()));
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -554,6 +536,10 @@ public class QuestionController {
             @AuthenticationPrincipal User user,
             HttpServletRequest request) {
         UUID requesterId = user != null ? user.getId() : null;
+        // Guest mode: a person who is not signed in gets the link but never changes the counter (no anonymous write).
+        if (requesterId == null) {
+            return ResponseEntity.ok(questionService.previewShareLink(questionId, OriginUtil.origin(request)));
+        }
         return ResponseEntity.ok(
                 questionService.recordShare(questionId, requesterId, OriginUtil.origin(request)));
     }

@@ -89,6 +89,15 @@ public class Report {
     @Column("moderator_note")
     private String moderatorNote;
 
+    /** Where the report came from: {@code APP} (signed in) or {@code PUBLIC_FORM} (the guest web form; then {@code reporterId} is null). */
+    @Column("source")
+    @Builder.Default
+    private String source = "APP";
+
+    /** Public form only: the e-mail the sender chose to leave (well-formed, control characters removed). Never logged. */
+    @Column("contact_email")
+    private String contactEmail;
+
     @Column("created_at")
     @InsertOnlyProperty
     private LocalDateTime createdAt;

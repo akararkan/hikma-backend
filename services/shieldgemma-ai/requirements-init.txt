@@ -1,0 +1,3 @@
+# Used only by the init job image (scripts/download_weights.py). Never installed in the runtime image.
+huggingface_hub>=0.23,<1.0       # TO-PIN
+pillow>=10.3,<12

@@ -66,7 +66,7 @@ public final class RabbitMQConstants {
     public static final String QNA_QUESTION_ANSWERED  = "qna.social.answered";
     public static final String QNA_ANSWER_REACTED     = "qna.social.answer.reacted";
     public static final String QNA_ANSWER_UNREACTED   = "qna.social.answer.unreacted";
-    public static final String QNA_ANSWER_ACCEPTED    = "qna.social.accepted";
+    // QNA_ANSWER_ACCEPTED ("qna.social.accepted") was removed with accepted answers (Q&A v2); the queue consumer still drains old messages.
 
     // ════════════════════════════════════════════════════════════
     //  Post / Social-media events  (NEW)

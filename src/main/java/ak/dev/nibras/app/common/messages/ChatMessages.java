@@ -86,6 +86,7 @@ public final class ChatMessages {
             "You cannot delete this message.";
     public static final String POLL_PAYLOAD_TYPE_MISMATCH_MSG =
             "A poll payload requires type POLL.";
+    public static final String SHARE_PAYLOAD_TYPE_MISMATCH_MSG = "A shared-content reference is only allowed on SHARE messages.";
     public static final String POLL_PAYLOAD_REQUIRED_MSG =
             "A POLL message requires a poll payload.";
     public static final String TYPED_PAYLOAD_REQUIRED_MSG =

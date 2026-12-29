@@ -57,23 +57,6 @@ public class QuestionEventPublisher {
                 "QUESTION_ANSWERED questionId=" + question.getId() + " answerId=" + answer.getId());
     }
 
-    public void publishAnswerAccepted(Question question, QuestionAnswer answer) {
-        AnswerAcceptedEvent event = AnswerAcceptedEvent.of(
-                question.getId(),
-                question.getTitle(),
-                question.getAuthor().getId(),
-                question.getAuthor().getUsername(),
-                question.getAuthor().getFullName(),
-                answer.getId(),
-                answer.getAuthor().getId(),
-                answer.getAuthor().getUsername(),
-                answer.getAuthor().getFullName()
-        );
-
-        publish(RabbitMQConstants.QNA_ANSWER_ACCEPTED, event,
-                "ANSWER_ACCEPTED questionId=" + question.getId() + " answerId=" + answer.getId());
-    }
-
     public void publishAnswerReacted(Question question, QuestionAnswer answer, User reactor, String reactionType) {
         AnswerReactedEvent event = AnswerReactedEvent.of(
                 question.getId(),

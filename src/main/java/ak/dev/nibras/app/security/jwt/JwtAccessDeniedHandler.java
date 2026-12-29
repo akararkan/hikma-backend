@@ -31,7 +31,7 @@ public class JwtAccessDeniedHandler implements AccessDeniedHandler {
                        HttpServletResponse response,
                        AccessDeniedException accessDeniedException) throws IOException {
 
-        String traceId = UUID.randomUUID().toString();
+        String traceId = ak.dev.nibras.app.common.web.RequestIdFilter.current();
 
         log.warn("[{}] Access denied for {} {} — {}",
                 traceId, request.getMethod(), request.getRequestURI(),

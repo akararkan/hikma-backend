@@ -61,6 +61,18 @@ public class ScheduledMessageService {
         if (req.getScheduledAt() == null || req.getScheduledAt().isBefore(LocalDateTime.now())) {
             throw new BadRequestException(ChatMessages.SCHEDULED_AT_FUTURE_MSG);
         }
+        // BF1: horizon and per-user cap (spec §8 P3 "scheduled messages" — limits are owner-configurable).
+        if (extras != null) {
+            int days = extras.getScheduled().getMaxDaysAhead();
+            if (req.getScheduledAt().isAfter(LocalDateTime.now().plusDays(days))) {
+                throw new BadRequestException("Messages can be scheduled at most " + days + " days ahead.", "SCHEDULED_TOO_FAR",
+                        java.util.Map.of("i18nKey", "chat.scheduled.too_far", "maxDaysAhead", days));
+            }
+            if (repo.countBySenderIdAndStatus(userId, ScheduledMessageStatus.PENDING) >= extras.getScheduled().getMaxPendingPerUser()) {
+                throw new BadRequestException("You have too many scheduled messages.", "SCHEDULED_LIMIT",
+                        java.util.Map.of("i18nKey", "chat.scheduled.limit", "maxPending", extras.getScheduled().getMaxPendingPerUser()));
+            }
+        }
         ScheduledMessage s = repo.save(ScheduledMessage.builder()
                 .conversationId(conversationId)
                 .senderId(userId)
@@ -82,6 +94,19 @@ public class ScheduledMessageService {
                         conversationId, userId, ScheduledMessageStatus.PENDING)
                 .stream().map(this::toResponse).toList();
     }
+
+    /** BF1: every pending scheduled message of the user, across conversations (the global "Scheduled" screen). */
+    @Transactional(readOnly = true)
+    public List<ScheduledMessageResponse> listAllPending(UUID userId) {
+        return repo.findBySenderIdAndStatusOrderByScheduledAtAsc(userId, ScheduledMessageStatus.PENDING)
+                .stream().map(this::toResponse).toList();
+    }
+
+    /** BF1: optional so the existing tests need not provide it. */
+    private ak.dev.nibras.app.chat.extras.ChatExtrasProperties extras;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExtras(ak.dev.nibras.app.chat.extras.ChatExtrasProperties extras) { this.extras = extras; }
 
     @Transactional
     public void cancel(UUID scheduledId, UUID userId) {

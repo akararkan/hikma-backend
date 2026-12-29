@@ -12,13 +12,22 @@ import java.time.ZoneOffset;
 public class ReelViewMapper {
 
     public ReelViewResponse toResponse(ReelViewEntity r) {
+        return toResponse(r, null);
+    }
+
+    /**
+     * @param summary the reel as the viewer may see it now (caption, still, video, author), or null when it is gone
+     *                or no longer visible to them: then only the id is sent and the client shows "unavailable".
+     */
+    public ReelViewResponse toResponse(ReelViewEntity r, ReelViewResponse.ReelSummary summary) {
         LocalDateTime ts = r.getCreatedAt() == null
                 ? null
                 : LocalDateTime.ofInstant(r.getCreatedAt(), ZoneOffset.UTC);
         return ReelViewResponse.builder()
                 .id(r.getReelViewId())
                 .watchedSeconds(r.getWatchedSeconds())
-                .reel(ReelViewResponse.ReelSummary.builder().id(r.getPostId()).build())
+                .reel(summary != null ? summary : ReelViewResponse.ReelSummary.builder().id(r.getPostId()).build())
+                .available(summary != null)
                 .watchedAt(ts)
                 .timeAgo(TimeDisplayUtil.timeAgo(ts))
                 .formattedDate(TimeDisplayUtil.formattedDate(ts))

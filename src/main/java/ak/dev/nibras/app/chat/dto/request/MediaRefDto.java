@@ -12,12 +12,17 @@ import lombok.Data;
 @Data
 public class MediaRefDto {
 
+    /**
+     * CH1: the id returned by {@code POST /api/v1/chat/uploads}. When present the server takes EVERYTHING else
+     * about this attachment (key, mime, size, duration, waveform, thumbnail, file name) from its own record and
+     * ignores the client's values; the attachment must be READY, yours, and not yet sent.
+     */
+    private java.util.UUID attachmentId;
+
     /** IMAGE | VIDEO | VOICE | FILE. */
-    @NotBlank(message = ChatMessages.VAL_MEDIA_KIND_REQUIRED)
     @Size(max = 16)
     private String kind;
 
-    @NotBlank(message = ChatMessages.VAL_STORAGE_KEY_REQUIRED)
     @Size(max = 512)
     private String storageKey;
 

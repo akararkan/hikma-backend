@@ -17,6 +17,11 @@ public interface CloseFriendRepository extends CassandraRepository<CloseFriendEn
     @Query("SELECT * FROM close_friends_by_owner WHERE owner_id = :ownerId")
     List<CloseFriendEntity> listFor(@Param("ownerId") UUID ownerId);
 
+    /** Owners, among {@code ownerIds}, who list {@code friendId} as a close friend (tray build, one round trip). */
+    @Query("SELECT * FROM close_friends_by_owner WHERE owner_id IN :ownerIds AND friend_id = :friendId")
+    List<CloseFriendEntity> amongOwners(@Param("ownerIds") java.util.Collection<UUID> ownerIds,
+                                        @Param("friendId") UUID friendId);
+
     @Query("SELECT * FROM close_friends_by_owner WHERE owner_id = :ownerId AND friend_id = :friendId")
     Optional<CloseFriendEntity> find(@Param("ownerId") UUID ownerId,
                                      @Param("friendId") UUID friendId);

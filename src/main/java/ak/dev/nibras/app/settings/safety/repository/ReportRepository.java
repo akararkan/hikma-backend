@@ -67,7 +67,9 @@ public interface ReportRepository extends JdbcRepo<Report, UUID> {
                    COUNT(*)                         AS report_count,
                    MIN(r.created_at)                AS first_seen,
                    MAX(r.created_at)                AS last_seen,
-                   MIN(CAST(r.state AS text))       AS state
+                   MIN(CAST(r.state AS text))       AS state,
+                   CAST((array_agg(r.id ORDER BY r.created_at ASC))[1] AS text)  AS first_report_id,
+                   CAST((array_agg(r.id ORDER BY r.created_at DESC))[1] AS text) AS latest_report_id
             FROM reports r
             WHERE CAST(r.state AS text) = ANY(:states)
               AND (CAST(:targetType AS text) IS NULL OR CAST(r.target_type AS text) = :targetType)

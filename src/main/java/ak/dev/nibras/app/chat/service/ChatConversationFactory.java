@@ -44,4 +44,23 @@ public class ChatConversationFactory {
         memberRepo.insert(ConversationMember.of(c, recipientId, MemberRole.MEMBER));
         return c.getId();
     }
+
+    /**
+     * BF1: the owner's "Saved messages" conversation. Same race contract as {@link #createDirect}: the unique
+     * {@code direct_key} ({@code saved:<owner>}) makes a concurrent second create fail, and the caller re-fetches.
+     */
+    @Transactional
+    public UUID createSaved(UUID ownerId) {
+        Conversation c = conversationRepo.save(Conversation.builder()
+                .type(ConversationType.SAVED)
+                .ownerId(ownerId)
+                .directKey(savedKey(ownerId))
+                .title("Saved messages")
+                .memberCount(1)
+                .build());
+        memberRepo.insert(ConversationMember.of(c, ownerId, MemberRole.OWNER));
+        return c.getId();
+    }
+
+    public static String savedKey(UUID ownerId) { return "saved:" + ownerId; }
 }

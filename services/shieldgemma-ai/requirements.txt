@@ -1,0 +1,9 @@
+# shieldgemma-ai runtime. VERSION RANGES BELOW ARE UNVERIFIED — pin exact versions (pip-compile --generate-hashes) after the
+# Stage-1 contract check passes on the target hardware, and re-run scripts/contract_check.py on every change.
+# ShieldGemma 2 needs a transformers build that includes ShieldGemma2ForImageClassification (the Gemma 3 line).
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29,<1.0
+pillow>=10.3,<12
+transformers>=4.50,<5            # TO-PIN: must contain ShieldGemma2ForImageClassification
+accelerate>=0.30,<2
+# torch is installed from the base image / the CUDA wheel index (see Dockerfile); do not let pip pick a CPU wheel on a GPU host.

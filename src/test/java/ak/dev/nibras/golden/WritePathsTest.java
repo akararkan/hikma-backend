@@ -22,6 +22,11 @@ import org.springframework.test.web.servlet.request.AbstractMockHttpServletReque
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -72,11 +77,16 @@ class WritePathsTest {
     @MockitoBean ak.dev.nibras.app.qna.search.service.QnaSearchService qnaSearch;
     @MockitoBean ak.dev.nibras.app.qna.search.service.AnswerSearchService answerSearch;
     @MockitoBean ak.dev.nibras.app.user.search.service.UserSearchService userSearch;
+    @MockitoBean ak.dev.nibras.app.post.search.service.PostSearchService postSearch;
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired UserDetailsService userDetailsService;
     @Autowired PasswordEncoder passwordEncoder;
+    @Autowired ak.dev.nibras.app.user.repository.UserRepository userRepository;
+    @Autowired org.springframework.data.cassandra.core.CassandraOperations cassandra;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    ak.dev.nibras.app.security.otp.service.OtpService otpService;
 
     private final List<String> failures = new ArrayList<>();
     private String uEmail, vEmail, wEmail, uId, vId, wId;
@@ -85,7 +95,7 @@ class WritePathsTest {
     void writeFlows() throws Exception {
         List<String[]> scholars = jdbc.query("""
                 select u.id::text, u.email from users u join user_profiles p on p.user_id = u.id
-                where u.role = 'SCHOLAR' and u.is_enabled and u.deleted_at is null
+                where u.role = 'USER' and u.is_enabled and u.deleted_at is null
                 order by u.id limit 2""", (rs, i) -> new String[]{rs.getString(1), rs.getString(2)});
         assertThat(scholars).hasSize(2);
         uId = scholars.get(0)[0];
@@ -115,6 +125,20 @@ class WritePathsTest {
         social();
         groupConversation();
         loginAndRefresh();
+
+        // the domain-model additions
+        prepareStaff();
+        topicsFlow();
+        cursorFeeds();
+        passwordReset();
+        sanctionsFlow();
+        softDeletedPost();
+        // the v1 API contract
+        postContract();
+        pushDevices();
+        optimisticConcurrency();
+        idempotencyKeys();
+        errorAndStatusContract();
 
         failures.forEach(f -> System.out.println("[WRITE-PATH FAIL] " + f));
         System.out.println("[WRITE-PATH] failures=" + failures.size());
@@ -515,6 +539,463 @@ class WritePathsTest {
             failures.add("auth.refresh -> " + refreshed.getResponse().getStatus() + " "
                     + snip(refreshed.getResponse().getContentAsString(StandardCharsets.UTF_8)));
         }
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    //  Domain model: topics, cursor feeds, password reset, sanctions, soft delete
+    // ══════════════════════════════════════════════════════════════════════
+
+    private String adminEmail, adminPassword, xEmail, xId;
+
+    private void prepareStaff() {
+        adminEmail = jdbc.queryForObject("select email from users where role = 'ADMIN' and is_enabled "
+                + "and deleted_at is null order by id limit 1", String.class);
+        adminPassword = "Wp-admin-" + System.nanoTime() + "-aA1!";
+        jdbc.update("update users set password = ?, two_factor_enabled = false where email = ?",
+                passwordEncoder.encode(adminPassword), adminEmail);
+        String[] x = jdbc.queryForObject("""
+                select id::text, email from users where role = 'USER' and is_enabled and deleted_at is null
+                  and id not in (?::uuid, ?::uuid, ?::uuid) order by id limit 1""",
+                (rs, i) -> new String[]{rs.getString(1), rs.getString(2)}, uId, vId, wId);
+        xId = x[0];
+        xEmail = x[1];
+        jdbc.update("delete from user_sanctions where user_id = ?::uuid", xId);
+        jdbc.update("update users set suspended_until = null, posting_restricted_until = null where id = ?::uuid", xId);
+    }
+
+    private void topicsFlow() throws Exception {
+        String name = "Water Ethics " + System.nanoTime();
+        Res proposed = expect("topics.propose", 201, send(post("/api/v1/topics/proposals"), uEmail,
+                obj("nameEn", name, "nameAr", "أخلاقيات المياه", "nameCkb", "ئاکاری ئاو", "parentId", 2,
+                        "descriptionEn", "Rights to water, rivers and wells in Islamic law.")));
+        String topicId = proposed.text("id");
+        String slug = proposed.text("slug");
+        check("topics.propose is PENDING", "PENDING".equals(proposed.text("status")));
+        if (topicId == null) return;
+
+        check("topics.pending not in the public tree", !send(get("/api/v1/topics/tree"), vEmail, null).body().contains(name));
+        check("topics.pending not in the picker list", !send(get("/api/v1/topics"), vEmail, null).body().contains(name));
+        expect("topics.pending list is admin-only", 403, send(get("/api/v1/admin/knowledge/topics/pending"), vEmail, null));
+        check("topics.pending listed for the admin",
+                send(get("/api/v1/admin/knowledge/topics/pending"), adminEmail, null).body().contains(name));
+        expect("topics.approve needs step-up", 403,
+                send(post("/api/v1/admin/knowledge/topics/" + topicId + "/approve"), adminEmail, obj("note", "ok")));
+        stepUp(adminEmail, adminPassword);
+        Res approved = expect("topics.approve", 200, send(post("/api/v1/admin/knowledge/topics/" + topicId + "/approve"),
+                adminEmail, obj("note", "Useful addition.")));
+        check("topics.approve status", "APPROVED".equals(approved.json().path("status").asText()));
+
+        Res tree = send(get("/api/v1/topics/tree"), vEmail, null);
+        boolean underParent = false;
+        for (JsonNode root : tree.json()) for (JsonNode child : root.path("children")) {
+            if (child.path("topic").path("id").asInt() == 2) {
+                for (JsonNode gc : child.path("children")) underParent |= gc.path("topic").path("id").asText().equals(topicId);
+            }
+            if (root.path("topic").path("id").asInt() == 2) {
+                for (JsonNode c : root.path("children")) underParent |= c.path("topic").path("id").asText().equals(topicId);
+            }
+        }
+        check("topics.tree shows it under its parent", underParent);
+        Res detail = expect("topics.detail by slug", 200, send(get("/api/v1/topics/" + slug), vEmail, null));
+        JsonNode path = detail.json().path("path");
+        check("topics.detail path ends parent → topic", path.size() >= 2
+                && path.get(path.size() - 1).path("id").asText().equals(topicId)
+                && path.get(path.size() - 2).path("id").asInt() == 2);
+        check("topics.picker list includes it", send(get("/api/v1/topics"), vEmail, null).body().contains(name));
+
+        Res followed = expect("topics.follow", 200, send(post("/api/v1/topics/" + topicId + "/follow"), vEmail, null));
+        check("topics.follow count", followed.json().path("followerCount").asLong() == 1
+                && followed.json().path("followedByMe").asBoolean());
+        send(post("/api/v1/topics/" + topicId + "/follow"), vEmail, null);
+        check("topics.follow twice is one follow", count(
+                "select follower_count from topics where id = ?", Integer.parseInt(topicId)) == 1);
+        check("topics.following lists it", send(get("/api/v1/topics/following"), vEmail, null).body().contains(name));
+
+        // file a paper and a question under it
+        MockMultipartFile data = new MockMultipartFile("data", "", "application/json", ("{\"title\":\"Rivers in fiqh "
+                + System.nanoTime() + "\",\"description\":\"How the jurists ordered the rights to river water.\","
+                + "\"abstractText\":\"An abstract about river water rights in two sentences. It has enough words.\","
+                + "\"tags\":[\"wp-water\"],\"topicIds\":[" + topicId + "],"
+                + "\"sources\":[{\"sourceType\":\"MANUAL\",\"title\":\"Kitab al-Kharaj\"}]}").getBytes(StandardCharsets.UTF_8));
+        JsonNode paper = call("topics.research create", multipart("/api/v1/researches").file(data), uEmail);
+        String paperId = text(paper, "id");
+        check("topics.research response carries topics", paper != null
+                && paper.path("topics").toString().contains("\"id\":" + topicId));
+        if (paperId != null) call("topics.research publish", post("/api/v1/researches/" + paperId + "/publish"), uEmail);
+        Res q = expect("topics.question create", 201, send(post("/api/v1/questions"), uEmail,
+                obj("title", "Who may draw water from a shared well " + System.nanoTime() + "?",
+                        "body", "Neighbours share a well; one wants to irrigate a large field from it.",
+                        "tags", List.of("wp-water"), "topicIds", List.of(Integer.parseInt(topicId), 2))));
+        String questionId = q.text("id");
+        check("topics.question response carries topics", q.json().path("topics").size() == 2);
+
+        check("topics.research list", send(get("/api/v1/topics/" + slug + "/research"), vEmail, null).body().contains(String.valueOf(paperId)));
+        check("topics.questions list", send(get("/api/v1/topics/" + topicId + "/questions"), vEmail, null).body().contains(String.valueOf(questionId)));
+        check("topics.parent includes subtopic content",
+                send(get("/api/v1/topics/2/research"), vEmail, null).body().contains(String.valueOf(paperId)));
+        check("topics.parent without subtopics",
+                !send(get("/api/v1/topics/2/research").param("includeSubtopics", "false"), vEmail, null).body().contains(String.valueOf(paperId)));
+        Res counted = send(get("/api/v1/topics/" + topicId), vEmail, null);
+        check("topics.detail counts", counted.json().path("researchCount").asLong() >= 1
+                && counted.json().path("questionCount").asLong() >= 1);
+        Res feed = expect("topics.followed feed", 200, send(get("/api/v1/topics/following/feed"), vEmail, null));
+        check("topics.followed feed has both kinds", feed.body().contains(String.valueOf(paperId))
+                && feed.body().contains(String.valueOf(questionId)));
+
+        expect("topics.unknown topic refused", 400, send(post("/api/v1/questions"), uEmail,
+                obj("title", "A question with a bad topic " + System.nanoTime() + "?", "body", "Body text long enough.",
+                        "topicIds", List.of(999999))));
+        expect("topics.more than five refused", 400, send(post("/api/v1/questions"), uEmail,
+                obj("title", "A question with many topics " + System.nanoTime() + "?", "body", "Body text long enough.",
+                        "topicIds", List.of(1, 2, 3, 4, 5, 6))));
+        if (questionId != null) {
+            expect("topics.question clear topics", 200, send(patch("/api/v1/questions/" + questionId), uEmail,
+                    obj("topicIds", List.of())));
+            check("topics.question cleared", count("select count(*) from question_topics where question_id = ?::uuid",
+                    questionId) == 0);
+        }
+
+        // placement: to the root, back, and a refused cycle
+        Res root = expect("topics.place at root", 200, send(patch("/api/v1/admin/knowledge/topics/" + topicId + "/placement"),
+                adminEmail, obj("toRoot", true, "sortOrder", 3)));
+        JsonNode parent = root.json().path("topic").path("parentId");
+        check("topics.place at root", (parent.isMissingNode() || parent.isNull()) && count(
+                "select count(*) from topics where id = ? and parent_id is null", Integer.parseInt(topicId)) == 1);
+        expect("topics.place back", 200, send(patch("/api/v1/admin/knowledge/topics/" + topicId + "/placement"),
+                adminEmail, obj("parentId", 2)));
+        expect("topics.place cycle refused", 400, send(patch("/api/v1/admin/knowledge/topics/2/placement"),
+                adminEmail, obj("parentId", Integer.parseInt(topicId))));
+
+        // a second proposal, rejected
+        Res other = expect("topics.propose 2", 201, send(post("/api/v1/topics/proposals"), uEmail,
+                obj("nameEn", "Zzz Test " + System.nanoTime(), "nameAr", "اختبار", "nameCkb", "تاقیکردنەوە")));
+        expect("topics.propose duplicate name", 409, send(post("/api/v1/topics/proposals"), vEmail,
+                obj("nameEn", name, "nameAr", "x", "nameCkb", "x")));
+        expect("topics.reject needs a note", 400, send(post("/api/v1/admin/knowledge/topics/" + other.text("id") + "/reject"),
+                adminEmail, obj("note", "")));
+        Res rejected = expect("topics.reject", 200, send(post("/api/v1/admin/knowledge/topics/" + other.text("id") + "/reject"),
+                adminEmail, obj("note", "Too narrow; use an existing topic.")));
+        check("topics.reject status", "REJECTED".equals(rejected.json().path("status").asText()));
+        Res mine = send(get("/api/v1/topics/proposals/mine"), uEmail, null);
+        check("topics.my proposals show both outcomes", mine.body().contains("APPROVED") && mine.body().contains("REJECTED"));
+        expect("topics.member cannot propose as a plain user", 403, send(post("/api/v1/topics/proposals"), xEmail,
+                obj("nameEn", "Plain user topic " + System.nanoTime(), "nameAr", "x", "nameCkb", "x")));
+
+        Res unfollowed = expect("topics.unfollow", 200, send(delete("/api/v1/topics/" + topicId + "/follow"), vEmail, null));
+        check("topics.unfollow count", unfollowed.json().path("followerCount").asLong() == 0);
+    }
+
+    private void cursorFeeds() throws Exception {
+        Res first = expect("cursor.research page 1", 200, send(get("/api/v1/researches/feed/cursor").param("limit", "2"), vEmail, null));
+        String next = first.json().path("nextCursor").asText(null);
+        check("cursor.research page 1 size", first.json().path("items").size() == 2 && first.json().path("hasMore").asBoolean());
+        if (next != null) {
+            Res second = expect("cursor.research page 2", 200, send(get("/api/v1/researches/feed/cursor")
+                    .param("limit", "2").param("cursor", next), vEmail, null));
+            Set<String> a = new HashSet<>(), b = new HashSet<>();
+            first.json().path("items").forEach(n -> a.add(n.path("id").asText()));
+            second.json().path("items").forEach(n -> b.add(n.path("id").asText()));
+            check("cursor.research pages do not overlap", !b.isEmpty() && b.stream().noneMatch(a::contains));
+        }
+        expect("cursor.bad cursor is a 400", 400, send(get("/api/v1/researches/feed/cursor").param("cursor", "garbage"), vEmail, null));
+    }
+
+    private void passwordReset() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> code = new java.util.concurrent.atomic.AtomicReference<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            String c = (String) inv.callRealMethod();
+            code.set(c);
+            return c;
+        }).when(otpService).issueFor(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(ak.dev.nibras.app.security.otp.enums.OtpPurpose.PASSWORD_RESET),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        Res unknown = expect("reset.forgot unknown address", 202, send(post("/api/v1/auth/password/forgot"), null,
+                obj("email", "nobody-" + System.nanoTime() + "@nibras.test")));
+        check("reset.forgot unknown sends nothing", code.get() == null);
+        Res known = expect("reset.forgot", 202, send(post("/api/v1/auth/password/forgot"), null, obj("email", vEmail)));
+        check("reset.forgot same answer either way", unknown.body().equals(known.body()));
+        if (code.get() == null) {
+            failures.add("reset.forgot issued no code");
+            return;
+        }
+        String newPassword = "Reset-" + System.nanoTime() + "-aA1!";
+        String wrong = code.get().equals("000000") ? "111111" : "000000";
+        expect("reset.wrong code", 400, send(post("/api/v1/auth/password/reset"), null,
+                obj("email", vEmail, "code", wrong, "newPassword", newPassword)));
+        expect("reset.short password", 400, send(post("/api/v1/auth/password/reset"), null,
+                obj("email", vEmail, "code", code.get(), "newPassword", "short")));
+        // the wrong attempt consumed one try of five; the right code still works
+        expect("reset.reset", 204, send(post("/api/v1/auth/password/reset"), null,
+                obj("email", vEmail, "code", code.get(), "newPassword", newPassword)));
+        check("reset.signs out everywhere", count("select count(*) from refresh_tokens where user_id = ?::uuid "
+                + "and not is_revoked", vId) == 0);
+        expect("reset.code is single use", 400, send(post("/api/v1/auth/password/reset"), null,
+                obj("email", vEmail, "code", code.get(), "newPassword", newPassword + "x")));
+        expect("reset.login with the new password", 200, send(post("/api/v1/auth/login"), null,
+                obj("username", vEmail, "password", newPassword)));
+    }
+
+    private void sanctionsFlow() throws Exception {
+        String xPassword = "Wp-x-" + System.nanoTime() + "-aA1!";
+        jdbc.update("update users set password = ?, two_factor_enabled = false where id = ?::uuid",
+                passwordEncoder.encode(xPassword), xId);
+        Res login = expect("sanction.target login", 200, send(post("/api/v1/auth/login"), null,
+                obj("username", xEmail, "password", xPassword)));
+        String accessToken = login.text("accessToken");
+        String base = "/api/v1/admin/users/" + xId + "/sanctions";
+        stepUp(adminEmail, adminPassword);
+
+        expect("sanction.duration required", 400, send(post(base), adminEmail,
+                obj("type", "POSTING_RESTRICTION", "reason", "Spam")));
+        String adminId = jdbc.queryForObject("select id::text from users where email = ?", String.class, adminEmail);
+        expect("sanction.not yourself", 400, send(post("/api/v1/admin/users/" + adminId + "/sanctions"), adminEmail,
+                obj("type", "WARNING", "reason", "x")));
+        expect("sanction.members cannot issue", 403, send(post(base), vEmail,
+                obj("type", "WARNING", "reason", "x")));
+
+        var stale = userRepository.findById(java.util.UUID.fromString(xId)).orElseThrow();
+        Res restriction = expect("sanction.posting restriction", 201, send(post(base), adminEmail,
+                obj("type", "POSTING_RESTRICTION", "reason", "Repeated off-topic promotion.", "durationHours", 24)));
+        userRepository.save(stale);                       // a full-row save of an older copy of the user
+        check("sanction.survives a stale save of the user", count("select count(*) from users where id = ?::uuid "
+                + "and posting_restricted_until > localtimestamp", xId) == 1);
+        Res refused = expect("sanction.restricted member cannot post", 403, send(post("/api/v1/posts"), xEmail,
+                obj("postType", "TEXT", "visibility", "PUBLIC", "textContent", "Trying to post while restricted.")));
+        check("sanction.restricted code", refused.body().contains("ACCOUNT_RESTRICTED"));
+        String rid = jdbc.queryForObject("select id::text from researches where status = 'PUBLISHED' "
+                + "and deleted_at is null order by id limit 1", String.class);
+        check("sanction.restricted member can still react", send(post("/api/v1/researches/" + rid + "/reactions"),
+                xEmail, obj()).status() / 100 == 2);
+        Res mine = expect("sanction.member sees it", 200, send(get("/api/v1/safety/sanctions"), xEmail, null));
+        check("sanction.member standing", mine.json().path("postingRestricted").asBoolean()
+                && !mine.json().path("suspended").asBoolean());
+        expect("sanction.lift", 200, send(post("/api/v1/admin/sanctions/" + restriction.text("id") + "/lift"),
+                adminEmail, obj("reason", "Appeal accepted.")));
+        expect("sanction.can post again", 201, send(post("/api/v1/posts"), xEmail,
+                obj("postType", "TEXT", "visibility", "PUBLIC", "textContent", "Back after the restriction was lifted.")));
+
+        Res suspension = expect("sanction.suspend", 201, send(post(base), adminEmail,
+                obj("type", "SUSPENSION", "reason", "Harassment of another member.", "durationHours", 72)));
+        check("sanction.suspension signs out", count("select count(*) from refresh_tokens where user_id = ?::uuid "
+                + "and not is_revoked", xId) == 0);
+        Res blockedLogin = expect("sanction.suspended login", 403, send(post("/api/v1/auth/login"), null,
+                obj("username", xEmail, "password", xPassword)));
+        check("sanction.suspended login says until when", blockedLogin.body().contains("AUTH_ACCOUNT_SUSPENDED")
+                && blockedLogin.body().contains("until"));
+        Res wrongPassword = send(post("/api/v1/auth/login"), null, obj("username", xEmail, "password", "wrong-password"));
+        check("sanction.wrong password reveals nothing", wrongPassword.status() == 401
+                && !wrongPassword.body().contains("until"));
+        if (accessToken != null) {
+            Res tokenUse = sendRaw(get("/api/v1/users/me").header("Authorization", "Bearer " + accessToken));
+            check("sanction.existing token refused", tokenUse.status() == 401
+                    && tokenUse.body().contains("AUTH_ACCOUNT_SUSPENDED"));
+        }
+        check("sanction.in-force list", send(get("/api/v1/admin/sanctions"), adminEmail, null).body()
+                .contains(suspension.text("id")));
+        Res history = expect("sanction.history", 200, send(get(base), adminEmail, null));
+        check("sanction.history has both", history.json().path("sanctions").size() == 2);
+        check("sanction.moderation log", count("select count(*) from moderation_decisions where target_type = 'USER' "
+                + "and target_ref = ? and action like 'SANCTION_%'", xId) >= 3);
+        expect("sanction.lift suspension", 200, send(post("/api/v1/admin/sanctions/" + suspension.text("id") + "/lift"),
+                adminEmail, obj("reason", "Reviewed on appeal.")));
+        expect("sanction.lift twice", 409, send(post("/api/v1/admin/sanctions/" + suspension.text("id") + "/lift"),
+                adminEmail, obj("reason", "Again.")));
+        expect("sanction.login after lift", 200, send(post("/api/v1/auth/login"), null,
+                obj("username", xEmail, "password", xPassword)));
+    }
+
+    private void softDeletedPost() throws Exception {
+        Res created = expect("delete.post create", 201, send(post("/api/v1/posts"), uEmail,
+                obj("postType", "TEXT", "visibility", "PUBLIC", "textContent", "A post that will be deleted.")));
+        String postId = created.text("id");
+        if (postId == null) return;
+        expect("delete.like before", 200, send(post("/api/v1/posts/" + postId + "/reactions"), vEmail, null));
+        expect("delete.delete", 204, send(delete("/api/v1/posts/" + postId), uEmail, null));
+        expect("delete.gone for readers", 404, send(get("/api/v1/posts/" + postId), vEmail, null));
+        expect("delete.gone for the author", 404, send(get("/api/v1/posts/" + postId), uEmail, null));
+        Res forAdmin = expect("delete.kept for admins", 200, send(get("/api/v1/posts/" + postId), adminEmail, null));
+        check("delete.admin sees DELETED", forAdmin.body().contains("DELETED"));
+        expect("delete.no likes", 404, send(post("/api/v1/posts/" + postId + "/reactions"), vEmail, null));
+        expect("delete.no comments", 404, send(post("/api/v1/posts/" + postId + "/comments"), vEmail, obj("text", "Hello")));
+        expect("delete.twice", 404, send(delete("/api/v1/posts/" + postId), uEmail, null));
+        String status = cassandra.getCqlOperations().queryForObject(
+                "SELECT status FROM posts_by_id WHERE id = ?", String.class, java.util.UUID.fromString(postId));
+        check("delete.row kept with status DELETED", "DELETED".equals(status));
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    //  v1 API contract: posts with topic + mediaIds, push devices, If-Match,
+    //  idempotency keys, error shape and account status
+    // ══════════════════════════════════════════════════════════════════════
+
+    /** A READY image owned by {@code ownerId}, as the media pipeline leaves it, without touching storage. */
+    private String readyImage(String ownerId) {
+        String id = java.util.UUID.randomUUID().toString();
+        jdbc.update("insert into media_assets (id, owner_id, type, status, mime, width, height, created_at, updated_at) "
+                + "values (?::uuid, ?::uuid, 'IMAGE', 'READY', 'image/jpeg', 1080, 720, localtimestamp, localtimestamp)", id, ownerId);
+        jdbc.update("insert into media_renditions (media_id, label, url, object_key, mime, width, height, bytes) "
+                + "values (?::uuid, 'jpeg_1080', ?, ?, 'image/jpeg', 1080, 720, 1000)",
+                id, "/api/v1/media/media/" + id + "/jpeg_1080.jpg", "media/" + id + "/jpeg_1080.jpg");
+        return id;
+    }
+
+    private void postContract() throws Exception {
+        Integer topicId = jdbc.queryForObject("select id from topics where status = 'APPROVED' and visibility = 'PUBLIC' "
+                + "and archived_at is null order by id limit 1", Integer.class);
+        Integer otherTopic = jdbc.queryForObject("select id from topics where status = 'APPROVED' and visibility = 'PUBLIC' "
+                + "and archived_at is null and id <> ? order by id limit 1", Integer.class, topicId);
+        String image = readyImage(uId);
+
+        Res created = expect("contract.post create", 201, send(post("/api/v1/posts"), uEmail,
+                obj("topicId", topicId, "body", "A post filed under a topic, with an uploaded image.", "mediaIds", List.of(image))));
+        String postId = created.text("id");
+        check("contract.post response shape", postId != null && uId.equals(created.text("authorId"))
+                && "PUBLISHED".equals(created.text("status")) && String.valueOf(topicId).equals(created.text("topicId")));
+        check("contract.post media resolved on the server", created.body().contains("/api/v1/media/media/" + image + "/jpeg_1080.jpg")
+                && created.body().contains("\"EMBEDDED\""));
+        expect("contract.post someone else's media", 400, send(post("/api/v1/posts"), vEmail,
+                obj("body", "Trying to attach another member's upload.", "mediaIds", List.of(image))));
+        expect("contract.post unknown media", 400, send(post("/api/v1/posts"), uEmail,
+                obj("body", "Unknown media.", "mediaIds", List.of(java.util.UUID.randomUUID().toString()))));
+        expect("contract.post unusable topic", 400, send(post("/api/v1/posts"), uEmail,
+                obj("topicId", 999999, "body", "Unknown topic.")));
+        if (postId == null) return;
+
+        check("contract.topic posts list", send(get("/api/v1/topics/" + topicId + "/posts"), vEmail, null).body().contains(postId));
+        send(post("/api/v1/topics/" + topicId + "/follow"), vEmail, null);
+        check("contract.followed feed has the post", send(get("/api/v1/topics/following/feed").param("limit", "50"), vEmail, null)
+                .body().contains(postId));
+        expect("contract.move post to another topic", 200, send(patch("/api/v1/posts/" + postId), uEmail, obj("topicId", otherTopic)));
+        check("contract.moved out of the old topic", !send(get("/api/v1/topics/" + topicId + "/posts"), vEmail, null).body().contains(postId));
+        check("contract.moved into the new topic", send(get("/api/v1/topics/" + otherTopic + "/posts"), vEmail, null).body().contains(postId));
+        expect("contract.delete", 204, send(delete("/api/v1/posts/" + postId), uEmail, null));
+        check("contract.deleted post leaves the topic", !send(get("/api/v1/topics/" + otherTopic + "/posts"), vEmail, null).body().contains(postId));
+        send(delete("/api/v1/topics/" + topicId + "/follow"), vEmail, null);
+    }
+
+    private void pushDevices() throws Exception {
+        String token = "ExponentPushToken[wp-" + System.nanoTime() + "]";
+        expect("push.register", 200, send(post("/api/v1/settings/notifications/push-tokens"), uEmail,
+                obj("provider", "EXPO", "token", token, "platform", "ANDROID")));
+        expect("push.register again from another account", 200, send(post("/api/v1/settings/notifications/push-tokens"), vEmail,
+                obj("provider", "EXPO", "token", token, "platform", "ANDROID")));
+        check("push.one device row, keyed by hash, now owned by the last account", count(
+                "select count(*) from push_tokens where token_hash = encode(sha256(convert_to(?, 'UTF8')), 'hex') "
+                        + "and user_id = ?::uuid", token, vId) == 1
+                && count("select count(*) from push_tokens where token = ?", token) == 1);
+    }
+
+    private void optimisticConcurrency() throws Exception {
+        String qid = jdbc.queryForObject("select q.id::text from questions q join users u on u.id = q.author_id "
+                + "where u.email = ? and q.deleted_at is null order by q.created_at limit 1", String.class, uEmail);
+        Res read = expect("version.get question", 200, send(get("/api/v1/questions/" + qid), uEmail, null));
+        String etag = readEtag(get("/api/v1/questions/" + qid), uEmail);
+        check("version.question ETag matches body", etag != null && etag.equals("\"" + read.text("version") + "\""));
+        expect("version.stale If-Match refused", 412, send(patch("/api/v1/questions/" + qid).header("If-Match", "\"999999\""),
+                uEmail, obj("keywords", "stale edit")));
+        Res ok = expect("version.current If-Match accepted", 200, send(patch("/api/v1/questions/" + qid).header("If-Match", etag),
+                uEmail, obj("keywords", "fresh edit " + System.nanoTime())));
+        check("version.question version moved on", Long.parseLong(ok.text("version")) > Long.parseLong(read.text("version")));
+        expect("version.old ETag now refused", 412, send(patch("/api/v1/questions/" + qid).header("If-Match", etag),
+                uEmail, obj("keywords", "late edit")));
+        check("version.conflict code", send(patch("/api/v1/questions/" + qid).header("If-Match", etag), uEmail,
+                obj("keywords", "late edit")).body().contains("VERSION_CONFLICT"));
+
+        String rid = jdbc.queryForObject("select r.id::text from researches r join users u on u.id = r.researcher_id "
+                + "where u.email = ? and r.deleted_at is null and r.status = 'PUBLISHED' order by r.created_at limit 1",
+                String.class, uEmail);
+        String retag = readEtag(get("/api/v1/researches/" + rid), uEmail);
+        expect("version.research stale", 412, send(patch("/api/v1/researches/" + rid).header("If-Match", "\"999999\""),
+                uEmail, obj("keywords", "stale")));
+        expect("version.research current", 200, send(patch("/api/v1/researches/" + rid).header("If-Match", retag),
+                uEmail, obj("keywords", "current " + System.nanoTime())));
+    }
+
+    private String readEtag(MockHttpServletRequestBuilder rb, String email) throws Exception {
+        MvcResult r = mvc.perform(rb.with(user(userDetailsService.loadUserByUsername(email)))).andReturn();
+        return r.getResponse().getHeader("ETag");
+    }
+
+    private void idempotencyKeys() throws Exception {
+        String key = "wp-" + System.nanoTime();
+        Map<String, Object> body = obj("body", "Posted once even if the client retries.");
+        MvcResult first = mvc.perform(post("/api/v1/posts").header("Idempotency-Key", key)
+                .with(user(userDetailsService.loadUserByUsername(uEmail)))
+                .contentType(MediaType.APPLICATION_JSON).content(GoldenSupport.JSON.writeValueAsString(body))).andReturn();
+        MvcResult second = mvc.perform(post("/api/v1/posts").header("Idempotency-Key", key)
+                .with(user(userDetailsService.loadUserByUsername(uEmail)))
+                .contentType(MediaType.APPLICATION_JSON).content(GoldenSupport.JSON.writeValueAsString(body))).andReturn();
+        String a = first.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String b = second.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        check("idem.first runs", first.getResponse().getStatus() == 201);
+        check("idem.retry replays the same post", second.getResponse().getStatus() == 201
+                && "true".equals(second.getResponse().getHeader("Idempotent-Replay"))
+                && new Res(201, a).text("id").equals(new Res(201, b).text("id")));
+        MvcResult reused = mvc.perform(post("/api/v1/posts").header("Idempotency-Key", key)
+                .with(user(userDetailsService.loadUserByUsername(uEmail)))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"body\":\"A different post under the same key.\"}")).andReturn();
+        check("idem.same key, different request → 422", reused.getResponse().getStatus() == 422
+                && reused.getResponse().getContentAsString().contains("IDEMPOTENCY_KEY_REUSED"));
+    }
+
+    private void errorAndStatusContract() throws Exception {
+        MvcResult r = mvc.perform(get("/api/v1/questions/" + java.util.UUID.randomUUID())
+                .with(user(userDetailsService.loadUserByUsername(uEmail))).header("X-Request-Id", "wp-request-12345")).andReturn();
+        String body = r.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        check("error.404 carries code and requestId", r.getResponse().getStatus() == 404
+                && new Res(404, body).text("code") != null
+                && "wp-request-12345".equals(new Res(404, body).text("requestId"))
+                && "wp-request-12345".equals(r.getResponse().getHeader("X-Request-Id")));
+        Res me = expect("status.me", 200, send(get("/api/v1/users/me"), uEmail, null));
+        check("status.me is ACTIVE", "ACTIVE".equals(me.text("status")));
+        Res docs = expect("openapi.document", 200, send(get("/v3/api-docs"), null, null));
+        check("openapi.documents flex routes", docs.body().contains("/api/v1/topics/tree")
+                && docs.body().contains("\"ApiError\"") && docs.body().contains("bearerAuth"));
+    }
+
+    // ── helpers for the flows above ─────────────────────────────────────────
+
+    private record Res(int status, String body) {
+        JsonNode json() {
+            try {
+                return body == null || body.isBlank() ? GoldenSupport.JSON.createObjectNode() : GoldenSupport.JSON.readTree(body);
+            } catch (Exception e) {
+                return GoldenSupport.JSON.createObjectNode();
+            }
+        }
+
+        String text(String field) {
+            JsonNode n = json().path(field);
+            return n.isMissingNode() || n.isNull() ? null : n.asText();
+        }
+    }
+
+    private Res send(MockHttpServletRequestBuilder rb, String asEmail, Object body) throws Exception {
+        if (asEmail != null) rb = rb.with(user(userDetailsService.loadUserByUsername(asEmail)));
+        if (body != null) rb = rb.contentType(MediaType.APPLICATION_JSON).content(GoldenSupport.JSON.writeValueAsString(body));
+        return sendRaw(rb);
+    }
+
+    private Res sendRaw(MockHttpServletRequestBuilder rb) throws Exception {
+        MvcResult r = mvc.perform(rb.accept(MediaType.APPLICATION_JSON)).andReturn();
+        return new Res(r.getResponse().getStatus(), r.getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
+
+    private Res expect(String label, int status, Res res) {
+        if (res.status() != status) failures.add(label + " expected " + status + " got " + res.status() + " " + snip(res.body()));
+        return res;
+    }
+
+    private void stepUp(String email, String password) throws Exception {
+        Res r = send(post("/api/v1/security/step-up"), email, obj("password", password));
+        if (r.status() / 100 != 2) failures.add("step-up " + email + " got " + r.status() + " " + snip(r.body()));
+    }
+
+    private static Map<String, Object> obj(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
     }
 
     // ── helpers ────────────────────────────────────────────────────────────

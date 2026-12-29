@@ -72,11 +72,11 @@ public class NotificationEmailFormatter {
             sb.append("<a href=\"").append(cta).append("\" ")
               .append("style=\"display:inline-block;padding:10px 20px;background:#1d4ed8;color:#fff;")
               .append("text-decoration:none;border-radius:8px;font-weight:500;font-size:14px\">")
-              .append("Open in IRC")
+              .append("Open in Nibras")
               .append("</a>");
         }
         sb.append("<p style=\"margin:32px 0 0;color:#666;font-size:12px\">")
-          .append("You're getting this because of your IRC notification settings.")
+          .append("You're getting this because of your Nibras notification settings.")
           .append("</p>");
         sb.append("</div>");
         return sb.toString();

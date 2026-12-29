@@ -100,8 +100,11 @@ public record CreateResearchRequest(
          * already exist and carry role RESEARCHER or SCHOLAR.
          */
         @Valid
-        List<ContributorRequest> contributors
+        List<ContributorRequest> contributors,
 
+        // ── Taxonomy ─────────────────────────────────────────────────────────
+        /** Topic ids to file the paper under (at most five approved topics). */
+        List<Integer> topicIds
 ) {
     /** Default visibility to PUBLIC if not explicitly set. */
     public CreateResearchRequest {

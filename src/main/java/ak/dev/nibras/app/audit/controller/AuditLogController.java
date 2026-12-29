@@ -46,7 +46,7 @@ import java.util.UUID;
 // Role enum widened, so nothing dormant activated. With the staff tiers live,
 // logs are readable by every tier per the §6 matrix (SUPPORT nominally
 // own-scope — refinement noted in known-issues).
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT','ANALYST')")
+@PreAuthorize("hasRole('ADMIN')")
 public class AuditLogController {
 
     private static final int DEFAULT_PAGE = 50;

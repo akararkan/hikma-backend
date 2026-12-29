@@ -66,6 +66,14 @@ public class CassandraStoryService {
      * {@code default_time_to_live} (24h), which can't be varied per-row.
      */
     private final CassandraOperations     cassandraOps;
+    /**
+     * Highlights snapshot a story's mediaUrl/thumbnailUrl (the same stored file, not a copy), so a delete must not
+     * remove media a highlight still shows. Optional so unit tests that build the service without them keep working.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.cassandra.repository.HighlightByAuthorRepository highlightRepo;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.post.cassandra.repository.StoryInHighlightRepository storyInHighlightRepo;
 
     // ── Create / delete ─────────────────────────────────────────────────────
 
@@ -106,8 +114,39 @@ public class CassandraStoryService {
                                            String visibility, String mediaUrl,
                                            String thumbnailUrl, String textContent,
                                            StoryLifetime lifetime, String mediaAssetId) {
+        return createStory(authorId, storyType, visibility, mediaUrl, thumbnailUrl, textContent, lifetime, mediaAssetId,
+                null, null, null, null);
+    }
+
+    /**
+     * Create flow (docs/create/CREATE_FLOW.md section 7.2): the same story plus the author's display choices for its one
+     * item — {@code fitMode} (FIT, FILL, EXPAND, PAN), where a FILL crop stays centered, and the alt text. All nullable.
+     */
+    public StoryByAuthorEntity createStory(UUID authorId, String storyType,
+                                           String visibility, String mediaUrl,
+                                           String thumbnailUrl, String textContent,
+                                           StoryLifetime lifetime, String mediaAssetId,
+                                           String fitMode, Double focalX, Double focalY, String altText) {
+        return createStory(authorId, storyType, visibility, mediaUrl, thumbnailUrl, textContent, lifetime, mediaAssetId,
+                fitMode, focalX, focalY, altText, null);
+    }
+
+    /**
+     * Same, with a story id chosen by the caller so a retry after a crash is idempotent (Create flow, docs/create/CREATE_FLOW.md
+     * 10.6). When the story already exists (its lookup row, or its author row when the crash fell between the two writes) that
+     * story is returned and nothing is written twice.
+     */
+    public StoryByAuthorEntity createStory(UUID authorId, String storyType,
+                                           String visibility, String mediaUrl,
+                                           String thumbnailUrl, String textContent,
+                                           StoryLifetime lifetime, String mediaAssetId,
+                                           String fitMode, Double focalX, Double focalY, String altText, UUID fixedStoryId) {
         if (lifetime == null) lifetime = StoryLifetime.DEFAULT;
-        UUID    storyId = UUID.randomUUID();
+        UUID    storyId = fixedStoryId != null ? fixedStoryId : UUID.randomUUID();
+        if (fixedStoryId != null) {
+            StoryByAuthorEntity prior = adoptStory(authorId, fixedStoryId, lifetime);
+            if (prior != null) return prior;
+        }
         Instant now     = Instant.now();
         Instant expires = now.plus(lifetime.duration());
 
@@ -129,6 +168,7 @@ public class CassandraStoryService {
                 .thumbnailUrl(thumbnailUrl)
                 .mediaAssetId(mediaAssetId)
                 .textContent(textContent)
+                .fitMode(fitMode).focalX(focalX).focalY(focalY).altText(altText)
                 .expiresAt(expires)
                 .moderationStatus(moderation.held() ? moderation.status().name() : null)
                 .build();
@@ -148,7 +188,33 @@ public class CassandraStoryService {
                 .moderationStatus(moderation.held() ? moderation.status().name() : null)
                 .build(), ttlOpts);
 
+        refreshTrayIndex(authorId);                              // playback: the author now has an active story for the tray
         return row;
+    }
+
+    /** The story a previous, interrupted attempt already wrote (null when there is none); repairs a missing lookup row. */
+    private StoryByAuthorEntity adoptStory(UUID authorId, UUID storyId, StoryLifetime lifetime) {
+        try {
+            StoryLookupEntity meta = storyLookupRepo.findById(storyId).orElse(null);
+            if (meta != null) {
+                log.info("[STORY] {} already exists (a retry after an interrupted create): adopted", storyId);
+                return StoryByAuthorEntity.builder().authorId(meta.getAuthorId()).createdAt(meta.getCreatedAt()).storyId(storyId)
+                        .visibility(meta.getVisibility()).expiresAt(meta.getExpiresAt()).moderationStatus(meta.getModerationStatus()).build();
+            }
+            for (StoryByAuthorEntity row : storyRepo.activeStories(authorId)) {
+                if (storyId.equals(row.getStoryId())) {
+                    InsertOptions ttlOpts = InsertOptions.builder().ttl(lifetime.ttlSeconds()).build();
+                    cassandraOps.insert(StoryLookupEntity.builder().storyId(storyId).authorId(authorId).createdAt(row.getCreatedAt())
+                            .visibility(row.getVisibility()).expiresAt(row.getExpiresAt()).moderationStatus(row.getModerationStatus())
+                            .build(), ttlOpts);
+                    log.info("[STORY] {} was half written (no lookup row): completed", storyId);
+                    return row;
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("[STORY] could not look for an earlier attempt of {}: {}", storyId, e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -175,6 +241,15 @@ public class CassandraStoryService {
      * non-negotiable step (and runs first).</p>
      */
     public void deleteStory(UUID storyId, UUID actorId) {
+        deleteStory(storyId, actorId, false);
+    }
+
+    /**
+     * @param takedown {@code true} for a moderation rejection or an admin removal: the media is deleted even when a
+     *                 highlight still shows it (the content broke policy, so no copy may stay served). An author's own
+     *                 delete ({@code false}) keeps media that one of their highlights still shows.
+     */
+    public void deleteStory(UUID storyId, UUID actorId, boolean takedown) {
         log.info("[STORY] delete requested storyId={} actor={}", storyId, actorId);
 
         StoryLookupEntity meta = storyLookupRepo.findById(storyId).orElse(null);
@@ -221,10 +296,13 @@ public class CassandraStoryService {
 
         storyRepo.delete(authorId, meta.getCreatedAt(), storyId);
         storyLookupRepo.deleteById(storyId);
+        refreshTrayIndex(authorId);
         log.info("[STORY] tombstoned stories_by_author + story_lookup for storyId={}", storyId);
 
         UUID assetId = ak.dev.nibras.app.media.service.MediaVariantHydrator.parseAssetId(mediaAssetId);
-        if (assetId != null) {
+        if (assetId != null && !takedown && shownInAHighlight(authorId, storyId, assetId)) {
+            log.info("[STORY] keeping media {} of deleted story {}: a highlight still shows it", assetId, storyId);
+        } else if (assetId != null) {
             try {
                 mediaIngest.deleteAsset(assetId);
             } catch (Exception e) {
@@ -244,6 +322,29 @@ public class CassandraStoryService {
             broadcastStoryRemoved(authorId, storyId, visibility);
         } catch (Exception e) {
             log.warn("[STORY] tray fan-out for {} failed: {}", storyId, e.getMessage());
+        }
+    }
+
+    /**
+     * True when one of the author's highlights holds this story (stories_in_highlight snapshots reuse its media URLs)
+     * or uses its media as the highlight cover. Only the author can add their story to a highlight, and only to their
+     * own, so the author's highlights are the whole search space. Fails safe: if the check cannot run, the media is
+     * kept — an orphaned file is cheaper than a blank highlight frame.
+     */
+    private boolean shownInAHighlight(UUID authorId, UUID storyId, UUID assetId) {
+        if (highlightRepo == null || storyInHighlightRepo == null) return false;
+        try {
+            String asset = assetId.toString();
+            for (ak.dev.nibras.app.post.cassandra.entity.HighlightByAuthorEntity h : highlightRepo.listFor(authorId)) {
+                if (h.getCoverUrl() != null && h.getCoverUrl().contains(asset)) return true;
+                for (ak.dev.nibras.app.post.cassandra.entity.StoryInHighlightEntity item : storyInHighlightRepo.listFor(h.getHighlightId())) {
+                    if (storyId.equals(item.getStoryId())) return true;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            log.warn("[STORY] highlight check for {} failed, keeping its media: {}", storyId, e.getMessage());
+            return true;
         }
     }
 
@@ -332,7 +433,43 @@ public class CassandraStoryService {
             if (set == null) continue;
             s.setVariants(set.variants());
             s.setMediaProcessing(set.processing());
+            s.setThumbhash(set.thumbhash());
+            s.setDominantColor(set.dominantColor());
+            s.setBlurhash(set.blurhash());
+            s.setMediaWidth(set.width());
+            s.setMediaHeight(set.height());
+            s.setMediaDurationMs(set.durationMs());
+            if (set.width() != null && set.height() != null && set.width() > 0 && set.height() > 0) {
+                s.setAspectRatio(Math.round((double) set.width() / set.height() * 10_000.0) / 10_000.0);   // create flow, additive
+            }
         }
+    }
+
+    /** Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md §2): their stories are for approved followers only. */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /** Story playback (docs/stories/STORY_PLAYBACK.md): the tray index and the author's "hide my stories from" list. */
+    private ak.dev.nibras.app.post.story.StoryActiveIndex trayIndex;
+    private ak.dev.nibras.app.post.story.StoryAudienceGuard audienceGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTrayIndex(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.post.story.StoryActiveIndex trayIndex) {
+        this.trayIndex = trayIndex;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAudienceGuard(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.post.story.StoryAudienceGuard audienceGuard) {
+        this.audienceGuard = audienceGuard;
+    }
+
+    private void refreshTrayIndex(UUID authorId) {
+        try { if (trayIndex != null) trayIndex.refresh(authorId); }
+        catch (Exception e) { log.debug("[STORY] tray index refresh skipped: {}", e.getMessage()); }
     }
 
     public boolean canView(StoryByAuthorEntity story, UUID viewerId) {
@@ -348,6 +485,24 @@ public class CassandraStoryService {
                 && !"APPROVED".equalsIgnoreCase(moderation)
                 && !story.getAuthorId().equals(viewerId)) {
             return false;
+        }
+
+        // A private account's stories: owner and approved followers only, whatever the story's own audience.
+        try {
+            if (!privateAccounts.canSee(viewerId, story.getAuthorId())) return false;
+        } catch (Exception e) {
+            log.debug("[STORY] private-account check failed: {}", e.getMessage());
+            return false;                                             // fail closed
+        }
+
+        // The author may hide their stories from specific people, whatever the audience.
+        if (viewerId != null && !viewerId.equals(story.getAuthorId()) && audienceGuard != null) {
+            try {
+                if (audienceGuard.isHiddenFrom(story.getAuthorId(), viewerId)) return false;
+            } catch (Exception e) {
+                log.debug("[STORY] hide-from check failed: {}", e.getMessage());
+                return false;                                         // fail closed
+            }
         }
 
         String v = story.getVisibility();
@@ -379,6 +534,25 @@ public class CassandraStoryService {
      *  for the table-default 24h. Old lookup rows (no {@code expiresAt})
      *  fall back to {@link StoryLifetime#DEFAULT}.</p>
      */
+    /**
+     * Visibility of a story by id (PA-B): the same rules as {@link #canView} — moderation hold, private account,
+     * audience — read from the story lookup row. An unknown or expired story is not visible.
+     */
+    public boolean canViewStory(UUID storyId, UUID viewerId) {
+        if (storyId == null) return false;
+        StoryLookupEntity meta;
+        try { meta = storyLookupRepo.findById(storyId).orElse(null); }
+        catch (Exception e) { log.debug("[STORY] lookup failed: {}", e.getMessage()); return false; }   // fail closed
+        if (meta == null || meta.getAuthorId() == null) return false;
+        if (meta.getExpiresAt() != null && meta.getExpiresAt().isBefore(Instant.now())
+                && !meta.getAuthorId().equals(viewerId)) return false;
+        StoryByAuthorEntity story = new StoryByAuthorEntity();
+        story.setAuthorId(meta.getAuthorId());
+        story.setVisibility(meta.getVisibility());
+        story.setModerationStatus(meta.getModerationStatus());
+        return canView(story, viewerId);
+    }
+
     public void recordView(UUID storyId, UUID viewerId) {
         StoryLookupEntity meta = storyLookupRepo.findById(storyId).orElse(null);
         if (meta == null) return;

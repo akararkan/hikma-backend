@@ -44,7 +44,38 @@ public class StoryByAuthorEntity {
     /** True while the story video's rendition ladder is still being produced. */
     @org.springframework.data.annotation.Transient
     private Boolean mediaProcessing;
+
+    /** Optimized-image placeholder (ThumbHash, ACTIVE pipeline only) and colour, plus the image size — transient, additive. */
+    @org.springframework.data.annotation.Transient
+    private String thumbhash;
+
+    @org.springframework.data.annotation.Transient
+    private String dominantColor;
+
+    @org.springframework.data.annotation.Transient
+    private String blurhash;
+
+    @org.springframework.data.annotation.Transient
+    private Integer mediaWidth;
+
+    @org.springframework.data.annotation.Transient
+    private Integer mediaHeight;
+    /** Real length of a video story (read-time, from the media asset); null for photos. */
+    @org.springframework.data.annotation.Transient
+    private Integer mediaDurationMs;
     @Column("text_content")  private String  textContent;
+    /** Create-flow display choices for the story's one item (docs/create/CREATE_FLOW.md section 7.2); null for older stories. */
+    @Column("fit_mode")      private String  fitMode;
+    @Column("focal_x")       private Double  focalX;
+    @Column("focal_y")       private Double  focalY;
+    @Column("alt_text")      private String  altText;
+    /** Who may reply to this story: EVERYONE, FRIENDS or OFF (null reads as EVERYONE). Playback work, additive. */
+    @Column("reply_policy")  private String  replyPolicy;
+    /** Whether viewers may save the story to their device (null reads as true). */
+    @Column("allow_save")    private Boolean allowSave;
+    /** width / height of the story media (read-time, from the media asset); additive. */
+    @org.springframework.data.annotation.Transient
+    private Double aspectRatio;
     @Column("expires_at")    private Instant expiresAt;
 
     /**

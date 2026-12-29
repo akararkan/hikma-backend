@@ -35,17 +35,19 @@ public record QuestionAnswerResponse(
         // sources / references
         List<AnswerSourceResponse> sources,
         // status
-        boolean accepted,
         boolean edited,
         LocalDateTime editedAt,
         boolean deleted,
         LocalDateTime deletedAt,
-        long reactionCount,
+        /** Top-level answers only — a reply (parentAnswerId != null) carries no reactions (QNA_V2 §3): omitted. */
+        Long reactionCount,
         /** Current viewer's reaction — null if not reacted or anonymous. */
         AnswerReactionType myReaction,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
         String timeAgo,
-        String formattedDate
+        String formattedDate,
+        /** What the VIEWER may do with this answer: edit = the answer's author only (never an admin or the asker). */
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities
 ) {
 }

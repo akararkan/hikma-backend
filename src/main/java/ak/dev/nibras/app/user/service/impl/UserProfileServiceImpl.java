@@ -11,6 +11,7 @@ import ak.dev.nibras.app.knowledge.entity.Topic;
 import ak.dev.nibras.app.knowledge.repository.MadhhabRepository;
 import ak.dev.nibras.app.knowledge.repository.TopicRepository;
 import ak.dev.nibras.app.research.service.S3StorageService;
+import ak.dev.nibras.app.security.ProfileViewer;
 import ak.dev.nibras.app.security.SecurityUtils;
 import ak.dev.nibras.app.user.dto.request.UpdateSpecializationsRequest;
 import ak.dev.nibras.app.user.dto.request.UpdateUserProfileRequest;
@@ -25,7 +26,6 @@ import ak.dev.nibras.app.user.service.UserProfileService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -44,7 +44,15 @@ public class UserProfileServiceImpl implements UserProfileService {
     private final UserProfileRepository profileRepository;
     private final MadhhabRepository     madhhabRepository;
     private final TopicRepository       topicRepository;
+
+    private ak.dev.nibras.app.feed.reels.viewer.HandleGuard handleGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setHandleGuard(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.reels.viewer.HandleGuard g) {
+        this.handleGuard = g;
+    }
     private final UserMapper            userMapper;
+    private final PublicProfileReader   publicProfiles;
     private final S3StorageService      s3;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
     private final ak.dev.nibras.app.user.search.service.UserSearchService userSearch;
@@ -61,10 +69,16 @@ public class UserProfileServiceImpl implements UserProfileService {
 
     @Override
     @Transactional(readOnly = true)
-    @Cacheable(value = "user-profile", key = "#userId")
     public UserResponse getPublicProfile(UUID userId) {
-        User user = findActiveOrThrow(userId);
-        return userMapper.toResponse(user, false);
+        ProfileViewer viewer = ProfileViewer.current();
+        if (viewer.seesPrivateFieldsOf(userId)) {
+            // the account holder and ADMIN: a fresh, full view; never the shared cache entry
+            return userMapper.toResponse(findActiveOrThrow(userId), viewer);
+        }
+        UserResponse stranger = publicProfiles.strangerView(userId);
+        // a suspended account is the same 404 as a missing one (the cache entry lives at most 5 minutes)
+        if ("SUSPENDED".equals(stranger.status())) throw new ResourceNotFoundException("User", "id", userId);
+        return userMapper.applyPrivacy(stranger, viewer);
     }
 
     @Override
@@ -85,7 +99,12 @@ public class UserProfileServiceImpl implements UserProfileService {
         UserProfile profile = findProfileOrThrow(myId);
 
         int changes = 0;
-        if (req.displayName()     != null) { profile.setDisplayName(req.displayName());         changes++; }
+        if (req.displayName()     != null) {
+            // spec §3.2: no hidden direction controls, zero-width tricks, invisible-only names or fake badges
+            profile.setDisplayName(handleGuard != null ? handleGuard.sanitizeDisplayName(req.displayName())
+                    : ak.dev.nibras.app.feed.reels.viewer.DisplayNames.sanitize(req.displayName(), 50, true));
+            changes++;
+        }
         if (req.profileBio()      != null) { profile.setProfileBio(req.profileBio());           changes++; }
         if (req.selfDescriber()   != null) { profile.setSelfDescriber(req.selfDescriber());     changes++; }
         if (req.location()        != null) { profile.setLocation(req.location());               changes++; }
@@ -151,6 +170,53 @@ public class UserProfileServiceImpl implements UserProfileService {
 
         log.info("User [{}] avatar uploaded — s3Key='{}'", myId, result.storageKey());
         return userMapper.toResponse(profile.getUser(), true);
+    }
+
+    @Override
+    @CacheEvict(value = "user-profile", allEntries = true)
+    public void applyProfileImage(UUID userId, boolean cover, UUID assetId, String url, String thumbnailUrl) {
+        UserProfile profile = findProfileOrThrow(userId);
+        if (cover) {
+            if (assetId != null && assetId.equals(profile.getCoverMediaId())) return;          // already applied
+            deleteOldMedia(profile.getCoverMediaId(), profile.getCoverImageS3Key());
+            profile.setCoverImageUrl(url);
+            profile.setCoverImageS3Key(null);
+            profile.setCoverMediaId(assetId);
+            profile.audit(AuditAction.UPLOAD, "Cover set from create flow");
+        } else {
+            if (assetId != null && assetId.equals(profile.getAvatarMediaId())) return;
+            deleteOldMedia(profile.getAvatarMediaId(), profile.getAvatarS3Key());
+            profile.setAvatarUrl(url);
+            profile.setAvatarS3Key(null);
+            profile.setAvatarMediaId(assetId);
+            profile.setAvatarThumbUrl(thumbnailUrl);
+            profile.audit(AuditAction.UPLOAD, "Avatar set from create flow");
+        }
+        profileRepository.save(profile);
+    }
+
+    @Override
+    @CacheEvict(value = "user-profile", allEntries = true)
+    public void clearProfileImage(UUID userId, boolean cover, UUID assetId) {
+        if (assetId == null) return;
+        UserProfile profile = findProfileOrThrow(userId);
+        if (cover) {
+            if (!assetId.equals(profile.getCoverMediaId())) return;
+            deleteOldMedia(profile.getCoverMediaId(), profile.getCoverImageS3Key());
+            profile.setCoverImageUrl(null);
+            profile.setCoverImageS3Key(null);
+            profile.setCoverMediaId(null);
+            profile.audit(AuditAction.UPDATE, "Cover cleared (create flow job cancelled or not approved)");
+        } else {
+            if (!assetId.equals(profile.getAvatarMediaId())) return;
+            deleteOldMedia(profile.getAvatarMediaId(), profile.getAvatarS3Key());
+            profile.setAvatarUrl(null);
+            profile.setAvatarS3Key(null);
+            profile.setAvatarMediaId(null);
+            profile.setAvatarThumbUrl(null);
+            profile.audit(AuditAction.UPDATE, "Avatar cleared (create flow job cancelled or not approved)");
+        }
+        profileRepository.save(profile);
     }
 
     @Override

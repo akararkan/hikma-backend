@@ -100,7 +100,7 @@ public class ResearchController {
      * }</pre>
      */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> create(
             @RequestPart("data") @Valid CreateResearchRequest request,
             MultipartHttpServletRequest httpRequest,
@@ -153,12 +153,14 @@ public class ResearchController {
     // ══════════════════════════════════════════════════════════════════════════
 
     @PatchMapping("/{id}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> update(
             @PathVariable UUID id,
             @Valid @RequestBody UpdateResearchRequest request,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(researchService.update(id, request, user.getId()));
+        ResearchResponse updated = researchService.update(id, request, user.getId(), ak.dev.nibras.app.common.web.Versions.parseIfMatch(ifMatch));
+        return ResponseEntity.ok().eTag(ak.dev.nibras.app.common.web.Versions.etag(updated.version())).body(updated);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -166,35 +168,35 @@ public class ResearchController {
     // ══════════════════════════════════════════════════════════════════════════
 
     @PostMapping("/{id}/publish")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> publish(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.publish(id, user.getId()));
     }
 
     @PostMapping("/{id}/unpublish")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> unpublish(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.unpublish(id, user.getId()));
     }
 
     @PostMapping("/{id}/archive")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> archive(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.archive(id, user.getId()));
     }
 
     @PostMapping("/{id}/retract")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> retract(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.retract(id, user.getId()));
     }
 
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Void> delete(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         researchService.delete(id, user.getId());
@@ -223,7 +225,7 @@ public class ResearchController {
      * </ul>
      */
     @PostMapping(value = "/{id}/video-promo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> uploadVideoPromo(
             @PathVariable UUID id,
             @RequestPart("video") MultipartFile video,
@@ -238,7 +240,7 @@ public class ResearchController {
     }
 
     @DeleteMapping("/{id}/video-promo")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> removeVideoPromo(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.removeVideoPromo(id, user.getId()));
@@ -249,7 +251,7 @@ public class ResearchController {
     // ══════════════════════════════════════════════════════════════════════════
 
     @PostMapping(value = "/{id}/cover-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> uploadCoverImage(
             @PathVariable UUID id,
             @RequestPart("image") MultipartFile image,
@@ -264,7 +266,7 @@ public class ResearchController {
     }
 
     @DeleteMapping("/{id}/cover-image")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ResearchResponse> removeCoverImage(
             @PathVariable UUID id, @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(researchService.removeCoverImage(id, user.getId()));
@@ -279,7 +281,7 @@ public class ResearchController {
      * Use this after creation if you need to add more files later.
      */
     @PostMapping(value = "/{id}/media", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<MediaResponse> addMedia(
             @PathVariable UUID id,
             @RequestPart("file") MultipartFile file,
@@ -292,7 +294,7 @@ public class ResearchController {
     }
 
     @PatchMapping("/{id}/media/{mediaId}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<MediaResponse> updateMediaMetadata(
             @PathVariable UUID id,
             @PathVariable UUID mediaId,
@@ -302,7 +304,7 @@ public class ResearchController {
     }
 
     @DeleteMapping("/{id}/media/{mediaId}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Void> removeMedia(
             @PathVariable UUID id,
             @PathVariable UUID mediaId,
@@ -316,7 +318,7 @@ public class ResearchController {
     // ══════════════════════════════════════════════════════════════════════════
 
     @PatchMapping("/{id}/sources/{sourceId}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<SourceResponse> updateSource(
             @PathVariable UUID id,
             @PathVariable UUID sourceId,
@@ -326,7 +328,7 @@ public class ResearchController {
     }
 
     @PostMapping(value = "/{id}/sources/{sourceId}/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<SourceResponse> uploadSourceFile(
             @PathVariable UUID id,
             @PathVariable UUID sourceId,
@@ -354,7 +356,7 @@ public class ResearchController {
      * {@code RESEARCHER} or {@code SCHOLAR}.
      */
     @PostMapping("/{id}/contributors")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ContributorResponse> addContributor(
             @PathVariable UUID id,
             @Valid @RequestBody ContributorRequest request,
@@ -369,7 +371,7 @@ public class ResearchController {
      * in one form and submit it as a single PUT.
      */
     @PutMapping("/{id}/contributors")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<ContributorResponse>> replaceContributors(
             @PathVariable UUID id,
             @Valid @RequestBody List<ContributorRequest> contributors,
@@ -380,7 +382,7 @@ public class ResearchController {
 
     /** Update a single contributor's role / order / note. */
     @PatchMapping("/{id}/contributors/{contributorId}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<ContributorResponse> updateContributor(
             @PathVariable UUID id,
             @PathVariable UUID contributorId,
@@ -392,7 +394,7 @@ public class ResearchController {
 
     /** Remove a contributor row by its id. */
     @DeleteMapping("/{id}/contributors/{contributorId}")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Void> removeContributor(
             @PathVariable UUID id,
             @PathVariable UUID contributorId,
@@ -416,7 +418,8 @@ public class ResearchController {
     public ResponseEntity<ResearchResponse> getById(
             @PathVariable UUID id,
             @AuthenticationPrincipal User user) {
-        return ResponseEntity.ok(researchService.getById(id, user != null ? user.getId() : null));
+        ResearchResponse r = researchService.getById(id, user != null ? user.getId() : null);
+        return ResponseEntity.ok().eTag(ak.dev.nibras.app.common.web.Versions.etag(r.version())).body(r);
     }
 
     /** Get a full research detail by its URL slug. */
@@ -453,6 +456,20 @@ public class ResearchController {
     }
 
     /**
+     * Cursor-paginated public feed (preferred for infinite scroll): newest
+     * first, stable while new papers are published. First page: no
+     * {@code cursor}; next page: send back {@code nextCursor}; last page:
+     * {@code nextCursor} is null.
+     */
+    @GetMapping("/feed/cursor")
+    public ResponseEntity<ak.dev.nibras.app.common.pagination.CursorSlice<ResearchSummaryResponse>> getFeedCursor(
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Integer limit,
+            @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(researchService.getFeedCursor(cursor, limit, user != null ? user.getId() : null));
+    }
+
+    /**
      * Following feed — published researches from researchers that the
      * authenticated user follows, ordered by publish date descending.
      * Excludes blocked users in both directions.
@@ -481,7 +498,7 @@ public class ResearchController {
 
     /** The authenticated researcher's draft researches. */
     @GetMapping("/me/drafts")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Page<ResearchSummaryResponse>> getMyDrafts(
             @PageableDefault(size = 20) Pageable pageable,
             @AuthenticationPrincipal User user) {
@@ -490,7 +507,7 @@ public class ResearchController {
 
     /** All researches (all statuses) belonging to the authenticated researcher. */
     @GetMapping("/me/all")
-    @PreAuthorize("hasAnyRole('SCHOLAR', 'RESEARCHER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Page<ResearchSummaryResponse>> getMyResearches(
             @PageableDefault(size = 20) Pageable pageable,
             @AuthenticationPrincipal User user) {
@@ -597,6 +614,10 @@ public class ResearchController {
                     ak.dev.nibras.app.user.entity.User user,
             jakarta.servlet.http.HttpServletRequest request) {
         UUID requesterId = user != null ? user.getId() : null;
+        // Guest mode: a person who is not signed in gets the link but never changes the counter (no anonymous write).
+        if (requesterId == null) {
+            return ResponseEntity.ok(researchService.previewShareLink(id, ak.dev.nibras.app.share.OriginUtil.origin(request)));
+        }
         return ResponseEntity.ok(
                 researchService.recordShare(id, requesterId, ak.dev.nibras.app.share.OriginUtil.origin(request)));
     }

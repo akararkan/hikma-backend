@@ -60,6 +60,7 @@ public class TagAdminController {
 
         for (PostByIdEntity p : postByIdRepo.findAll()) {
             scanned++;
+            if (ak.dev.nibras.app.post.cassandra.service.CassandraPostService.DELETED.equals(p.getStatus())) continue;
             Set<String> tags = CassandraHashtagService.extractHashtags(p.getTextContent());
             if (tags.isEmpty()) continue;
             withHashtags++;

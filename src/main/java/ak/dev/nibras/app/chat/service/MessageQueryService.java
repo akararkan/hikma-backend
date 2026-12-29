@@ -19,6 +19,7 @@ import ak.dev.nibras.app.chat.repository.ConversationRepository;
 import ak.dev.nibras.app.chat.search.service.ChatSearchService;
 import ak.dev.nibras.app.chat.util.ChatBuckets;
 import ak.dev.nibras.app.chat.util.ChatModeration;
+import ak.dev.nibras.app.chat.util.MessageLinks;
 import ak.dev.nibras.app.chat.util.SnowflakeIdGenerator;
 import ak.dev.nibras.app.common.exception.ForbiddenException;
 import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
@@ -45,6 +46,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class MessageQueryService {
 
+    /** Per-conversation numbers (change set 034): attached to every hydrated message; catch-up by number. */
+    private final ak.dev.nibras.app.chat.seq.ChatSeqStore seqStore;
+
     /** How many buckets in-conversation search scans back before giving up. */
     private static final int SEARCH_MAX_BUCKETS = 24;   // ~240 days at BUCKET_DAYS=10
     private static final int SEARCH_MAX_SCANNED = 3000;
@@ -62,6 +66,8 @@ public class MessageQueryService {
     private final UserRepository userRepository;
     private final PollService pollService;
     private final ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository mediaGalleryRepo;
+    /** BF1: attachment state + view-once status on media (one lookup per page). */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaStateResolver mediaState;
 
     // ── Page (newest → older, bucket walk) ─────────────────────────────────────
 
@@ -122,6 +128,29 @@ public class MessageQueryService {
         return hydrate(out, userId);
     }
 
+    // ── Catch-up by number (docs/chat/BRIEF.md §15) ─────────────────────────────────
+
+    /**
+     * Everything numbered after {@code afterSeq}, oldest first: new messages, tombstones and system notes. Unlike
+     * {@link #sync}, a message held by moderation and released later has a HIGHER number than what the reader has
+     * already seen, so it is never skipped. Withheld numbers still advance {@code upToSeq}.
+     */
+    @Transactional(readOnly = true)
+    public ak.dev.nibras.app.chat.dto.response.SeqSyncResponse syncAfterSeq(UUID conversationId, UUID userId,
+                                                                           long afterSeq, int limit) {
+        Conversation convo = requireConversation(conversationId);
+        ConversationMember me = requireReadableMember(conversationId, userId);
+        Long floorId = floorMessageId(convo, me);
+        var page = seqStore.after(conversationId, afterSeq, limit);
+        List<Long> ids = page.entries().stream().map(ak.dev.nibras.app.chat.seq.ChatSeqStore.Entry::messageId).toList();
+        List<MessageResponse> items = hydrateByIds(ids, userId,
+                m -> conversationId.equals(m.getConversationId()) && (floorId == null || m.getMessageId() >= floorId),
+                false, true);
+        long upTo = page.entries().isEmpty() ? Math.max(0L, afterSeq)
+                : page.entries().get(page.entries().size() - 1).seq();
+        return new ak.dev.nibras.app.chat.dto.response.SeqSyncResponse(items, upTo, page.lastSeq(), page.hasMore());
+    }
+
     // ── Single message ───────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
@@ -150,8 +179,8 @@ public class MessageQueryService {
                 : mapper.toReplyPreview(messageByIdRepo.findById(m.getReplyToId()).orElse(null));
         boolean starred = starRepo.findByUserIdAndMessageId(userId, messageId).isPresent();
         ChatMapper.MessageExtras extras = extrasForOne(m, userId);
-        return mapper.toMessage(m, users, reactionService.detailFor(messageId, userId), reply,
-                starred, extras, userId);
+        return mediaState.enrichOne(mapper.toMessage(m, users, reactionService.detailFor(messageId, userId), reply,
+                starred, extras, userId), userId);
     }
 
     /** Live poll state for one message. */
@@ -287,8 +316,72 @@ public class MessageQueryService {
         ConversationMember me = requireReadableMember(conversationId, userId);
         Long floorId = floorMessageId(convo, me);
         List<Long> ids = pinRepo.findByConversationIdOrderByPinnedAtDesc(conversationId).stream()
+                .filter(ConversationPin::isLive)   // expired pins vanish immediately, the sweeper only tidies the rows
                 .map(ConversationPin::getMessageId).toList();
         return hydrateByIds(ids, userId, floorId);
+    }
+
+    // ── Gallery tabs by message type (Media / Voice / Files / Links / Locations) ────
+
+    /** Tabs of the chat-info gallery and the message types each one lists (docs/chat/CHAT_GROUPS.md §gallery). */
+    private static final Map<String, Set<String>> GALLERY_TYPES = Map.of(
+            "media", Set.of("IMAGE", "VIDEO", "GIF", "VIDEO_NOTE"),
+            "voice", Set.of("VOICE"),
+            "files", Set.of("FILE", "AUDIO", "AUDIO_FILE"),
+            "locations", Set.of("LOCATION", "LIVE_LOCATION"));
+    private static final int GALLERY_SCAN_CAP = 1_000;
+
+    /**
+     * One page of a gallery tab, newest first. A BOUNDED scan of the conversation's time buckets (at most
+     * {@value #GALLERY_SCAN_CAP} messages examined per call): {@code nextCursor} always advances past what was
+     * examined, so the client keeps paging until {@code hasMore} is false. Honours every read floor (cleared chat,
+     * history rule) and never returns deleted or held messages.
+     *
+     * @param tab media | voice | files | links | locations
+     */
+    @Transactional(readOnly = true)
+    public MessagePage<MessageResponse> galleryByType(UUID conversationId, UUID userId, String tab, Long cursor, int limit) {
+        String key = tab == null ? "" : tab.toLowerCase(java.util.Locale.ROOT);
+        boolean links = key.equals("links");
+        Set<String> types = GALLERY_TYPES.get(key);
+        if (!links && types == null) {
+            throw new ak.dev.nibras.app.common.exception.BadRequestException("Unknown gallery tab (use media, voice, files, links or locations).");
+        }
+        Conversation convo = requireConversation(conversationId);
+        ConversationMember me = requireReadableMember(conversationId, userId);
+        Long floorId = floorMessageId(convo, me);
+        int minBucket = ChatBuckets.bucketForTimestamp(historyFloorMillis(convo, me));
+        int bucket = cursor != null ? ChatBuckets.bucketOf(cursor)
+                : convo.getLastMessageId() != null ? ChatBuckets.bucketOf(convo.getLastMessageId()) : ChatBuckets.currentBucket();
+        int max = Math.min(Math.max(1, limit), 50);
+
+        List<MessageByConversationEntity> out = new ArrayList<>(max);
+        Long cur = cursor;
+        long lastScanned = cursor == null ? Long.MAX_VALUE : cursor;
+        int scanned = 0;
+        boolean exhausted = false;
+        outer:
+        while (bucket >= minBucket) {
+            List<MessageByConversationEntity> rows = cur != null
+                    ? messageRepo.pageBefore(conversationId, bucket, cur, 100)
+                    : messageRepo.firstPage(conversationId, bucket, 100);
+            for (MessageByConversationEntity r : rows) {
+                scanned++;
+                lastScanned = r.getMessageId();
+                if (floorId != null && r.getMessageId() < floorId) continue;
+                if (Boolean.TRUE.equals(r.getDeleted()) || ChatModeration.held(r.getModerationStatus())) continue;
+                boolean match = links ? MessageLinks.hasLink(r.getBody())
+                        : r.getType() != null && types.contains(r.getType());
+                if (match) out.add(r);
+                if (out.size() >= max || scanned >= GALLERY_SCAN_CAP) break outer;
+            }
+            if (rows.size() >= 100) { cur = rows.get(rows.size() - 1).getMessageId(); continue; }   // more in this bucket
+            bucket--;
+            cur = null;
+        }
+        if (bucket < minBucket) exhausted = true;
+        boolean hasMore = !exhausted;
+        return new MessagePage<>(hydrate(out, userId), hasMore ? lastScanned : null, hasMore);
     }
 
     // ── Shared-media gallery ───────────────────────────────────────────────────────
@@ -372,6 +465,13 @@ public class MessageQueryService {
     private List<MessageResponse> hydrateByIds(List<Long> ids, UUID viewerId,
                                                java.util.function.Predicate<MessageByIdEntity> visible,
                                                boolean viewerReactions) {
+        return hydrateByIds(ids, viewerId, visible, viewerReactions, false);
+    }
+
+    /** {@code timeline}: keep tombstones and system notes (catch-up shows them; search and pins do not). */
+    private List<MessageResponse> hydrateByIds(List<Long> ids, UUID viewerId,
+                                               java.util.function.Predicate<MessageByIdEntity> visible,
+                                               boolean viewerReactions, boolean timeline) {
         if (ids == null || ids.isEmpty()) return List.of();
         Map<Long, MessageByIdEntity> byId = messageByIdRepo.findAllByMessageIdIn(ids).stream()
                 .collect(Collectors.toMap(MessageByIdEntity::getMessageId, e -> e, (a, b) -> a));
@@ -402,8 +502,8 @@ public class MessageQueryService {
             if (m == null) continue;
             if (!visible.test(m)) continue;
             if (hidden.contains(id)) continue;       // per-user "delete for me"
-            if (Boolean.TRUE.equals(m.getDeleted())) continue;
-            if (MessageType.SYSTEM.name().equals(m.getType())) continue;
+            if (!timeline && Boolean.TRUE.equals(m.getDeleted())) continue;
+            if (!timeline && MessageType.SYSTEM.name().equals(m.getType())) continue;
             // Held for automated moderation — dropped outright rather than returned
             // blank, so a search hit or a pinned entry can't advertise its existence.
             if (ChatModeration.hiddenFrom(m.getModerationStatus(), m.getSenderId(), viewerId)) continue;
@@ -413,7 +513,7 @@ public class MessageQueryService {
             out.add(mapper.toMessage(m, users, reactions.getOrDefault(id, List.of()), reply,
                     starred.contains(id), extras, viewerId));
         }
-        return out;
+        return withSeqs(mediaState.enrich(out, viewerId));
     }
 
     // ── hydration ──────────────────────────────────────────────────────────────────
@@ -458,6 +558,16 @@ public class MessageQueryService {
             out.add(mapper.toMessage(r, users, reactions.getOrDefault(r.getMessageId(), List.of()), reply,
                     starred.contains(r.getMessageId()), extras, viewerId));
         }
+        return withSeqs(mediaState.enrich(out, viewerId));
+    }
+
+    /** Each message with its per-conversation number (one indexed read per page). */
+    private List<MessageResponse> withSeqs(List<MessageResponse> list) {
+        if (list == null || list.isEmpty()) return list;
+        Map<Long, Long> seqs = seqStore.seqsOf(list.stream().map(MessageResponse::messageId).toList());
+        if (seqs == null || seqs.isEmpty()) return list;
+        List<MessageResponse> out = new ArrayList<>(list.size());
+        for (MessageResponse r : list) out.add(r.withSeq(seqs.get(r.messageId())));
         return out;
     }
 
@@ -511,11 +621,18 @@ public class MessageQueryService {
             long clearedFloor = me.getClearedBeforeMessageId() + 1; // strictly-after the cleared id
             floor = (floor == null) ? clearedFloor : Math.max(floor, clearedFloor);
         }
+        // Group history rule (OFF / LAST_50 stamped at join time) — see GroupGovernanceService.
+        if (me.getHistoryFromMessageId() > 0) {
+            floor = (floor == null) ? me.getHistoryFromMessageId() : Math.max(floor, me.getHistoryFromMessageId());
+        }
         return floor;
     }
 
     private static boolean hidesHistory(Conversation convo) {
+        // v2 groups carry an explicit historyMode and stamp each member's floor at join time
+        // (conversation_members.history_from_message_id); only legacy groups fall back to the join-time rule.
         return convo.isGroup() && convo.getGroupSettings() != null
+                && convo.getGroupSettings().getHistoryMode() == null
                 && !convo.getGroupSettings().isHistoryVisibleToNewMembers();
     }
 }

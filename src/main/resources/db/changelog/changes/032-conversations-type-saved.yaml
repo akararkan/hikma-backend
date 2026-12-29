@@ -1,0 +1,19 @@
+databaseChangeLog:
+  - changeSet:
+      id: 032-conversations-type-saved
+      author: nibras
+      comment: >
+        GET /api/v1/chat/saved answered 409 DATA_INTEGRITY_VIOLATION for every user who had no "Saved messages" yet: the
+        ConversationType enum has SAVED (BF1) but the check constraint created by the baseline schema allows only DIRECT and
+        GROUP, so the first INSERT of a saved conversation violated conversations_type_check. Widen the constraint. Additive:
+        no existing row changes and every previously valid value stays valid.
+      changes:
+        - sql:
+            sql: ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_type_check;
+        - sql:
+            sql: ALTER TABLE conversations ADD CONSTRAINT conversations_type_check CHECK (type IN ('DIRECT', 'GROUP', 'SAVED'));
+      rollback:
+        - sql:
+            sql: ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_type_check;
+        - sql:
+            sql: ALTER TABLE conversations ADD CONSTRAINT conversations_type_check CHECK (type IN ('DIRECT', 'GROUP'));

@@ -93,7 +93,7 @@ public class WhoToFollowService {
 
     /**
      * Returns popular accounts the viewer does not yet follow.
-     * Ordered: SCHOLAR → RESEARCHER → USER, then by follower count DESC.
+     * Ordered by follower count DESC (no account-type ranking — every member is a USER).
      * Block-filtered and self-excluded via SQL subqueries.
      */
     @Transactional(readOnly = true)
@@ -181,10 +181,6 @@ public class WhoToFollowService {
     }
 
     private static String reason(User u) {
-        return switch (u.getRole()) {
-            case SCHOLAR    -> "Verified Scholar";
-            case RESEARCHER -> "Verified Researcher";
-            default         -> "Suggested for you";
-        };
+        return "Suggested for you";
     }
 }

@@ -16,7 +16,7 @@ public record FollowSuggestionResponse(
         String  displayName,
         String  avatarUrl,
         long    followerCount,
-        Role    role,           // USER / RESEARCHER / SCHOLAR — drives the badge on the card
+        Role    role,           // USER (or ADMIN) — no badge is derived from it any more
         boolean isFollowing,
         int     mutualCount,    // 0 for who-to-follow results (no mutual signal)
         String  reason          // human-readable: "3 mutual follows" / "Verified Scholar"

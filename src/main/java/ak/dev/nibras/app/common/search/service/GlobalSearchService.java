@@ -75,15 +75,27 @@ public class GlobalSearchService {
     private final SearchQueryLogService   queryLog;
 
     /**
+     * Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md §2): a private account's posts and reels never appear in
+     * search for a viewer who doesn't follow them. People results are unaffected (a private account is still
+     * findable as a person). Unset = nothing is private.
+     */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /**
      * Only the fields the hit-mapper actually reads leave the ES node —
      * bodies, keyword arrays, counters and everything else stay behind
      * instead of riding every response. {@code SOURCE_BARE} covers the two
      * fields needed to type/deep-link a hit; {@code SOURCE_EXPANDED} adds
      * the preview + attribution fields {@link #inlineBrief} inlines.
      */
-    private static final String[] SOURCE_BARE = {"postType", "questionId"};
+    private static final String[] SOURCE_BARE = {"postType", "questionId", "authorId"};
     private static final String[] SOURCE_EXPANDED = {
-            "postType", "questionId", "createdAt",
+            "postType", "questionId", "authorId", "createdAt",
             "title", "textContent", "body",
             "displayName", "fname", "lname", "username",
             "artistName", "authorName", "authorUsername",
@@ -487,12 +499,6 @@ public class GlobalSearchService {
                                 .factor(1.0)
                                 .modifier(FieldValueFactorModifier.Log1p)
                                 .missing(0.0)))
-                // Accepted answers — the author marked this one as THE
-                // answer; add a flat +2.0 so it outranks sibling answers of
-                // equal text relevance.
-                .functions(fn -> fn
-                        .filter(f -> f.term(t -> t.field("accepted").value(true)))
-                        .weight(2.0))
                 .scoreMode(FunctionScoreMode.Sum)
                 .boostMode(FunctionBoostMode.Multiply)));
     }
@@ -500,8 +506,27 @@ public class GlobalSearchService {
     // ── Hit → DTO ────────────────────────────────────────────────────────────
 
     private List<GlobalSearchHit> toItems(SearchHits<EntityAsMap> hits, boolean expand) {
+        // Post/reel hits whose author is a private account the viewer does not follow are dropped.
+        Set<UUID> postAuthors = new HashSet<>();
+        for (SearchHit<EntityAsMap> h : hits.getSearchHits()) {
+            if (IDX_POSTS.equals(h.getIndex())) {
+                UUID a = sourceUuid(h, "authorId");
+                if (a != null) postAuthors.add(a);
+            }
+        }
+        Set<UUID> hidden;
+        try {
+            hidden = postAuthors.isEmpty() ? Set.of() : privateAccounts.hiddenFor(
+                    ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null), postAuthors);
+        } catch (Exception e) {
+            hidden = postAuthors;                                  // fail closed
+        }
         List<GlobalSearchHit> out = new ArrayList<>(hits.getSearchHits().size());
         for (SearchHit<EntityAsMap> h : hits.getSearchHits()) {
+            if (!hidden.isEmpty() && IDX_POSTS.equals(h.getIndex())) {
+                UUID a = sourceUuid(h, "authorId");
+                if (a != null && hidden.contains(a)) continue;
+            }
             GlobalSearchHit hit = toHit(h, expand);
             if (hit != null) out.add(hit);
         }

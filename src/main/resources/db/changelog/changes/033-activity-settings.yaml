@@ -1,0 +1,27 @@
+databaseChangeLog:
+  # Your Activity v2 (docs/activity/ACTIVITY_API.md, "GET /settings and PUT /settings"). Additive only: a user with no
+  # row has history on and no auto-delete, so every existing account keeps today's behaviour. The watch-history tables
+  # themselves live in Cassandra (activity_views_by_user, activity_view_state; rollback in docs/activity/rollback.cql).
+
+  - changeSet:
+      id: 033-activity-settings
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS activity_settings (
+                user_id           uuid        PRIMARY KEY,
+                history_paused    boolean     NOT NULL DEFAULT false,
+                auto_delete_days  integer     NULL,
+                updated_at        timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT ck_activity_settings_auto_delete_days
+                  CHECK (auto_delete_days IS NULL OR auto_delete_days IN (30, 90, 180, 365))
+              );
+              CREATE INDEX IF NOT EXISTS idx_activity_settings_auto_delete
+                ON activity_settings (user_id) WHERE auto_delete_days IS NOT NULL
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS activity_settings

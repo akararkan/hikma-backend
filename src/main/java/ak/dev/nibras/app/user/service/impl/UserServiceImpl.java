@@ -6,6 +6,7 @@ import ak.dev.nibras.app.common.exception.DuplicateResourceException;
 import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
 import ak.dev.nibras.app.common.exception.UnauthorizedException;
 import ak.dev.nibras.app.common.messages.UserMessages;
+import ak.dev.nibras.app.security.ProfileViewer;
 import ak.dev.nibras.app.security.SecurityUtils;
 import ak.dev.nibras.app.user.dto.request.AddContactRequest;
 import ak.dev.nibras.app.user.dto.request.AddLinkRequest;
@@ -31,6 +32,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -42,7 +44,18 @@ public class UserServiceImpl implements UserService {
     private final UserRepository         userRepository;
     private final UserProfileRepository  profileRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    /** CH1: ends live locations / removes chat files on account events (its own dependencies are lazy). */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle chatMediaLifecycle;
+    private final org.springframework.context.ApplicationEventPublisher erasureEvents;
     private final UserMapper             userMapper;
+
+    /** Reels viewer spec §3.2: handle-change rate limit, reservation and look-alike check (optional bean). */
+    private ak.dev.nibras.app.feed.reels.viewer.HandleGuard handleGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setHandleGuard(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.reels.viewer.HandleGuard g) {
+        this.handleGuard = g;
+    }
     private final ak.dev.nibras.app.user.search.service.UserSearchService userSearch;
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -53,34 +66,43 @@ public class UserServiceImpl implements UserService {
     @Transactional(readOnly = true)
     public UserResponse getProfile(UUID userId) {
         User user = findActiveOrThrow(userId);
-        return userMapper.toResponse(user);
+        return viewable(user, "id", userId);
     }
 
+    /**
+     * By handle only. This used to fall back to an e-mail lookup when the identifier contained '@', which let an
+     * anonymous caller test whether an address is registered (and read it back); a handle can never contain '@'
+     * (USER_API §8.1), so such an identifier is simply not a user. The exact-address lookup is {@link #getProfileByEmail}.
+     */
     @Override
     @Transactional(readOnly = true)
     public UserResponse getProfileByUsername(String identifier) {
-        boolean isEmail = identifier != null && identifier.contains("@");
-
-        User user = isEmail
-            ? userRepository.findByEmailAndDeletedAtIsNull(identifier).orElse(null)
+        User user = identifier == null || identifier.contains("@") ? null
             : userRepository.findByUsernameAndDeletedAtIsNull(identifier).orElse(null);
-
-        if (user == null) {
-            user = isEmail
-                ? userRepository.findByUsernameAndDeletedAtIsNull(identifier).orElse(null)
-                : userRepository.findByEmailAndDeletedAtIsNull(identifier).orElse(null);
-        }
-
         if (user == null) throw new ResourceNotFoundException("User", "username", identifier);
-        return userMapper.toResponse(user);
+        return viewable(user, "username", identifier);
     }
 
+    /** Callers must be signed in and rate limited (UserController); the answer is the same view any stranger gets. */
     @Override
     @Transactional(readOnly = true)
     public UserResponse getProfileByEmail(String email) {
         User user = userRepository.findByEmailAndDeletedAtIsNull(email)
-            .orElseThrow(() -> new ResourceNotFoundException("User", "email", email));
-        return userMapper.toResponse(user);
+            .orElseThrow(() -> new ResourceNotFoundException("User", "email", "?"));
+        return viewable(user, "email", "?");
+    }
+
+    /**
+     * What the current request's viewer may see of {@code user}: a suspended account is invisible (the same 404 as a
+     * missing one) to everyone except the account holder and ADMIN; everyone else gets the viewer-specific mapping
+     * (no e-mail/role for strangers, a private account's locked header for non-followers).
+     */
+    private UserResponse viewable(User user, String field, Object key) {
+        ProfileViewer viewer = ProfileViewer.current();
+        if (user.isSuspended() && !viewer.seesPrivateFieldsOf(user.getId())) {
+            throw new ResourceNotFoundException("User", field, key);
+        }
+        return userMapper.toResponse(user, viewer);
     }
 
     @Override
@@ -108,7 +130,10 @@ public class UserServiceImpl implements UserService {
             if (userRepository.existsByUsernameAndDeletedAtIsNull(req.username())) {
                 throw new DuplicateResourceException("User", "username", req.username());
             }
+            String previousHandle = user.getUsername();
+            if (handleGuard != null) handleGuard.checkChange(myId, previousHandle, req.username());
             user.setUsername(req.username());
+            if (handleGuard != null) handleGuard.recordChange(myId, previousHandle, req.username());
             changes++;
         }
 
@@ -254,22 +279,22 @@ public class UserServiceImpl implements UserService {
     @Transactional(readOnly = true)
     public Page<UserResponse> searchUsers(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
-            return userRepository.findAllActive(pageable).map(userMapper::toResponse);
+            ProfileViewer viewer = ProfileViewer.current();
+            Page<User> all = userRepository.findAllActive(pageable);
+            java.util.List<User> shown = all.getContent().stream().filter(u -> searchable(u, viewer)).toList();
+            Map<UUID, UserResponse> mapped = userMapper.toResponses(shown, viewer);
+            return new org.springframework.data.domain.PageImpl<>(
+                    shown.stream().map(u -> mapped.get(u.getId())).toList(), pageable, all.getTotalElements());
         }
-        return pageRanked(searchRanked(query.trim(), fetchLimit(pageable)), pageable, u -> true);
+        ProfileViewer viewer = ProfileViewer.current();
+        return pageRanked(searchRanked(query.trim(), fetchLimit(pageable)), pageable, u -> searchable(u, viewer), viewer);
     }
 
     @Override
     @Transactional(readOnly = true)
     public Page<UserResponse> searchEligibleContributors(String query, Pageable pageable) {
-        var roles = java.util.List.of(
-                ak.dev.nibras.app.user.enums.Role.RESEARCHER,
-                ak.dev.nibras.app.user.enums.Role.SCHOLAR);
-        if (query == null || query.isBlank()) {
-            return userRepository.findActiveByRoles(roles, pageable).map(userMapper::toResponse);
-        }
-        return pageRanked(searchRanked(query.trim(), fetchLimit(pageable)),
-                pageable, u -> roles.contains(u.getRole()));
+        // Any member can be a contributor (there are no researcher / scholar account types).
+        return searchUsers(query, pageable);
     }
 
     /**
@@ -296,14 +321,17 @@ public class UserServiceImpl implements UserService {
         return ids.stream().map(byId::get).filter(java.util.Objects::nonNull).toList();
     }
 
+    /** A suspended account is not findable by anyone but ADMIN (and itself). */
+    private static boolean searchable(User u, ProfileViewer viewer) {
+        return !u.isSuspended() || viewer.seesPrivateFieldsOf(u.getId());
+    }
+
     private Page<UserResponse> pageRanked(java.util.List<User> ranked, Pageable pageable,
-                                          java.util.function.Predicate<User> filter) {
+                                          java.util.function.Predicate<User> filter, ProfileViewer viewer) {
         java.util.List<User> filtered = ranked.stream().filter(filter).toList();
-        java.util.List<UserResponse> slice = filtered.stream()
-            .skip(pageable.getOffset())
-            .limit(pageable.getPageSize())
-            .map(userMapper::toResponse)
-            .toList();
+        java.util.List<User> pageUsers = filtered.stream().skip(pageable.getOffset()).limit(pageable.getPageSize()).toList();
+        Map<UUID, UserResponse> mapped = userMapper.toResponses(pageUsers, viewer);
+        java.util.List<UserResponse> slice = pageUsers.stream().map(u -> mapped.get(u.getId())).toList();
         return new org.springframework.data.domain.PageImpl<>(slice, pageable, filtered.size());
     }
 
@@ -329,10 +357,15 @@ public class UserServiceImpl implements UserService {
         }
 
         refreshTokenRepository.revokeAllForUser(myId);
+        chatMediaLifecycle.onAccountDeleted(myId);   // CH1: live shares end, chat files and voice messages are removed
         user.audit(AuditAction.DELETE, "Account soft-deleted by user");
         userRepository.save(user);
         userRepository.softDelete(user.getId());
         userSearch.deleteAsync(myId);
+        // Immediate self-delete has no grace period: deactivate AND erase the newer stores (tracked, retried; after commit).
+        erasureEvents.publishEvent(new ak.dev.nibras.app.settings.data.erasure.AccountErasure.Requested(myId,
+                java.util.Set.of(ak.dev.nibras.app.settings.data.erasure.AccountErasure.Phase.DEACTIVATE,
+                        ak.dev.nibras.app.settings.data.erasure.AccountErasure.Phase.ERASE), "self-delete"));
 
         log.warn("User [{}] ({}) account soft-deleted", myId, user.getEmail());
     }

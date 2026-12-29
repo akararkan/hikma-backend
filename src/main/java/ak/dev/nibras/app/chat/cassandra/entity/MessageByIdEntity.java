@@ -43,10 +43,14 @@ public class MessageByIdEntity {
     /** JSON location payload for {@code LOCATION} messages. */
     @Column("location")        private String location;
     /** JSON contact payload for {@code CONTACT} messages. */
+    /** JSON reference of a SHARE message: {"t":"POST","id":"…"} — never a copy of the content. */
+    @Column("share")           private String share;
     @Column("contact")         private String contact;
     @Column("deleted")         private Boolean deleted;
     @Column("edited_at")       private Instant editedAt;
     @Column("system_event")    private String systemEvent;
+    /** JSON {"k":"i18n.key","p":{...}} for SYSTEM messages — structured parameters so clients localize (docs/chat/CHAT_GROUPS.md). */
+    @Column("system_params")   private String systemParams;
     @Column("created_at")      private Instant createdAt;
     /** Twin of {@code messages_by_conversation.moderation_status} — the applier
      *  resolves a message through this table, so it needs the same flag. */

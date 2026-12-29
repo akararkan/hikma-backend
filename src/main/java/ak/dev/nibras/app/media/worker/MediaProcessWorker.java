@@ -71,6 +71,8 @@ public class MediaProcessWorker {
     private final MediaScanner scanner;
     private final MediaProperties props;
     private final MediaReadyDispatcher readyDispatcher;
+    /** In ACTIVE mode the quality-first video pipeline owns a video's ladder; this legacy worker stands aside for it. */
+    private final ak.dev.nibras.app.media.video.VideoService videoPipeline;
 
     @RabbitListener(queues = MEDIA_PROCESS_QUEUE, containerFactory = "mediaListenerContainerFactory")
     public void onProcessRequested(MediaProcessRequestedEvent event) {
@@ -79,6 +81,10 @@ public class MediaProcessWorker {
         MediaAsset asset = assetRepo.findById(assetId).orElse(null);
         if (asset == null) {
             log.warn("[MEDIA-WORKER] asset {} not found — dropping message", assetId);
+            return;
+        }
+        if (asset.getType() != null && asset.getType().isVideo() && videoPipeline.pipelineOwnsLadder(assetId)) {
+            log.debug("[MEDIA-WORKER] {} is owned by the video pipeline — legacy ladder skipped", assetId);
             return;
         }
         if (asset.getStatus() == MediaStatus.READY

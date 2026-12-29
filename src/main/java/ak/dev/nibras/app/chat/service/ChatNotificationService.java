@@ -90,6 +90,40 @@ public class ChatNotificationService {
                 "MESSAGE_MENTION:" + conversationId + ":" + recipientId));
     }
 
+    /*
+     * Group governance bells (docs/chat/CHAT_GROUPS.md). They deliberately reuse the ADDED_TO_GROUP kind so no new
+     * notification type has to be threaded through the email/category tables; the title tells them apart and the
+     * deep link ("Conversation", id) opens the group (or the invitation list for an invitee who is not a member yet).
+     */
+    public void notifyGroupInvitation(UUID inviteeId, UUID inviterId, UUID conversationId, String groupTitle,
+                                      String inviterLabel, boolean rejoin) {
+        notifications.deliverAsync(new DeliverRequest(
+                inviteeId, NotificationKind.ADDED_TO_GROUP,
+                rejoin ? "Rejoin group?" : "Group invitation",
+                truncate(inviterLabel + (rejoin ? " would like to add you back to " : " invited you to ")
+                        + (groupTitle == null ? "a group" : "\"" + groupTitle + "\""), 160),
+                inviterId, "Conversation", conversationId,
+                "GROUP_INVITATION:" + conversationId + ":" + inviteeId));
+    }
+
+    public void notifyJoinRequest(UUID adminId, UUID requesterId, UUID conversationId, String groupTitle, String requesterLabel) {
+        notifications.deliverAsync(new DeliverRequest(
+                adminId, NotificationKind.ADDED_TO_GROUP, "Join request",
+                truncate(requesterLabel + " wants to join " + (groupTitle == null ? "your group" : "\"" + groupTitle + "\""), 160),
+                requesterId, "Conversation", conversationId,
+                "GROUP_JOIN_REQUEST:" + conversationId + ":" + requesterId + ":" + adminId));
+    }
+
+    public void notifyJoinDecision(UUID requesterId, UUID deciderId, UUID conversationId, String groupTitle, boolean approved) {
+        notifications.deliverAsync(new DeliverRequest(
+                requesterId, NotificationKind.ADDED_TO_GROUP,
+                approved ? "Request approved" : "Request declined",
+                approved ? "You can now chat in " + (groupTitle == null ? "the group" : "\"" + groupTitle + "\"")
+                         : "Your request to join " + (groupTitle == null ? "the group" : "\"" + groupTitle + "\"") + " was not approved",
+                deciderId, "Conversation", conversationId,
+                "GROUP_JOIN_DECISION:" + conversationId + ":" + requesterId));
+    }
+
     private static String truncate(String s, int max) {
         if (s == null) return null;
         return s.length() <= max ? s : s.substring(0, max - 1) + "…";

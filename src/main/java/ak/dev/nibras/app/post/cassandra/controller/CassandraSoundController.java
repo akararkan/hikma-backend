@@ -26,7 +26,11 @@ public class CassandraSoundController {
 
     private final CassandraSoundService soundService;
 
-    private static final Set<Role> MODERATION_ROLES = Set.of(Role.ADMIN, Role.MODERATOR);
+    /** "Only me" / "Followers" posts, held and deleted posts, private accounts (post/audience). Absent only in hand-wired unit tests. */
+    private ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVisiblePosts(ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts) { this.visiblePosts = visiblePosts; }
 
     /** {@code uploaderId} is ignored — the uploader is always the authenticated caller. */
     public record UploadSoundRequest(String title, String artistName, String audioUrl,
@@ -44,10 +48,10 @@ public class CassandraSoundController {
      */
     @Deprecated
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<SoundEntity> upload(@RequestBody UploadSoundRequest req,
                                               @AuthenticationPrincipal User user) {
-        boolean privileged  = user.getRole() != null && MODERATION_ROLES.contains(user.getRole());
+        boolean privileged  = user.getRole() == Role.ADMIN;
         boolean autoApprove = Boolean.TRUE.equals(req.autoApprove()) && privileged;
         SoundEntity created = soundService.createSound(
                 req.title(), req.artistName(), req.audioUrl(),
@@ -113,7 +117,9 @@ public class CassandraSoundController {
     @GetMapping("/{id}/posts")
     public List<PostBySoundEntity> postsUsing(@PathVariable UUID id,
                                               @RequestParam(defaultValue = "20") int pageSize) {
-        return soundService.postsUsingSound(id, pageSize);
+        List<PostBySoundEntity> rows = soundService.postsUsingSound(id, pageSize);
+        return visiblePosts == null ? rows
+                : visiblePosts.filter(ak.dev.nibras.app.security.SecurityUtils.getCurrentUserId().orElse(null), rows, PostBySoundEntity::getPostId);
     }
 
     /** Use count for trending UI ("used in N posts"). */

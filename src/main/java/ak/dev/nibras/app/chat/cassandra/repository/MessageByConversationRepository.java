@@ -113,6 +113,13 @@ public interface MessageByConversationRepository
                    @Param("bucket") int bucket,
                    @Param("messageId") long messageId);
 
+    /** Admin delete: tombstone like {@link #tombstone}, and mark WHO removed it so the placeholder can say so. */
+    @Query("UPDATE messages_by_conversation SET deleted = true, body = null, media = null, system_event = 'REMOVED_BY_ADMIN' " +
+           "WHERE conversation_id = :cid AND bucket = :bucket AND message_id = :messageId")
+    void tombstoneRemovedByAdmin(@Param("cid") UUID conversationId,
+                                 @Param("bucket") int bucket,
+                                 @Param("messageId") long messageId);
+
     /** Hard-remove a single row (used only by whole-conversation purge). */
     @Query("DELETE FROM messages_by_conversation " +
            "WHERE conversation_id = :cid AND bucket = :bucket AND message_id = :messageId")

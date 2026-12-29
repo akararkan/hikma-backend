@@ -55,7 +55,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String path = request.getServletPath();
         return path.equals("/api/v1/auth/login")
                 || path.equals("/api/v1/auth/register")
-                || path.equals("/api/v1/auth/refresh");
+                || path.equals("/api/v1/auth/refresh")
+                || path.startsWith("/api/v1/signup/")
+                // Guest mode: the public read API never authenticates. A stale or invalid token must not turn a public read into a 401;
+                // a request that carries credentials is still answered as a guest request, uncacheable (docs/guest/BRIEF.md section 6).
+                || path.startsWith("/api/v1/public/");
     }
 
     @Override
@@ -137,8 +141,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 log.warn("Impersonation token attempted {} {} — mutations are forbidden",
                         request.getMethod(), request.getRequestURI());
                 writeErrorResponse(response, request, HttpStatus.FORBIDDEN,
-                        "Impersonation sessions are read-only.",
+                        ak.dev.nibras.app.common.security.RbacErrorLocalizer.textFor("IMPERSONATION_READ_ONLY", request,
+                                "Impersonation sessions are read-only."),
                         "IMPERSONATION_READ_ONLY");
+                return;
+            }
+
+            // ── 3c. "View as user" never shows PRIVATE conversations: direct messages, group chats, message
+            //        requests, streams and presence stay between their participants (RBAC: an ADMIN must not
+            //        read private chat contents, not even through an impersonation view).
+            if (impersonation && isPrivateConversationPath(request.getRequestURI())) {
+                log.warn("Impersonation token attempted private chat read {}", request.getRequestURI());
+                writeErrorResponse(response, request, HttpStatus.FORBIDDEN,
+                        ak.dev.nibras.app.common.security.RbacErrorLocalizer.textFor(
+                                ak.dev.nibras.app.common.messages.RbacMessages.IMPERSONATION_PRIVATE_BLOCKED, request,
+                                ak.dev.nibras.app.common.messages.RbacMessages.IMPERSONATION_PRIVATE_BLOCKED_MSG),
+                        ak.dev.nibras.app.common.messages.RbacMessages.IMPERSONATION_PRIVATE_BLOCKED);
                 return;
             }
 
@@ -162,6 +180,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     writeErrorResponse(response, request, HttpStatus.UNAUTHORIZED,
                             "Your account is disabled. Please contact support.",
                             "AUTH_ACCOUNT_DISABLED");
+                    return;
+                }
+
+                if (userDetails instanceof ak.dev.nibras.app.user.entity.User suspended && suspended.isSuspended()) {
+                    log.warn("Suspended user [{}] attempted access on {} {}",
+                            userId, request.getMethod(), request.getRequestURI());
+                    writeErrorResponse(response, request, HttpStatus.UNAUTHORIZED,
+                            "Your account is suspended "
+                                    + ak.dev.nibras.app.settings.safety.sanction.SanctionPolicy
+                                            .describeUntil(suspended.getSuspendedUntil()) + ".",
+                            "AUTH_ACCOUNT_SUSPENDED");
                     return;
                 }
 
@@ -254,6 +283,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
     }
 
+    /** Route prefixes that carry private conversation data (DMs, groups, requests, streams, presence). */
+    private static final String[] PRIVATE_CONVERSATION_PREFIXES = {
+            "/api/v1/chat", "/api/v1/conversations", "/api/v1/message-requests", "/api/v1/messages",
+            "/api/v1/messaging", "/api/v1/presence", "/api/v1/group-invitations", "/api/v1/group-invites",
+            // personal-data exports hold the member's DMs too
+            "/api/v1/privacy/export"
+    };
+
+    static boolean isPrivateConversationPath(String uri) {
+        if (uri == null) return false;
+        for (String prefix : PRIVATE_CONVERSATION_PREFIXES) {
+            if (uri.equals(prefix) || uri.startsWith(prefix + "/")) return true;
+        }
+        return false;
+    }
+
     private static boolean isSafeMethod(String method) {
         return "GET".equalsIgnoreCase(method)
                 || "HEAD".equalsIgnoreCase(method)
@@ -291,7 +336,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 .message(message)
                 .path(request.getRequestURI())
                 .errorCode(errorCode)
-                .traceId(UUID.randomUUID().toString())
+                .traceId(ak.dev.nibras.app.common.web.RequestIdFilter.current())
                 .build();
 
         response.setStatus(status.value());

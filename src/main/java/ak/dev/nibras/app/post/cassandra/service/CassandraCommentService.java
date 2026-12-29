@@ -4,6 +4,9 @@ import ak.dev.nibras.app.post.cassandra.entity.CommentByPostEntity;
 import ak.dev.nibras.app.post.cassandra.entity.CommentLookupEntity;
 import ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity;
 import ak.dev.nibras.app.post.cassandra.entity.ReplyByCommentEntity;
+import ak.dev.nibras.app.feed.social.FeedSignals;
+import ak.dev.nibras.app.common.exception.BadRequestException;
+import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
 import ak.dev.nibras.app.common.messages.PostMessages;
 import ak.dev.nibras.app.common.notification.NotificationKind;
 import ak.dev.nibras.app.moderation.enums.ModeratedEntityType;
@@ -27,6 +30,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -83,11 +87,29 @@ public class CassandraCommentService {
      * the model, and the edit path is now covered too.
      */
     private final ContentModerationService     contentModeration;
+    /** Feed v2: a visible comment becomes social context; a removed one retracts it. */
+    private final FeedSignals                  feedSignals;
+    /** Create flow: the creator's "turn comments off" choice (docs/create/CREATE_FLOW.md section 6.1). Absent in unit tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings;
+
+    /** Comments turned off by the creator: new comments and replies are refused; existing ones stay readable. */
+    private void requireCommentsOn(UUID postId) {
+        if (postSettings == null) return;
+        boolean off;
+        try { off = postSettings.commentsOff(postId); }
+        catch (RuntimeException e) { log.debug("[COMMENT] settings lookup skipped for {}: {}", postId, e.getMessage()); return; }
+        if (off) {
+            throw new ak.dev.nibras.app.common.exception.AppException("Comments are turned off for this post.",
+                    org.springframework.http.HttpStatus.FORBIDDEN, "COMMENTS_DISABLED");
+        }
+    }
 
     // ── Create top-level comment ─────────────────────────────────────────────
 
     public CommentByPostEntity createComment(UUID postId, UUID authorId,
                                              String text, String mediaUrl, String mediaType) {
+        requireCommentsOn(postId);
         // Dedup BEFORE moderation: a client retry must not open a second
         // moderation case for text that already has a verdict, and returning the
         // stored row is the whole point of the guard.
@@ -149,6 +171,18 @@ public class CassandraCommentService {
      */
     public void publishComment(UUID postId, UUID commentId, UUID parentId, UUID authorId,
                                String text, String mediaUrl, String mediaType) {
+        publishComment(postId, commentId, parentId, authorId, text, mediaUrl, mediaType, null);
+    }
+
+    /**
+     * {@code replyToUserId}: the author of the comment the user tapped Reply on. A reply to a reply is stored under
+     * the thread's first comment (depth 1), so without this the person actually answered was never told. Null on
+     * the moderation-release path, which does not keep it; the thread's first author is still told there, and the
+     * "@name" the app puts at the start of the reply reaches the person answered as a mention.
+     */
+    public void publishComment(UUID postId, UUID commentId, UUID parentId, UUID authorId,
+                               String text, String mediaUrl, String mediaType, UUID replyToUserId) {
+        Set<UUID> notified = Set.of();
         if (parentId == null) {
             broadcast(postId, commentId, null, authorId, text, mediaUrl, mediaType,
                       PostRealtimeEventType.COMMENT_CREATED);
@@ -156,9 +190,13 @@ public class CassandraCommentService {
         } else {
             broadcast(postId, commentId, parentId, authorId, text, mediaUrl, null,
                       PostRealtimeEventType.REPLY_CREATED);
-            notifyReply(postId, parentId, commentId, authorId, text);
+            notified = replyRecipients(parentId, authorId, replyToUserId);
+            for (UUID recipient : notified) notifyReply(recipient, parentId, commentId, authorId, text);
         }
-        scanMentions(null, text, commentId, postId, authorId);
+        scanMentions(text, commentId, postId, authorId, notified);
+        // Held comments never reach here until a moderator clears them — so a comment that is still
+        // pending can never become a friend's "commented on this" story.
+        feedSignals.commented(authorId, postId, commentId, parentId != null);
     }
 
     /**
@@ -174,10 +212,10 @@ public class CassandraCommentService {
 
     public ReplyByCommentEntity replyTo(UUID targetCommentId, UUID authorId,
                                         String text, String mediaUrl) {
-        CommentLookupEntity target = lookupRepo.findById(targetCommentId).orElse(null);
-        if (target == null) {
-            throw new IllegalArgumentException(PostMessages.COMMENT_NOT_FOUND_MSG.formatted(targetCommentId));
-        }
+        CommentLookupEntity target = requireLookup(targetCommentId);
+
+        requireCommentsOn(target.getPostId());
+        requireLivePost(target.getPostId());
 
         if (dedupGuard.isDuplicate("post-reply", targetCommentId, authorId, text)) {
             log.debug("[REPLY] dedup hit — author={} target={} skipping duplicate", authorId, targetCommentId);
@@ -228,7 +266,7 @@ public class CassandraCommentService {
             log.debug("[REPLY] {} held for moderation ({})", replyId, moderation.status());
             return row;
         }
-        publishComment(postId, replyId, truParentId, authorId, text, mediaUrl, null);
+        publishComment(postId, replyId, truParentId, authorId, text, mediaUrl, null, target.getAuthorId());
         return row;
     }
 
@@ -246,6 +284,15 @@ public class CassandraCommentService {
         if (!meta.getAuthorId().equals(authorId)) {
             throw new SecurityException(PostMessages.NOT_AUTHOR_MSG);
         }
+        // An edit carries text only (no media), so blank text would wipe the comment.
+        if (newText == null || newText.isBlank()) {
+            throw new BadRequestException(PostMessages.COMMENT_EMPTY_MSG, PostMessages.COMMENT_EMPTY);
+        }
+        if (newText.length() > MAX_EDIT_LENGTH) {
+            throw new BadRequestException(PostMessages.COMMENT_TOO_LONG_MSG.formatted(MAX_EDIT_LENGTH),
+                    PostMessages.COMMENT_TOO_LONG);
+        }
+        requireLivePost(meta.getPostId());
 
         ModerationOutcome moderation = contentModeration.submitOrThrow(
                 ModerationSubmission.of(ModeratedEntityType.POST_COMMENT, commentId.toString(), authorId)
@@ -284,6 +331,20 @@ public class CassandraCommentService {
      * get pinged. {@code @followers} is never honoured on comments. The
      * author-username read is skipped entirely when the text has no {@code @}.
      */
+    private void scanMentions(String newText, UUID commentId, UUID postId, UUID authorId, Set<UUID> alreadyNotified) {
+        try {
+            if (newText == null || newText.indexOf('@') < 0) return;
+            String username = userRepo.findById(authorId)
+                    .map(ak.dev.nibras.app.user.entity.User::getUsername).orElse(null);
+            mentionService.scanAndPublish(newText,
+                    ak.dev.nibras.app.rabbitmq.event.user.MentionSource.POST_COMMENT,
+                    commentId, postId, authorId, username,
+                    /* allowFollowersToken */ false, alreadyNotified);
+        } catch (Exception e) {
+            log.warn("[COMMENT] mention scan failed for {}: {}", commentId, e.getMessage());
+        }
+    }
+
     private void scanMentions(String oldText, String newText, UUID commentId, UUID postId, UUID authorId) {
         try {
             if (newText == null || newText.indexOf('@') < 0) return;
@@ -323,6 +384,9 @@ public class CassandraCommentService {
         if (!meta.getAuthorId().equals(authorId)) {
             throw new SecurityException(PostMessages.NOT_AUTHOR_MSG);
         }
+        // A deleted post's thread is swept by its own cascade; decrementing its (already deleted) counters here would
+        // re-create them below zero.
+        requireLivePost(meta.getPostId());
 
         if (Boolean.TRUE.equals(meta.getReply())) {
             replyRepo.hardDelete(meta.getParentId(), meta.getCreatedAt(), commentId);
@@ -342,6 +406,7 @@ public class CassandraCommentService {
 
         broadcast(meta.getPostId(), commentId, meta.getParentId(), authorId, null, null, null,
                   PostRealtimeEventType.COMMENT_DELETED);
+        feedSignals.commentRemoved(commentId);
     }
 
     // ── Reads ────────────────────────────────────────────────────────────────
@@ -360,9 +425,28 @@ public class CassandraCommentService {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
+    /** The app's edit sheet allows 5000 characters — the same cap research comments enforce. */
+    static final int MAX_EDIT_LENGTH = 5000;
+
+    /** The post a comment or reply belongs to, or null when the comment is unknown. One point read. */
+    public UUID postIdOf(UUID commentId) {
+        if (commentId == null) return null;
+        return lookupRepo.findById(commentId).map(CommentLookupEntity::getPostId).orElse(null);
+    }
+
+    /** 404 (not 400) for a comment or reply that does not exist. */
     private CommentLookupEntity requireLookup(UUID commentId) {
         return lookupRepo.findById(commentId)
-                .orElseThrow(() -> new IllegalArgumentException(PostMessages.COMMENT_NOT_FOUND_MSG.formatted(commentId)));
+                .orElseThrow(() -> new ResourceNotFoundException(PostMessages.COMMENT_NOT_FOUND_MSG.formatted(commentId)));
+    }
+
+    /** 404 when the comment's post is gone or soft-deleted: its thread takes no more writes. One point read. */
+    private void requireLivePost(UUID postId) {
+        if (postId == null) return;
+        PostByIdEntity post = postRepo.findById(postId).orElse(null);
+        if (post == null || CassandraPostService.DELETED.equals(post.getStatus())) {
+            throw new ResourceNotFoundException("Post", "id", postId);
+        }
     }
 
     // Both dedup helpers scan the NEWEST rows — the duplicate we're trying to
@@ -410,15 +494,26 @@ public class CassandraCommentService {
         });
     }
 
-    private void notifyReply(UUID postId, UUID parentCommentId, UUID replyId,
+    /**
+     * Who hears about a reply, each person once: the author of the comment tapped, then the thread's first author
+     * when that is someone else. Never the replier. Ordered, so the person answered comes first.
+     */
+    Set<UUID> replyRecipients(UUID rootCommentId, UUID actorId, UUID replyToUserId) {
+        Set<UUID> out = new java.util.LinkedHashSet<>();
+        if (replyToUserId != null) out.add(replyToUserId);
+        UUID rootAuthor = lookupRepo.findById(rootCommentId).map(CommentLookupEntity::getAuthorId).orElse(null);
+        if (rootAuthor != null) out.add(rootAuthor);
+        out.remove(actorId);
+        return out;
+    }
+
+    private void notifyReply(UUID recipientId, UUID parentCommentId, UUID replyId,
                              UUID actorId, String text) {
         String previewSnap = preview(text);
         notificationService.deliverAsync(() -> {
-            CommentLookupEntity parent = lookupRepo.findById(parentCommentId).orElse(null);
-            if (parent == null || parent.getAuthorId() == null) return null;
             String actor = actorLabel(actorId);
             return new CassandraNotificationService.DeliverRequest(
-                    parent.getAuthorId(),
+                    recipientId,
                     NotificationKind.POST_COMMENT_REPLIED,
                     PostMessages.NOTIF_POST_COMMENT_REPLIED_TITLE,
                     PostMessages.NOTIF_POST_COMMENT_REPLIED_BODY.formatted(actor, previewSnap),

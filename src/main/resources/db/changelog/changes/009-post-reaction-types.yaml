@@ -1,0 +1,24 @@
+databaseChangeLog:
+  # Reaction picker (feed spec §4.3). The like itself (reactions_by_post + counters) is unchanged; this table
+  # remembers WHICH reaction a person chose, so cards can show the viewer's own reaction and the top reaction types.
+  - changeSet:
+      id: 009-post-reaction-types
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS post_reaction_types (
+                post_id       uuid NOT NULL,
+                user_id       uuid NOT NULL,
+                reaction_type varchar(16) NOT NULL,
+                updated_at    timestamp(6) NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (post_id, user_id),
+                CONSTRAINT ck_prt_type CHECK (reaction_type IN ('LIKE','LOVE','INSIGHT','SUPPORT'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_prt_post ON post_reaction_types (post_id);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS post_reaction_types;

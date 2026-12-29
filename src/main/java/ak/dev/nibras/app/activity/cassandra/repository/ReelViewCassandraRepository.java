@@ -26,6 +26,14 @@ public interface ReelViewCassandraRepository
                                   @Param("cursor") Instant cursor,
                                   @Param("pageSize") int pageSize);
 
+    /** Newest first inside {@code [since, before)}: one partition, one clustering range. */
+    @Query("SELECT * FROM reel_views_by_user WHERE user_id = :userId " +
+           "AND created_at >= :since AND created_at < :before LIMIT :pageSize")
+    List<ReelViewEntity> range(@Param("userId") UUID userId,
+                               @Param("since") Instant since,
+                               @Param("before") Instant before,
+                               @Param("pageSize") int pageSize);
+
     @Query("SELECT * FROM reel_views_by_user WHERE user_id = :userId " +
            "AND created_at = :createdAt AND reel_view_id = :reelViewId")
     Optional<ReelViewEntity> find(@Param("userId") UUID userId,

@@ -42,4 +42,7 @@ public class StoryLookupEntity {
 
     /** Mirror of {@code stories_by_author.moderation_status}; NULL reads as approved. */
     @Column("moderation_status") private String moderationStatus;
+    /** Mirrors of the story's reply policy and save flag (playback work); null = defaults. */
+    @Column("reply_policy") private String replyPolicy;
+    @Column("allow_save") private Boolean allowSave;
 }

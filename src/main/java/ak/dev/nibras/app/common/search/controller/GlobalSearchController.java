@@ -43,6 +43,7 @@ import java.util.*;
 public class GlobalSearchController {
 
     private final GlobalSearchService globalSearch;
+    private final ak.dev.nibras.app.feed.social.FeedSignals feedSignals;
 
     /**
      * @param q      query string (required)
@@ -68,8 +69,11 @@ public class GlobalSearchController {
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "0")    int page,
             @RequestParam(defaultValue = "20")   int size,
-            @RequestParam(defaultValue = "true") boolean expand) {
+            @RequestParam(defaultValue = "true") boolean expand,
+            @org.springframework.security.core.annotation.AuthenticationPrincipal ak.dev.nibras.app.user.entity.User viewer) {
 
+        // a search is topic interest for the feed — short-term only, and never visible to anyone (feed spec §9)
+        if (viewer != null && (cursor == null || cursor.isBlank()) && page == 0) feedSignals.searched(viewer.getId(), q);
         Set<EntityType> filter = parseTypes(types);
         int clampedSize = Math.min(Math.max(size, 1), 100);
 

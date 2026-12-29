@@ -1,0 +1,77 @@
+databaseChangeLog:
+  # Suggested accounts, the Popular page and the suggestion notifications (nibras-mobile docs/suggestions/BRIEF.md
+  # Appendix D, mapped to the real schema in docs/suggestions/PHASE0_REPORT.md). Additive only:
+  #   · suggestion_dismissals.forever — "Don't suggest again". The X keeps an account away for 60 days; forever never
+  #     expires. Rows that exist before this change were written by the old one-tap X, which was permanent, so they
+  #     are kept permanent.
+  #   · user_suggestion_settings — one row per user who changed something; no row means the defaults
+  #     (suggest me: on, follow back / friend joined / weekly: on, popular pick: off, quiet hours 22:00 to 08:00).
+  #   · suggestion_notifications — the ledger of suggestion-type pushes, for caps, cooldowns and idempotency.
+  #   · user_reach_stats — followers, posts in 30 days and engagement, refreshed by SuggestionStatsJob. The Popular
+  #     rules read it (user_profiles.follower_count is never written, so it cannot be used).
+  # Indexes are created inline: every table here is new or tiny (suggestion_dismissals). The follow, block and request
+  # lookups use indexes that already exist (uk_user_follows, idx_follow_follower_at, idx_follow_following_at,
+  # uk_user_blocks, idx_block_blocked, follow_requests_pkey).
+
+  - changeSet:
+      id: 037-suggestions
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE suggestion_dismissals ADD COLUMN IF NOT EXISTS forever boolean NULL;
+              UPDATE suggestion_dismissals SET forever = true WHERE forever IS NULL;
+              ALTER TABLE suggestion_dismissals ALTER COLUMN forever SET DEFAULT false;
+              ALTER TABLE suggestion_dismissals ALTER COLUMN forever SET NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_suggestion_dismissals_user ON suggestion_dismissals (user_id, candidate_id);
+
+              CREATE TABLE IF NOT EXISTS user_suggestion_settings (
+                user_id               uuid        PRIMARY KEY,
+                suggest_me            boolean     NOT NULL DEFAULT true,
+                notify_follow_back    boolean     NOT NULL DEFAULT true,
+                notify_friend_joined  boolean     NOT NULL DEFAULT true,
+                notify_weekly         boolean     NOT NULL DEFAULT true,
+                notify_popular_pick   boolean     NOT NULL DEFAULT false,
+                quiet_start_hour      smallint    NOT NULL DEFAULT 22 CHECK (quiet_start_hour BETWEEN 0 AND 23),
+                quiet_end_hour        smallint    NOT NULL DEFAULT 8  CHECK (quiet_end_hour BETWEEN 0 AND 23),
+                time_zone             varchar(64) NULL,
+                updated_at            timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_user_suggestion_settings_opted_out ON user_suggestion_settings (user_id) WHERE NOT suggest_me;
+
+              CREATE TABLE IF NOT EXISTS suggestion_notifications (
+                id          bigserial    PRIMARY KEY,
+                user_id     uuid         NOT NULL,
+                kind        varchar(24)  NOT NULL CHECK (kind IN ('follow_back', 'friend_joined', 'weekly_suggestions', 'popular_pick')),
+                subject_id  uuid         NULL,
+                event_key   varchar(120) NULL,
+                sent_at     timestamptz  NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_suggestion_notifications_user ON suggestion_notifications (user_id, kind, sent_at DESC);
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_suggestion_notifications_once ON suggestion_notifications (user_id, kind, subject_id)
+                WHERE kind IN ('friend_joined', 'popular_pick');
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_suggestion_notifications_event ON suggestion_notifications (event_key)
+                WHERE event_key IS NOT NULL;
+
+              CREATE TABLE IF NOT EXISTS user_reach_stats (
+                user_id          uuid             PRIMARY KEY,
+                followers_count  integer          NOT NULL DEFAULT 0 CHECK (followers_count >= 0),
+                posts_30d        integer          NOT NULL DEFAULT 0 CHECK (posts_30d >= 0),
+                engagement_rate  double precision NOT NULL DEFAULT 0 CHECK (engagement_rate >= 0),
+                refreshed_at     timestamptz      NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_user_reach_stats_famous ON user_reach_stats (followers_count DESC, user_id DESC)
+                WHERE followers_count >= 1000
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              DROP TABLE IF EXISTS user_reach_stats;
+              DROP TABLE IF EXISTS suggestion_notifications;
+              DROP TABLE IF EXISTS user_suggestion_settings;
+              DROP INDEX IF EXISTS idx_suggestion_dismissals_user;
+              ALTER TABLE suggestion_dismissals DROP COLUMN IF EXISTS forever

@@ -3,8 +3,7 @@ package ak.dev.nibras.app.post.cassandra.controller;
 import ak.dev.nibras.app.common.exception.ForbiddenException;
 import ak.dev.nibras.app.common.exception.UnauthorizedException;
 import ak.dev.nibras.app.common.messages.PostMessages;
-import ak.dev.nibras.app.post.cassandra.entity.HighlightByAuthorEntity;
-import ak.dev.nibras.app.post.cassandra.entity.StoryInHighlightEntity;
+import ak.dev.nibras.app.post.dto.HighlightDtos;
 import ak.dev.nibras.app.post.cassandra.service.CassandraHighlightService;
 import ak.dev.nibras.app.user.entity.User;
 import lombok.RequiredArgsConstructor;
@@ -29,33 +28,37 @@ public class CassandraHighlightController {
                                          int displayOrder) {}
 
     @PostMapping
-    public HighlightByAuthorEntity create(@RequestBody CreateHighlightRequest req,
+    public HighlightDtos.Highlight create(@RequestBody CreateHighlightRequest req,
                                           @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
-        return highlightService.createHighlight(user.getId(), req.title(),
-                                                req.coverUrl(), req.displayOrder());
+        return HighlightDtos.Highlight.of(highlightService.createHighlight(user.getId(), req.title(),
+                                                req.coverUrl(), req.displayOrder()));
     }
 
+    /** Reading someone's highlights is a story view: signed-in callers only (401 otherwise), and the author's account rules apply. */
     @GetMapping("/by-author/{authorId}")
-    public List<HighlightByAuthorEntity> listFor(@PathVariable UUID authorId) {
-        return highlightService.listFor(authorId);
+    public List<HighlightDtos.Highlight> listFor(@PathVariable UUID authorId, @AuthenticationPrincipal User user) {
+        if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        return highlightService.listForViewer(authorId, user.getId());
     }
 
     @PostMapping("/{highlightId}/stories/{storyId}")
-    public ResponseEntity<StoryInHighlightEntity> addStory(@PathVariable UUID highlightId,
+    public ResponseEntity<HighlightDtos.HighlightStory> addStory(@PathVariable UUID highlightId,
                                                            @PathVariable UUID storyId,
                                                            @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
         // Actor comes from the JWT — a client-supplied requesterId would defeat
         // the service's author check entirely.
         return highlightService.addStoryToHighlight(highlightId, storyId, user.getId())
+                .map(HighlightDtos.HighlightStory::of)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @GetMapping("/{highlightId}/stories")
-    public List<StoryInHighlightEntity> storiesIn(@PathVariable UUID highlightId) {
-        return highlightService.storiesIn(highlightId);
+    public List<HighlightDtos.HighlightStory> storiesIn(@PathVariable UUID highlightId, @AuthenticationPrincipal User user) {
+        if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        return highlightService.storiesInForViewer(highlightId, user.getId());
     }
 
     @DeleteMapping("/{highlightId}/stories/{storyId}")
@@ -79,12 +82,12 @@ public class CassandraHighlightController {
     public record ReorderRequest(List<UUID> order) {}
 
     @PatchMapping("/order")
-    public List<HighlightByAuthorEntity> reorder(@RequestBody ReorderRequest req,
+    public List<HighlightDtos.Highlight> reorder(@RequestBody ReorderRequest req,
                                                  @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
         if (req == null || req.order() == null) {
             throw new ForbiddenException(PostMessages.ORDER_LIST_REQUIRED_MSG);
         }
-        return highlightService.reorderHighlights(user.getId(), req.order());
+        return highlightService.reorderHighlights(user.getId(), req.order()).stream().map(HighlightDtos.Highlight::of).toList();
     }
 }

@@ -51,4 +51,16 @@ public class SendMessageRequest {
     /** Contact payload — required when {@code type} is {@code CONTACT}. */
     @Valid
     private ContactDto contact;
+
+    /**
+     * BF1: send the attached photo / voice message as VIEW-ONCE — each recipient may open it once (until it expires),
+     * it cannot be forwarded, and the message itself never carries its address. Needs uploaded attachments
+     * ({@code media[].attachmentId}); one IMAGE or VOICE attachment only. Screenshots and another camera cannot be
+     * prevented — clients must say so.
+     */
+    private boolean viewOnce;
+
+    /** Required (and only allowed) for {@code SHARE} messages. */
+    @Valid
+    private ShareRefDto share;
 }

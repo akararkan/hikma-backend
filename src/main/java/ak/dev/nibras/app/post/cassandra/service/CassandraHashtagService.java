@@ -50,7 +50,9 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class CassandraHashtagService {
 
-    private static final Pattern HASHTAG = Pattern.compile("#(\\w+)");
+    /** The OLD, ASCII-only grammar (java's {@code \\w}): kept only to clear the index rows of posts tagged before the
+     *  switch to {@link #tagKeys} ({@code #Türkiye} was stored as {@code t}). Never used to index. */
+    private static final Pattern LEGACY_ASCII_HASHTAG = Pattern.compile("#(\\w+)");
 
     private final PostByHashtagRepository  postByHashtagRepo;
     private final HashtagCounterRepository hashtagCounterRepo;
@@ -62,12 +64,49 @@ public class CassandraHashtagService {
     private final ContentTagService        contentTagService;
     private final CqlOperations            cqlOperations;
 
+    /**
+     * PA-B (docs/privacy/PRIVATE_ACCOUNTS.md §12): a private account's post mentions only people who can see it. A
+     * mentioned non-follower gets no notification and no mentions-feed row (both would carry the post's preview and
+     * lead to a 404). Unset (unit tests) = nothing is private.
+     */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /** Drops mentioned users who may not see a private author's post. Fails closed (drops everyone) on error. */
+    public static void keepOnlyThoseWhoCanSee(List<User> resolved, UUID authorId, ak.dev.nibras.app.user.privacy.PrivateAccounts privacy) {
+        if (resolved.isEmpty() || authorId == null) return;
+        try {
+            if (!privacy.isPrivate(authorId)) return;
+            resolved.removeIf(u -> !privacy.canSee(u.getId(), authorId));
+        } catch (Exception e) {
+            resolved.clear();
+        }
+    }
+
     public record ExtractedEntities(List<String> hashtags, List<UUID> mentionedUserIds) {}
 
-    /** Extract hashtag tokens from post text (lowercased, deduped). Useful when
+    /** Extract hashtag tokens from post text (canonical keys, deduped). Useful when
      *  the caller needs the set without writing fan-out rows (edit diffing). */
     public static Set<String> extractHashtags(String text) {
-        return extractLower(HASHTAG, text);
+        return tagKeys(text);
+    }
+
+    /**
+     * Hashtags as the tag engine's CANONICAL keys ({@link ak.dev.nibras.app.search.text.TagExtractor}): letters of
+     * every script, so {@code #Türkiye} is {@code türkiye} (the old ASCII-only {@code #(\w+)} cut it to {@code t})
+     * and Arabic / Sorani / Kurmanji tags are indexed at all. The same key the v2 tag page resolves, so a legacy
+     * trending tag always opens its tag page.
+     */
+    static Set<String> tagKeys(String text) {
+        Set<String> out = new java.util.LinkedHashSet<>();
+        for (ak.dev.nibras.app.search.text.TagExtractor.ExtractedTag t : ak.dev.nibras.app.search.text.TagExtractor.extract(text)) {
+            out.add(t.canonical());
+        }
+        return out;
     }
 
     /**
@@ -102,7 +141,7 @@ public class CassandraHashtagService {
         String preview = preview(textContent);
 
         // Hashtags
-        Set<String> tags = extractLower(HASHTAG, textContent);
+        Set<String> tags = tagKeys(textContent);
         for (String tag : tags) {
             try {
                 postByHashtagRepo.save(PostByHashtagEntity.builder()
@@ -156,6 +195,8 @@ public class CassandraHashtagService {
                 log.debug("[MENTION] block filter skipped: {}", e.getMessage());
             }
         }
+
+        keepOnlyThoseWhoCanSee(resolved, authorId, privateAccounts);
 
         // Write the mention-mirror rows synchronously (they're per-recipient
         // partition, fast). The notification + author-label lookup is async.
@@ -242,9 +283,16 @@ public class CassandraHashtagService {
      * own {@code tags_by_content} reverse-index and so doesn't need the text.</p>
      */
     public void clearEntitiesForPost(UUID postId, String oldTextContent, Instant createdAt) {
-        Set<String> tags = extractLower(HASHTAG, oldTextContent);
+        // Today's keys plus the old ASCII ones (a post written before the Unicode extractor sits under `t` for
+        // #Türkiye). Only a row that really exists is deleted and decremented, so neither generation's counter can
+        // go below the number of posts it holds.
+        Set<String> tags = new java.util.LinkedHashSet<>(tagKeys(oldTextContent));
+        tags.addAll(extractLower(LEGACY_ASCII_HASHTAG, oldTextContent));
         for (String tag : tags) {
             try {
+                if (cqlOperations.queryForResultSet(
+                        "SELECT post_id FROM posts_by_hashtag WHERE hashtag = ? AND created_at = ? AND post_id = ?",
+                        tag, createdAt, postId).one() == null) continue;
                 cqlOperations.execute(
                         "DELETE FROM posts_by_hashtag WHERE hashtag = ? AND created_at = ? AND post_id = ?",
                         tag, createdAt, postId);

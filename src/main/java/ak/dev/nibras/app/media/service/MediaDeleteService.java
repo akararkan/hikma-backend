@@ -30,6 +30,13 @@ public class MediaDeleteService {
     private final MediaRenditionRepository renditionRepo;
     private final MediaAssetStatusService statusService;
     private final S3StorageService storage;
+    /** The image optimizer's own rows: derived files under images/ and the private original. */
+    private final ak.dev.nibras.app.media.image.ImageStore imageStore;
+    /** The video pipeline's rows and files (cancels a running encode, removes originals/ and videos/). */
+    private final ak.dev.nibras.app.media.video.VideoService videoPipeline;
+    /** Objects sealed under quarantine/ (BUCKET-mode CDN) must go too. Optional: absent in hand-built tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.QuarantineVault quarantineVault;
 
     /** Delete an asset's objects (when safe) and all its rows. Idempotent. */
     public void deleteAssetNow(UUID assetId) {
@@ -44,6 +51,12 @@ public class MediaDeleteService {
                 storage.delete(r.getObjectKey());   // impl swallows storage failures
             }
             storage.delete("raw/" + assetId);
+            videoPipeline.onAssetDeleted(assetId);
+            try {
+                for (String k : imageStore.allKeys(assetId)) storage.delete(k);
+            } catch (Exception e) {
+                log.warn("[MEDIA-DELETE] optimized-image cleanup for {} failed: {}", assetId, e.getMessage());
+            }
             // Prefix sweep catches objects a crashed run left behind without rows.
             try {
                 for (S3StorageService.StoredObject obj : storage.list("media/" + assetId + "/", 1000)) {
@@ -55,6 +68,7 @@ public class MediaDeleteService {
                 log.warn("[MEDIA-DELETE] prefix sweep for {} failed: {}", assetId, listEx.getMessage());
             }
         }
+        if (!sharesObjects && quarantineVault != null) quarantineVault.purge(assetId);
         statusService.deleteAssetRows(assetId);
         log.info("[MEDIA-DELETE] asset {} removed (objectsDeleted={})", assetId, !sharesObjects);
     }

@@ -40,6 +40,7 @@ public class ResearchHydrator implements AggregateHydrator<Research> {
     private final ResearchSourceRepository sources;
     private final ResearchContributorRepository contributors;
     private final ResearchTagRepository tags;
+    private final ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks;
 
     @Override
     public Class<Research> type() {
@@ -80,6 +81,12 @@ public class ResearchHydrator implements AggregateHydrator<Research> {
                 Map<UUID, List<ResearchTag>> byResearch = tags.findByResearchIds(ids).stream()
                         .collect(Collectors.groupingBy(ResearchTag::getResearchId));
                 batch.forEach(r -> r.fillTags(new LinkedHashSet<>(byResearch.getOrDefault(r.getId(), List.of()))));
+            }
+            case Research.REL_TOPICS -> {
+                Map<UUID, List<ak.dev.nibras.app.knowledge.topics.TopicRef>> byResearch = topicLinks.refsFor(
+                        ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.RESEARCH,
+                        batch.stream().map(Research::getId).toList());
+                batch.forEach(r -> r.fillTopics(byResearch.getOrDefault(r.getId(), List.of())));
             }
             default -> throw new IllegalArgumentException("Unknown Research relation " + relation);
         }

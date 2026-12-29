@@ -111,6 +111,33 @@ public class ConversationMember extends BaseAuditEntity {
     @Column("join_source")
     private String joinSource;
 
+    /**
+     * First message id this member may read (group history rule — docs/chat/CHAT_GROUPS.md). 0 = no floor from this
+     * source. Stamped once, when they join, from the group's history mode (OFF / LAST_50 / ALL).
+     */
+    @Column("history_from_message_id")
+    @Builder.Default
+    private long historyFromMessageId = 0L;
+
+    /** Mute everything except @mentions of me (and replies to me). */
+    @Column("mentions_only")
+    @Builder.Default
+    private boolean mentionsOnly = false;
+
+    /**
+     * BF1: unread @mentions of this member (bumped by one SQL statement per message in {@code GroupStore.bumpMentions},
+     * cleared when they read past the oldest one). READ-ONLY here so an entity save can never overwrite a concurrent bump.
+     */
+    @Column("mention_count")
+    @org.springframework.data.annotation.ReadOnlyProperty
+    @Builder.Default
+    private int mentionCount = 0;
+
+    /** BF1: the OLDEST unread message that mentions this member — the "jump to my mention" target. Read-only, see above. */
+    @Column("first_mention_message_id")
+    @org.springframework.data.annotation.ReadOnlyProperty
+    private Long firstMentionMessageId;
+
     public boolean isActive()      { return status == MemberStatus.ACTIVE; }
     public boolean canRead()       { return status == MemberStatus.ACTIVE || status == MemberStatus.RESTRICTED; }
     public boolean isOwner()       { return role == MemberRole.OWNER; }
@@ -123,7 +150,14 @@ public class ConversationMember extends BaseAuditEntity {
 
     /** Variant stamping the join source (stats "source of joins"). */
     public static ConversationMember of(Conversation c, UUID userId, MemberRole role, String joinSource) {
+        return of(c, userId, role, joinSource, 0L);
+    }
+
+    /** Variant that also stamps the history floor (group history rule). */
+    public static ConversationMember of(Conversation c, UUID userId, MemberRole role, String joinSource,
+                                        long historyFromMessageId) {
         return ConversationMember.builder()
+                .historyFromMessageId(historyFromMessageId)
                 .id(new ConversationMemberId(c.getId(), userId))
                 .role(role)
                 .status(MemberStatus.ACTIVE)

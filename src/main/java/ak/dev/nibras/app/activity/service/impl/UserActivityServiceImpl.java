@@ -73,6 +73,22 @@ public class UserActivityServiceImpl implements UserActivityService {
             UserActivityType.POST_CREATED, UserActivityType.QNA_QUESTION_CREATED,
             UserActivityType.QNA_ANSWER_CREATED, UserActivityType.RESEARCH_PUBLISHED);
 
+    /**
+     * Your Activity v2 pause (docs/activity/ACTIVITY_API.md): while the user's history is paused these view and search
+     * types are not written. Likes, comments, saves and every other type are actions, not history, and always are.
+     */
+    static final java.util.Set<UserActivityType> PAUSABLE_TYPES = java.util.EnumSet.of(
+            UserActivityType.REEL_WATCH, UserActivityType.GLOBAL_SEARCH, UserActivityType.HASHTAG_SEARCH,
+            UserActivityType.STORY_VIEWED, UserActivityType.PROFILE_VIEW);
+
+    /** Optional (setter) so the constructor shape stays; absent = history is never paused (slim test contexts). */
+    private ak.dev.nibras.app.activity.v2.ActivitySettingsService historySettings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHistorySettings(ak.dev.nibras.app.activity.v2.ActivitySettingsService historySettings) {
+        this.historySettings = historySettings;
+    }
+
     // ── Reads ────────────────────────────────────────────────────────────────
 
     @Override
@@ -405,6 +421,12 @@ public class UserActivityServiceImpl implements UserActivityService {
         metricDaily.markActive(userId);
         if (CONTENT_CREATION_TYPES.contains(type)) {
             funnelTracker.markFirstContent(userId);
+        }
+
+        // History paused: the population counters above still count (they hold no per-user history); the user's
+        // own history row is not written.
+        if (historySettings != null && PAUSABLE_TYPES.contains(type) && historySettings.isHistoryPaused(userId)) {
+            return;
         }
 
         UserActivityEntity.UserActivityEntityBuilder b = UserActivityEntity.builder()

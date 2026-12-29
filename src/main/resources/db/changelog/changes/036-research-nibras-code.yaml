@@ -1,0 +1,24 @@
+databaseChangeLog:
+  # Research codes: NIBRAS-XXXX-XXXX-XXXX in place of IRC-YYYY-NNNNNN (owner request, 2026-12-27).
+  #   · researches.legacy_irc_id: new and nullable; keeps each paper's old IRC code (additive).
+  #   · Backfill (NibrasCodeBackfill, Java): every paper with a sequence number and a non-NIBRAS code gets
+  #     NibrasCode.of(irc_sequence_number); the old value moves to legacy_irc_id. New papers get a NIBRAS code when
+  #     they are created (IrcIdentifierService). The irc_id column, its UNIQUE constraint and the sequence are unchanged.
+  # Rollback: put every old code back, then drop the new column. Roll the application back with it: the admin
+  # lookup reads legacy_irc_id.
+
+  - changeSet:
+      id: 036-research-nibras-code
+      author: nibras
+      changes:
+        - sql:
+            sql: ALTER TABLE researches ADD COLUMN IF NOT EXISTS legacy_irc_id varchar(30) NULL
+        - customChange:
+            class: ak.dev.nibras.app.research.identifier.NibrasCodeBackfill
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              UPDATE researches SET irc_id = legacy_irc_id WHERE legacy_irc_id IS NOT NULL;
+              ALTER TABLE researches DROP COLUMN IF EXISTS legacy_irc_id

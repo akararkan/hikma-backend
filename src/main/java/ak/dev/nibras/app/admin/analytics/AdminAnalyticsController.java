@@ -42,7 +42,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/v1/admin/analytics")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','ANALYST')")   // §6 matrix: ANALYST is read-only and this section is all reads
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: ANALYST is read-only and this section is all reads
 public class AdminAnalyticsController {
 
     private final UserRepository userRepository;

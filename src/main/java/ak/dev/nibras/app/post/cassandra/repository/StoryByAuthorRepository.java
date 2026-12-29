@@ -17,6 +17,10 @@ public interface StoryByAuthorRepository extends CassandraRepository<StoryByAuth
     @Query("SELECT * FROM stories_by_author WHERE author_id = :authorId")
     List<StoryByAuthorEntity> activeStories(@Param("authorId") UUID authorId);
 
+    /** Several authors' active stories in one round trip (tray build); callers pass chunks of about 20. */
+    @Query("SELECT * FROM stories_by_author WHERE author_id IN :authorIds")
+    List<StoryByAuthorEntity> activeStoriesForAuthors(@Param("authorIds") java.util.Collection<UUID> authorIds);
+
     @Query("DELETE FROM stories_by_author WHERE author_id = :authorId " +
            "AND created_at = :createdAt AND story_id = :storyId")
     void delete(@Param("authorId") UUID authorId,

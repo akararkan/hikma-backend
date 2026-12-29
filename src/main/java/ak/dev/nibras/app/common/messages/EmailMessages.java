@@ -24,22 +24,22 @@ public final class EmailMessages {
 
     // ── self-test email (templates render with .formatted) ───────────────
     public static final String NOTIF_TEST_EMAIL_SUBJECT =
-            "IRC Platform — test email";
+            "Nibras — test email";
     /** Plain-text self-test body; %s = recipient full name. */
     public static final String NOTIF_TEST_EMAIL_PLAIN =
             "Hi %s,\n\n"
-                    + "This is a test email from IRC Platform. If you can read it, "
+                    + "This is a test email from Nibras. If you can read it, "
                     + "your notification pipeline is working end to end.\n\n"
                     + "Tip: if you don't see future activity emails, check your spam folder "
-                    + "and mark this address as 'Not spam'.\n\n— IRC";
+                    + "and mark this address as 'Not spam'.\n\n— Nibras";
     /** HTML self-test body; %s = recipient full name. */
     public static final String NOTIF_TEST_EMAIL_HTML =
             "<p>Hi %s,</p>"
-                    + "<p>This is a <strong>test email</strong> from IRC Platform. "
+                    + "<p>This is a <strong>test email</strong> from Nibras. "
                     + "If you can read it, your notification pipeline is working end to end.</p>"
                     + "<p style=\"color:#57606a;font-size:13px;\">Tip — if you don't see future "
                     + "activity emails, check your spam folder and mark this address as "
-                    + "\"Not spam\".</p><p>— IRC</p>";
+                    + "\"Not spam\".</p><p>— Nibras</p>";
 
     // ── EmailTemplate action verbs (one constant per switch arm, named
     //     after the arm's NotificationType; grouped arms — e.g.
@@ -52,6 +52,8 @@ public final class EmailMessages {
     public static final String NOTIF_VERB_UNBLOCKED                   = "unblocked you";
     public static final String NOTIF_VERB_RESTRICTED                  = "restricted your account";
     public static final String NOTIF_VERB_CONNECTION_REQUEST          = "sent you a connection request";
+    public static final String NOTIF_VERB_FOLLOW_REQUEST              = "asked to follow you";
+    public static final String NOTIF_VERB_FOLLOW_REQUEST_APPROVED     = "approved your follow request";
     public static final String NOTIF_VERB_CONNECTION_ACCEPTED         = "accepted your connection request";
 
     public static final String NOTIF_VERB_POST_NEW                    = "published a new post";
@@ -93,8 +95,9 @@ public final class EmailMessages {
     public static final String NOTIF_VERB_ADMIN_ANOMALY               = "flagged a metric anomaly";
 
     // ── EmailTemplate CTA button labels (same naming scheme) ─────────────
-    public static final String NOTIF_CTA_DEFAULT          = "Open on IRC";
+    public static final String NOTIF_CTA_DEFAULT          = "Open on Nibras";
     public static final String NOTIF_CTA_NEW_FOLLOWER     = "View profile";
+    public static final String NOTIF_CTA_FOLLOW_REQUEST   = "Review request";
     public static final String NOTIF_CTA_POST_NEW         = "Read the post";
     public static final String NOTIF_CTA_POST_REACTED     = "Open post";
     public static final String NOTIF_CTA_PUBLICATION_LIKED = "Open research";

@@ -1,6 +1,6 @@
 package ak.dev.nibras.app.chat.util;
 
-/** Builds share deep links off the configured web origin ({@code irc.base-url}). */
+/** Builds share deep links off the configured web origin ({@code nibras.base-url}). */
 public final class ShareLinks {
 
     private ShareLinks() {}

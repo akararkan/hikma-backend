@@ -69,9 +69,23 @@ public class ResearchModerationApplier implements ModerationApplier {
             return;
         }
 
+        // BF3: a paper that was already public and was held only because files were attached later comes back as an
+        // edit — catalog, tag feed, UPDATED event — not with a second first-publication fan-out (mention pings, the
+        // "published" event and activity record already happened once).
+        boolean mediaEditRelease = ak.dev.nibras.app.moderation.workflow.ContentMediaGate.MEDIA_DECISION.equals(moderationCase.getReasonCode())
+                && research.getPublishedAt() != null;
+
         research.setModerationStatus(ModerationStatus.APPROVED);
         research.setModerationDecidedAt(LocalDateTime.now());
         research.setStatus(ResearchStatus.PUBLISHED);
+        if (mediaEditRelease) {
+            researchRepository.save(research);
+            UUID owner = research.getResearcher() == null ? null : research.getResearcher().getId();
+            researchService.getObject().republishAfterEditHold(research, owner);
+            researchService.getObject().evictResearchCaches(research.getId());
+            log.info("[MODERATION] research {} released after its new media was approved (edit, no second fan-out)", research.getId());
+            return;
+        }
         if (research.getPublishedAt() == null) {
             // Null on a first publish. An edit that re-entered moderation keeps
             // its original date — the paper was public before and its citation

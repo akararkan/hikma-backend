@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.post.cassandra.service;
 
+import ak.dev.nibras.app.feed.social.FeedSignals;
 import ak.dev.nibras.app.post.cassandra.entity.SaveByUserEntity;
 import ak.dev.nibras.app.post.cassandra.entity.SaveLookupEntity;
 import ak.dev.nibras.app.post.cassandra.repository.SaveByUserRepository;
@@ -49,6 +50,7 @@ public class CassandraSaveService {
     private final CqlOperations         cqlOperations;
     private final ak.dev.nibras.app.activity.service.UserActivityService userActivityService;
     private final AuthorAffinityService affinityService;
+    private final FeedSignals           feedSignals;
 
     /**
      * Toggle a user's save on a post. LWT-guarded via {@code IF NOT EXISTS} /
@@ -93,6 +95,7 @@ public class CassandraSaveService {
         counterService.incrementPostSaves(postId);
         broadcast(postId, userId, true);
         affinityService.recordForPost(userId, postId, AuthorAffinityService.WEIGHT_SAVE);
+        feedSignals.saved(userId, postId);     // private: teaches the feed, never shown to anyone
 
         // Activity feed: record the save on the saver's history (only when
         // the toggle goes ON — unsaves are not logged).

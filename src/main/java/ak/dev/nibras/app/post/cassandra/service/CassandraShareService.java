@@ -1,6 +1,7 @@
 package ak.dev.nibras.app.post.cassandra.service;
 
 import ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity;
+import ak.dev.nibras.app.feed.social.FeedSignals;
 import ak.dev.nibras.app.post.cassandra.entity.ShareByPostEntity;
 import ak.dev.nibras.app.common.messages.PostMessages;
 import ak.dev.nibras.app.common.notification.NotificationKind;
@@ -54,8 +55,11 @@ public class CassandraShareService {
     private final CassandraNotificationService notificationService;
     private final FrontendUrlResolver   frontendUrlResolver;
     private final AuthorAffinityService affinityService;
+    private final FeedSignals           feedSignals;
     /** Automated text moderation for the share caption (docs/moderation/). */
     private final ak.dev.nibras.app.moderation.service.ContentModerationService contentModeration;
+    private final ak.dev.nibras.app.sharing.ShareLinkService shareLinks;
+    private final ak.dev.nibras.app.sharing.ShareableContentService shareable;
 
     public ShareByPostEntity recordShare(UUID postId, UUID sharerId, String caption) {
         UUID    shareId = UUID.randomUUID();
@@ -81,6 +85,7 @@ public class CassandraShareService {
         broadcast(postId, sharerId);
         notifyShare(postId, sharerId);
         affinityService.recordForPost(sharerId, postId, AuthorAffinityService.WEIGHT_SHARE);
+        feedSignals.shared(sharerId, postId, caption != null && !caption.isBlank());
         return row;
     }
 
@@ -145,12 +150,21 @@ public class CassandraShareService {
                 ? "" : (baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl);
         String frontBase = frontendUrlResolver.resolve();
         if (frontBase == null || frontBase.isBlank()) frontBase = backendBase;
-        String token = post.getId().toString();
-        return new ShareLinkInfo(
-                backendBase + "/p/" + token,
-                frontBase + "/posts/" + token,
-                token,
-                count);
+        String canonical = frontBase + "/posts/" + post.getId();
+        // Opaque, revocable token (docs/notifications/…CONTRACT.md §5.4) — only for content any anonymous viewer may open.
+        // Friends-only / private / pending posts get no short link: the canonical in-app URL is all that exists for them.
+        try {
+            boolean reel = "REEL".equalsIgnoreCase(post.getPostType());
+            var type = reel ? ak.dev.nibras.app.sharing.ShareContentType.REEL : ak.dev.nibras.app.sharing.ShareContentType.POST;
+            var c = shareable.resolve(type, post.getId(), null);
+            if (c.publicToAnyone()) {
+                var link = shareLinks.getOrCreate(type, post.getId(), post.getAuthorId()).link();
+                return new ShareLinkInfo(shareLinks.urlOf(link), canonical, link.token(), count);
+            }
+        } catch (Exception e) {
+            log.debug("[SHARE] short link skipped: {}", e.getMessage());
+        }
+        return new ShareLinkInfo(canonical, canonical, null, count);
     }
 
     // ── realtime ─────────────────────────────────────────────────────────────

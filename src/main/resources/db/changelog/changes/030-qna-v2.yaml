@@ -1,0 +1,18 @@
+databaseChangeLog:
+  - changeSet:
+      id: 030-qna-v2-cover
+      author: nibras
+      comment: >
+        Q&A v2 (docs/qna/QNA_V2.md): an optional cover image per question. Additive only — the accepted-answer columns
+        (questions.accepted_answer_count, question_answers.is_accepted) are intentionally LEFT in place and are simply no longer
+        read or written.
+      changes:
+        - sql:
+            sql: ALTER TABLE questions ADD COLUMN IF NOT EXISTS cover_media_id UUID;
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_questions_cover_media ON questions (cover_media_id) WHERE cover_media_id IS NOT NULL;
+      rollback:
+        - sql:
+            sql: DROP INDEX IF EXISTS idx_questions_cover_media;
+        - sql:
+            sql: ALTER TABLE questions DROP COLUMN IF EXISTS cover_media_id;

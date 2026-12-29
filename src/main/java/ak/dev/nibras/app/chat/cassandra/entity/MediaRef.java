@@ -80,4 +80,15 @@ public class MediaRef {
 
     @Column("alt_text")
     private String altText;
+
+    /**
+     * BF1: the {@code chat_attachments.id} this reference was built from (null for legacy references). Lets clients
+     * address the attachment (voice "heard", signed URL, view-once open) without a storage-key lookup.
+     */
+    @Column("attachment_id")
+    private java.util.UUID attachmentId;
+
+    /** BF1: a view-once photo / voice message — the bytes are never addressable from the message itself. */
+    @Column("view_once")
+    private Boolean viewOnce;
 }

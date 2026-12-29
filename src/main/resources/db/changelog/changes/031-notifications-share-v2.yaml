@@ -1,0 +1,123 @@
+databaseChangeLog:
+  - changeSet:
+      id: 031-notifications-share-v2
+      author: nibras-nsc
+      comment: >
+        Notifications v2 (category switches, preferences, muted actors, per-row "seen" state, delivery log, device
+        locale), Share (opaque short links, idempotent shares, recipient dedupe, analytics events, per-content
+        sharing switches). All tables are NEW and every ALTER is ADD COLUMN IF NOT EXISTS: nothing existing changes
+        shape. Rollback drops only what this changeset added. Contract: docs/notifications/NOTIFICATIONS_SHARE_CHAT_CONTRACT.md
+      changes:
+        - sql:
+            sql: |
+              CREATE TABLE IF NOT EXISTS notification_category_settings (
+                user_id        uuid        NOT NULL,
+                category       varchar(24) NOT NULL,
+                push_enabled   boolean     NOT NULL,
+                inbox_enabled  boolean     NOT NULL,
+                updated_at     timestamp   NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (user_id, category)
+              );
+              CREATE TABLE IF NOT EXISTS notification_prefs (
+                user_id        uuid PRIMARY KEY,
+                preview_mode   varchar(16) NOT NULL DEFAULT 'WHEN_UNLOCKED',
+                app_icon_badge varchar(16) NOT NULL DEFAULT 'MESSAGES',
+                email_enabled  boolean     NOT NULL DEFAULT false,
+                updated_at     timestamp   NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE TABLE IF NOT EXISTS notification_muted_actors (
+                user_id    uuid      NOT NULL,
+                actor_id   uuid      NOT NULL,
+                created_at timestamp NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (user_id, actor_id)
+              );
+              CREATE TABLE IF NOT EXISTS notification_seen (
+                user_id         uuid      NOT NULL,
+                notification_id uuid      NOT NULL,
+                seen_at         timestamp NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (user_id, notification_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_notification_seen_user_time ON notification_seen (user_id, seen_at DESC);
+              CREATE TABLE IF NOT EXISTS notification_deliveries (
+                id              uuid PRIMARY KEY,
+                notification_id uuid        NOT NULL,
+                user_id         uuid        NOT NULL,
+                device_id       uuid,
+                status          varchar(16) NOT NULL,
+                error_code      varchar(48),
+                sent_at         timestamp,
+                opened_at       timestamp
+              );
+              CREATE INDEX IF NOT EXISTS idx_notification_deliveries_notification ON notification_deliveries (notification_id);
+              ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS locale       varchar(12);
+              ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS app_version  varchar(24);
+              ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS disabled_at  timestamp;
+              CREATE TABLE IF NOT EXISTS share_links (
+                id           uuid PRIMARY KEY,
+                token        varchar(16) NOT NULL UNIQUE,
+                content_type varchar(16) NOT NULL,
+                content_id   uuid        NOT NULL,
+                created_by   uuid        NOT NULL,
+                created_at   timestamp   NOT NULL DEFAULT LOCALTIMESTAMP,
+                revoked_at   timestamp
+              );
+              CREATE UNIQUE INDEX IF NOT EXISTS uq_share_links_active
+                ON share_links (content_type, content_id) WHERE revoked_at IS NULL;
+              CREATE TABLE IF NOT EXISTS shares (
+                id               uuid PRIMARY KEY,
+                sender_id        uuid        NOT NULL,
+                content_type     varchar(16) NOT NULL,
+                content_id       uuid        NOT NULL,
+                channel          varchar(16) NOT NULL,
+                recipients_count integer     NOT NULL DEFAULT 0,
+                idempotency_key  varchar(64) NOT NULL,
+                result_json      text,
+                created_at       timestamp   NOT NULL DEFAULT LOCALTIMESTAMP,
+                UNIQUE (sender_id, idempotency_key)
+              );
+              CREATE TABLE IF NOT EXISTS share_deliveries (
+                id           uuid PRIMARY KEY,
+                share_id     uuid        NOT NULL,
+                sender_id    uuid        NOT NULL,
+                recipient_id uuid        NOT NULL,
+                content_type varchar(16) NOT NULL,
+                content_id   uuid        NOT NULL,
+                counted      boolean     NOT NULL DEFAULT true,
+                created_at   timestamp   NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE INDEX IF NOT EXISTS idx_share_deliveries_dedupe
+                ON share_deliveries (sender_id, recipient_id, content_type, content_id, created_at DESC);
+              CREATE TABLE IF NOT EXISTS share_events (
+                id           uuid PRIMARY KEY,
+                user_id      uuid,
+                event        varchar(40) NOT NULL,
+                content_type varchar(16),
+                content_id   varchar(128),
+                channel      varchar(16),
+                source       varchar(8),
+                created_at   timestamp NOT NULL DEFAULT LOCALTIMESTAMP
+              );
+              CREATE TABLE IF NOT EXISTS content_share_settings (
+                content_type        varchar(16) NOT NULL,
+                content_id          uuid        NOT NULL,
+                allow_sharing       boolean     NOT NULL DEFAULT true,
+                allow_story_reshare boolean     NOT NULL DEFAULT true,
+                updated_at          timestamp   NOT NULL DEFAULT LOCALTIMESTAMP,
+                PRIMARY KEY (content_type, content_id)
+              );
+      rollback:
+        - sql:
+            sql: |
+              DROP TABLE IF EXISTS content_share_settings;
+              DROP TABLE IF EXISTS share_events;
+              DROP TABLE IF EXISTS share_deliveries;
+              DROP TABLE IF EXISTS shares;
+              DROP TABLE IF EXISTS share_links;
+              ALTER TABLE push_tokens DROP COLUMN IF EXISTS disabled_at;
+              ALTER TABLE push_tokens DROP COLUMN IF EXISTS app_version;
+              ALTER TABLE push_tokens DROP COLUMN IF EXISTS locale;
+              DROP TABLE IF EXISTS notification_deliveries;
+              DROP TABLE IF EXISTS notification_seen;
+              DROP TABLE IF EXISTS notification_muted_actors;
+              DROP TABLE IF EXISTS notification_prefs;
+              DROP TABLE IF EXISTS notification_category_settings;

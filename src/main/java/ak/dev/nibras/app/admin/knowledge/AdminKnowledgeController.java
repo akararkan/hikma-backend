@@ -64,8 +64,16 @@ public class AdminKnowledgeController {
                 "SELECT s.topic_id, COUNT(*) FROM user_topic_specializations s GROUP BY s.topic_id");
         List<Map<String, Object>> out = new ArrayList<>();
         for (Topic t : topicRepository.findAll()) {
-            out.add(vocabRow(t.getId(), t.getNameEn(), t.getNameAr(), t.getNameCkb(),
-                    t.getArchivedAt(), usage.getOrDefault(t.getId(), 0L)));
+            Map<String, Object> row = vocabRow(t.getId(), t.getNameEn(), t.getNameAr(), t.getNameCkb(),
+                    t.getArchivedAt(), usage.getOrDefault(t.getId(), 0L));
+            // Taxonomy fields (hierarchy, approval workflow, visibility).
+            row.put("slug", t.getSlug());
+            row.put("parentId", t.getParentId());
+            row.put("status", t.getStatus());
+            row.put("visibility", t.getVisibility());
+            row.put("sortOrder", t.getSortOrder());
+            row.put("followerCount", t.getFollowerCount());
+            out.add(row);
         }
         return ResponseEntity.ok(out);
     }
@@ -91,6 +99,8 @@ public class AdminKnowledgeController {
     public ResponseEntity<Topic> addTopic(@RequestBody VocabBody body) {
         requireUniqueTopic(body.nameEn(), null);
         Topic saved = topicRepository.save(Topic.builder()
+                .slug(ak.dev.nibras.app.knowledge.topics.TopicHandlers.uniqueSlug(
+                        new ak.dev.nibras.app.knowledge.topics.TopicTree(topicRepository.findAll()), body.nameEn()))
                 .nameEn(body.nameEn().trim()).nameAr(body.nameAr().trim())
                 .nameCkb(body.nameCkb().trim()).build());
         evict();

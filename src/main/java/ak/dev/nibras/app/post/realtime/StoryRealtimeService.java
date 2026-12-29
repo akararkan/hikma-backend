@@ -20,13 +20,39 @@ public class StoryRealtimeService {
 
     private static final long SSE_TIMEOUT_MS   = 5 * 60 * 1_000L;
     private static final long HEARTBEAT_MS     = 25_000L;
+    private static final UUID NO_VIEWER = new UUID(0L, 0L);
 
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> topics = new ConcurrentHashMap<>();
     private final StoryRealtimePublisher   publisher;
     private final StoryRealtimeBroadcaster broadcaster;
 
+    /** Who opened each emitter (PA-B): every event is re-checked against that viewer's access to the story. */
+    private final Map<SseEmitter, UUID> viewerOf = new ConcurrentHashMap<>();
+
+    /**
+     * Per-event access check (PA-B, docs/privacy/PRIVATE_ACCOUNTS.md §12): (storyId, viewerId) → may this viewer still
+     * see the story? Wired to {@code CassandraStoryService.canViewStory}; null (unit tests) = allow.
+     */
+    private java.util.function.BiPredicate<UUID, UUID> access;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setStoryService(@org.springframework.context.annotation.Lazy
+                                ak.dev.nibras.app.post.cassandra.service.CassandraStoryService stories) {
+        if (stories != null) this.access = stories::canViewStory;
+    }
+
+    /** Test hook / alternative wiring. */
+    public void setAccess(java.util.function.BiPredicate<UUID, UUID> access) { this.access = access; }
+
+    private boolean allowed(UUID storyId, UUID viewerId) {
+        if (access == null) return true;
+        try { return access.test(storyId, viewerId); }
+        catch (Exception e) { return false; }                                        // fail closed
+    }
+
     public SseEmitter subscribe(UUID storyId, UUID viewerId) {
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        if (viewerId != null) viewerOf.put(emitter, viewerId);
 
         topics.computeIfAbsent(storyId, id -> new CopyOnWriteArrayList<>()).add(emitter);
 
@@ -36,6 +62,7 @@ public class StoryRealtimeService {
             // add a fresh emitter to this bucket; the conditional form only
             // unmaps the bucket if it is still the same (now-empty) instance.
             if (list != null) { list.remove(emitter); if (list.isEmpty()) topics.remove(storyId, list); }
+            viewerOf.remove(emitter);
         };
         emitter.onCompletion(cleanup);
         emitter.onTimeout(cleanup);
@@ -56,7 +83,19 @@ public class StoryRealtimeService {
 
         String eventName = event.getEventType() == null
                 ? "story-event" : event.getEventType().name().toLowerCase();
+        // Access can change while a stream is open (unfollow, block, account went private, moderation hold): each
+        // viewer is re-checked once per event and a viewer who lost access is disconnected instead of being sent it.
+        Map<UUID, Boolean> decided = new java.util.HashMap<>();
         for (SseEmitter emitter : emitters) {
+            UUID viewer = viewerOf.get(emitter);
+            boolean ok = decided.computeIfAbsent(viewer == null ? NO_VIEWER : viewer,
+                    v -> allowed(storyId, v == NO_VIEWER ? null : v));
+            if (!ok) {
+                emitters.remove(emitter);
+                viewerOf.remove(emitter);
+                try { emitter.complete(); } catch (Exception ignored) { /* already closed */ }
+                continue;
+            }
             try {
                 emitter.send(SseEmitter.event().name(eventName).data(event));
             } catch (Exception e) {

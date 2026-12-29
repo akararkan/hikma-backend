@@ -20,12 +20,16 @@ import java.util.UUID;
 public class UserProfileController {
 
     private final UserProfileService profileService;
+    /** Private ranking signal for the viewer's own feed; best-effort and async (never slows a read). */
+    private final ak.dev.nibras.app.feed.social.ProfileVisitRecorder visitRecorder;
 
     // ── Public profile read ───────────────────────────────────────────────────
 
     @GetMapping("/{id}/profile")
     public ResponseEntity<UserResponse> getPublicProfile(@PathVariable UUID id) {
-        return ResponseEntity.ok(profileService.getPublicProfile(id));
+        UserResponse profile = profileService.getPublicProfile(id);
+        visitRecorder.onProfileViewed(id);
+        return ResponseEntity.ok(profile);
     }
 
     @GetMapping("/me/profile")

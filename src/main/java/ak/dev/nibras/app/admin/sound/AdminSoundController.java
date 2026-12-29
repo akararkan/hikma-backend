@@ -25,7 +25,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/sounds")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: sound approval sits in content moderation
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: sound approval sits in content moderation
 public class AdminSoundController {
 
     private final AdminSoundService adminSoundService;

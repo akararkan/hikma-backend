@@ -1,0 +1,19 @@
+databaseChangeLog:
+  # Gap closure for the video pipeline (011):
+  #  * size_factor_exceeded — a compatibility transcode (HEVC/HDR/VFR → H.264) whose top rung came out larger than
+  #    compatibility-transcode-max-size-factor × the source while still passing the quality gate. Quality wins (spec §4.2),
+  #    but the exception is recorded, never silent.
+  - changeSet:
+      id: 015-video-size-factor-exceeded
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE media_video_renditions ADD COLUMN IF NOT EXISTS size_factor_exceeded boolean NOT NULL DEFAULT false;
+      rollback:
+        - sql:
+            sql: |
+              ALTER TABLE media_video_renditions DROP COLUMN IF EXISTS size_factor_exceeded;

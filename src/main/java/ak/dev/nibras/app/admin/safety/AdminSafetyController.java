@@ -55,7 +55,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/safety")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: safety triage is MODERATOR RW; SUPPORT gets intake reads below
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: safety triage is MODERATOR RW; SUPPORT gets intake reads below
 public class AdminSafetyController {
 
     private final ReportRepository reportRepository;
@@ -75,7 +75,8 @@ public class AdminSafetyController {
                                  String details, String moderatorNote,
                                  UUID triagedBy, LocalDateTime triagedAt,
                                  UUID actionedBy, LocalDateTime actedAt,
-                                 LocalDateTime createdAt) {
+                                 LocalDateTime createdAt,
+                                 String source, String contactEmail) {
 
         static AdminReportRow of(Report r) {
             return new AdminReportRow(r.getId(), r.getReporterId(),
@@ -86,7 +87,7 @@ public class AdminSafetyController {
                     r.getResolution() != null ? r.getResolution().name() : null,
                     r.getGroupKey(), r.getDetails(), r.getModeratorNote(),
                     r.getTriagedBy(), r.getTriagedAt(), r.getActionedBy(), r.getActedAt(),
-                    r.getCreatedAt());
+                    r.getCreatedAt(), r.getSource(), r.getContactEmail());
         }
     }
 
@@ -105,7 +106,7 @@ public class AdminSafetyController {
 
     /** Grouped triage queue — one row per (target, reason) group, oldest first. */
     @GetMapping("/reports")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")   // SUPPORT: report-intake view (read)
+    @PreAuthorize("hasRole('ADMIN')")   // SUPPORT: report-intake view (read)
     public ResponseEntity<List<Map<String, Object>>> queue(
             @RequestParam(required = false) String state,
             @RequestParam(required = false) String targetType,
@@ -131,6 +132,9 @@ public class AdminSafetyController {
             row.put("firstSeen", String.valueOf(g[6]));
             row.put("lastSeen", String.valueOf(g[7]));
             row.put("state", g[8]);
+            // BF1: a report id per row so the queue can open the workbench directly (GET /reports/{id}).
+            if (g.length > 9) row.put("reportId", g[9] == null ? null : String.valueOf(g[9]));
+            if (g.length > 10) row.put("latestReportId", g[10] == null ? null : String.valueOf(g[10]));
             rows.add(row);
         }
         return ResponseEntity.ok(rows);
@@ -138,7 +142,7 @@ public class AdminSafetyController {
 
     /** Workbench detail: the report, its group siblings, and the frozen evidence. */
     @GetMapping("/reports/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")   // SUPPORT: report-intake view (read)
+    @PreAuthorize("hasRole('ADMIN')")   // SUPPORT: report-intake view (read)
     public ResponseEntity<Map<String, Object>> detail(@PathVariable UUID id) {
         Report r = reportRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Report", "id", id));
@@ -151,6 +155,8 @@ public class AdminSafetyController {
         body.put("report", AdminReportRow.of(r));
         body.put("group", siblings);
         body.put("evidence", evidence);
+        // A message report filed with the reporter's consent also carries a few messages either side, stored under "ctx:<groupKey>".
+        body.put("contextEvidence", evidenceRepository.findByGroupKey("ctx:" + r.getGroupKey()).orElse(null));
         body.put("linkedStrikes", strikeRepository.findByReportId(id));
         return ResponseEntity.ok(body);
     }

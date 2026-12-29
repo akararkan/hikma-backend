@@ -61,6 +61,7 @@ public class ChatSearchService {
                 .conversationId(m.getConversationId() == null ? null : m.getConversationId().toString())
                 .senderId(m.getSenderId() == null ? null : m.getSenderId().toString())
                 .body(m.getBody())
+                .bodyLoose(ak.dev.nibras.app.search.text.TextNormalizer.loose(m.getBody()))
                 .type(m.getType())
                 .createdAt(m.getCreatedAt())
                 .build();
@@ -98,6 +99,30 @@ public class ChatSearchService {
                 "[CHAT-SEARCH] purge batch of " + docIds.size());
     }
 
+    /**
+     * BF1 (re-index job): index a page of messages in ONE round trip, synchronously and throwing, so the job can record
+     * the page as done only when it really is. Returns how many documents were written. The caller decides what is
+     * indexable (it skips SYSTEM, empty, deleted and held messages, and removes them from the index instead).
+     */
+    public int indexBatch(java.util.Collection<MessageByIdEntity> messages) {
+        if (messages == null || messages.isEmpty()) return 0;
+        List<ChatMessageDocument> docs = new java.util.ArrayList<>(messages.size());
+        for (MessageByIdEntity m : messages) {
+            docs.add(ChatMessageDocument.builder()
+                    .id(ChatMessageDocument.idOf(m.getMessageId()))
+                    .messageId(m.getMessageId())
+                    .conversationId(m.getConversationId() == null ? null : m.getConversationId().toString())
+                    .senderId(m.getSenderId() == null ? null : m.getSenderId().toString())
+                    .body(m.getBody())
+                    .bodyLoose(ak.dev.nibras.app.search.text.TextNormalizer.loose(m.getBody()))
+                    .type(m.getType())
+                    .createdAt(m.getCreatedAt())
+                    .build());
+        }
+        EsRetry.run(() -> searchRepo.saveAll(docs), "[CHAT-SEARCH] reindex batch of " + docs.size());
+        return docs.size();
+    }
+
     // ── Query ─────────────────────────────────────────────────────────────────────
 
     /**
@@ -115,7 +140,13 @@ public class ChatSearchService {
 
         Query esQuery = Query.of(q -> q.bool(b -> {
             // Relevance: fuzzy best-fields on the body, plus a phrase-prefix for typeahead.
-            b.must(m -> m.match(mt -> mt.field("body").query(query).fuzziness("AUTO")));
+            // Strict text OR the folded form — so "ڕێبوار", "رێبوار" and "ريبوار" find each other (same normalizer as tags/search).
+            String loose = ak.dev.nibras.app.search.text.TextNormalizer.loose(query);
+            b.must(m -> m.bool(bb -> {
+                bb.should(s1 -> s1.match(mt -> mt.field("body").query(query).fuzziness("AUTO")));
+                if (!loose.isBlank()) bb.should(s2 -> s2.match(mt -> mt.field("bodyLoose").query(loose).fuzziness("AUTO")));
+                return bb.minimumShouldMatch("1");
+            }));
             b.should(m -> m.matchPhrasePrefix(mp -> mp.field("body").query(query).boost(1.5f)));
             // Membership scope — the caller can only ever hit their own conversations.
             b.filter(f -> f.terms(t -> t.field("conversationId").terms(tt -> tt.value(scope))));

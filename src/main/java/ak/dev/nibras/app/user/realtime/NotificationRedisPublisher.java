@@ -33,7 +33,11 @@ public class NotificationRedisPublisher {
         NOTIFICATION("notification"),
         UNREAD_COUNT("unread-count"),
         READ("read"),
-        DELETED("deleted");
+        DELETED("deleted"),
+        /** Notifications v2: rows shown on screen (other tabs mark them seen). */
+        SEEN("seen"),
+        /** Notifications v2: read on another device — clear the banner / tray entry. */
+        DISMISS("dismiss");
 
         private final String wire;
         SseEventName(String wire) { this.wire = wire; }

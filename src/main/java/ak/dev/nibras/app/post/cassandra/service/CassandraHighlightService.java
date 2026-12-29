@@ -40,12 +40,28 @@ public class CassandraHighlightService {
     private final StoryByAuthorRepository     storyByAuthorRepo;
     /** Automated text moderation for the highlight title (docs/moderation/). */
     private final ak.dev.nibras.app.moderation.service.ContentModerationService contentModeration;
+    /** Who may read an author's shelf at all: suspended, blocked and private accounts (same rule as stories). */
+    private final ak.dev.nibras.app.post.story.StoryReadGate readGate;
 
     // ── Highlights ──────────────────────────────────────────────────────────
 
     public HighlightByAuthorEntity createHighlight(UUID authorId, String title,
                                                    String coverUrl, int displayOrder) {
-        UUID id = UUID.randomUUID();
+        return createHighlight(authorId, title, coverUrl, displayOrder, null);
+    }
+
+    /**
+     * Same, with an id chosen by the caller so a retry after a crash is idempotent (Create flow): when this author already has
+     * a highlight with that id, it is returned and nothing is written twice.
+     */
+    public HighlightByAuthorEntity createHighlight(UUID authorId, String title,
+                                                   String coverUrl, int displayOrder, UUID fixedId) {
+        if (fixedId != null) {
+            for (HighlightByAuthorEntity h : highlightRepo.listFor(authorId)) {
+                if (fixedId.equals(h.getHighlightId())) return h;
+            }
+        }
+        UUID id = fixedId != null ? fixedId : UUID.randomUUID();
         // Highlight titles render on a public profile and had no content check.
         // Like share captions there is no held representation for one, so the
         // verdict is terminal: cleared or refused.
@@ -200,5 +216,30 @@ public class CassandraHighlightService {
 
     public List<StoryInHighlightEntity> storiesIn(UUID highlightId) {
         return storyInHighlightRepo.listFor(highlightId);
+    }
+
+    // ── Reads for a viewer (the HTTP surface) ───────────────────────────────
+
+    /** {@code authorId}'s highlights as {@code viewerId} may see them: none when the author is not readable for the viewer. */
+    public List<ak.dev.nibras.app.post.dto.HighlightDtos.Highlight> listForViewer(UUID authorId, UUID viewerId) {
+        if (!readGate.authorReadable(authorId, viewerId)) return List.of();
+        return highlightRepo.listFor(authorId).stream().map(ak.dev.nibras.app.post.dto.HighlightDtos.Highlight::of).toList();
+    }
+
+    /**
+     * The stories of one highlight as {@code viewerId} may see them. Each row carries its author, so the same account
+     * rule as {@link #listForViewer} is applied per author; rows of an author the viewer may not read are left out.
+     */
+    public List<ak.dev.nibras.app.post.dto.HighlightDtos.HighlightStory> storiesInForViewer(UUID highlightId, UUID viewerId) {
+        java.util.Map<UUID, Boolean> readable = new java.util.HashMap<>();
+        List<ak.dev.nibras.app.post.dto.HighlightDtos.HighlightStory> out = new java.util.ArrayList<>();
+        for (StoryInHighlightEntity row : storyInHighlightRepo.listFor(highlightId)) {
+            UUID author = row.getAuthorId();
+            if (author == null) continue;                                   // legacy row without an owner: fail closed
+            if (readable.computeIfAbsent(author, a -> readGate.authorReadable(a, viewerId))) {
+                out.add(ak.dev.nibras.app.post.dto.HighlightDtos.HighlightStory.of(row));
+            }
+        }
+        return out;
     }
 }

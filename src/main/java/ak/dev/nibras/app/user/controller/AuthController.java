@@ -41,6 +41,7 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final ak.dev.nibras.app.user.service.password.PasswordResetService passwordResetService;
 
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(
@@ -57,7 +58,10 @@ public class AuthController {
             @Valid @RequestBody AuthRequests.LoginRequest request,
             HttpServletResponse response) {
 
-        log.info("POST /api/v1/auth/login — username='{}'", request.username());
+        // A phone number can be the identifier: never write it to the log.
+        String ident = request.username();
+        boolean phoneLike = ident != null && ident.trim().matches("^(\\+|00)?[0-9\\s().-]{7,}$");
+        log.info("POST /api/v1/auth/login — identifier={}", phoneLike ? "<phone>" : "'" + ident + "'");
         return ResponseEntity.ok(authService.login(request, response));
     }
 
@@ -120,9 +124,34 @@ public class AuthController {
      * logged in on this device; every other device is forced to log in again
      * with the new password.</p>
      *
-     * <p>There is no /forgot-password endpoint by design — this is the only
-     * path to change a password.</p>
+     * <p>A member who has forgotten the password uses
+     * {@code POST /password/forgot} and {@code POST /password/reset} instead.</p>
      */
+    /**
+     * Forgot password, step 1: e-mails a 6-digit code (valid 15 minutes) if an
+     * active account uses the address. The answer is the same either way.
+     */
+    @PostMapping("/password/forgot")
+    public ResponseEntity<java.util.Map<String, String>> forgotPassword(
+            @Valid @RequestBody AuthRequests.ForgotPasswordRequest request,
+            jakarta.servlet.http.HttpServletRequest httpRequest) {
+        String fwd = httpRequest.getHeader("X-Forwarded-For");
+        String ip = fwd != null && !fwd.isBlank() ? fwd.split(",")[0].trim() : httpRequest.getRemoteAddr();
+        passwordResetService.requestReset(request.email(), ip);
+        return ResponseEntity.accepted().body(java.util.Map.of("message",
+                "If an account uses this address, a code to reset the password has been sent to it."));
+    }
+
+    /**
+     * Forgot password, step 2: redeems the code, sets the new password and
+     * signs the account out on every device.
+     */
+    @PostMapping("/password/reset")
+    public ResponseEntity<Void> resetPassword(@Valid @RequestBody AuthRequests.ResetPasswordRequest request) {
+        passwordResetService.reset(request.email(), request.code(), request.newPassword());
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/change-password")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<AuthResponse> changePassword(

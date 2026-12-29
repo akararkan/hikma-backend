@@ -1,0 +1,31 @@
+databaseChangeLog:
+  # Gap closure for the quarantine workflow (013):
+  #  * edit = a post that was ALREADY PUBLISHED and went back behind a media hold because an EDIT added unapproved media.
+  #    When the last wait clears it is re-published with the edit-side effects only (search + tags) — never the full
+  #    publish fan-out, which would duplicate every follower's feed row and POST_NEW notification.
+  #  * seal bookkeeping for the quarantine vault (BUCKET-mode CDN): which assets' public-prefix objects were moved under
+  #    quarantine/ — lets the sweeper find them without listing the whole bucket.
+  - changeSet:
+      id: 014-post-waits-edit
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE moderation_post_waits ADD COLUMN IF NOT EXISTS edit boolean NOT NULL DEFAULT false;
+              CREATE TABLE IF NOT EXISTS moderation_vault (
+                asset_id   uuid        PRIMARY KEY,
+                sealed     boolean     NOT NULL DEFAULT false,
+                sealed_at  timestamptz,
+                released_at timestamptz,
+                last_error text,
+                updated_at timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_moderation_vault_sealed ON moderation_vault (sealed, updated_at);
+      rollback:
+        - sql:
+            sql: |
+              DROP TABLE IF EXISTS moderation_vault;
+              ALTER TABLE moderation_post_waits DROP COLUMN IF EXISTS edit

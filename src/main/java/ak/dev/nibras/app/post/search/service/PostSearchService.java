@@ -45,16 +45,18 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class PostSearchService {
 
-    private static final Pattern HASHTAG = Pattern.compile("#(\\w+)");
     private static final Pattern MENTION = Pattern.compile("@(\\w+)");
 
     private final PostSearchRepository    searchRepo;
     private final PostByIdRepository      postByIdRepo;
     private final ElasticsearchOperations esOps;
+    /** The universal tag &amp; search engine (docs/search/TAG_SEARCH.md): told about every change so its index follows this one. Lazy: never a cycle. */
+    private final org.springframework.beans.factory.ObjectProvider<ak.dev.nibras.app.search.index.SearchSync> searchSync;
 
     /** Index a freshly created or updated post. Best-effort — never blocks the create path. */
     @Async
     public void indexAsync(PostByIdEntity post) {
+        notifySearchV2(post.getId(), false);
         try {
             EsRetry.run(() -> searchRepo.save(buildDoc(post)),
                     "[SEARCH] index post " + post.getId());
@@ -74,7 +76,9 @@ public class PostSearchService {
                 .locationName(post.getLocationName())
                 .locationLat(post.getLocationLat())
                 .locationLng(post.getLocationLng())
-                .hashtags(extract(HASHTAG, post.getTextContent()))
+                // The tag engine's grammar and canonical keys: every script, so #Türkiye is `türkiye`, not `t`.
+                .hashtags(new java.util.ArrayList<>(ak.dev.nibras.app.post.cassandra.service.CassandraHashtagService
+                        .extractHashtags(post.getTextContent())))
                 .mentionedUserIds(List.of())   // resolved later when usernames available
                 .reactionCount(0L)
                 .commentCount(0L)
@@ -119,7 +123,12 @@ public class PostSearchService {
             Slice<PostByIdEntity> slice = postByIdRepo.findAll(pageable);
             if (slice.isEmpty()) break;
             List<PostSearchDocument> docs = new ArrayList<>(slice.getNumberOfElements());
-            for (PostByIdEntity p : slice.getContent()) docs.add(buildDoc(p));
+            for (PostByIdEntity p : slice.getContent()) {
+                // Soft-deleted posts keep their row but never return to the index.
+                if (!ak.dev.nibras.app.post.cassandra.service.CassandraPostService.DELETED.equals(p.getStatus())) {
+                    docs.add(buildDoc(p));
+                }
+            }
             try {
                 EsRetry.run(() -> searchRepo.saveAll(docs),
                         "[SEARCH] reindex posts page " + pages);
@@ -143,11 +152,23 @@ public class PostSearchService {
     /** Remove a post from the index — call from the delete service path. */
     @Async
     public void deleteAsync(UUID postId) {
+        notifySearchV2(postId, true);
         try {
             EsRetry.run(() -> searchRepo.deleteById(postId.toString()),
                     "[SEARCH] delete post " + postId);
         } catch (Exception e) {
             log.warn("[SEARCH] delete post {} failed: {}", postId, e.getMessage());
+        }
+    }
+
+    /** Best-effort and non-blocking by contract: the v2 engine re-reads the authoritative post and decides whether it is indexable. */
+    private void notifySearchV2(UUID postId, boolean deleted) {
+        try {
+            ak.dev.nibras.app.search.index.SearchSync s = searchSync.getIfAvailable();
+            if (s == null) return;
+            if (deleted) s.contentDeleted(postId); else s.contentChanged(postId, "UPSERT");
+        } catch (Exception e) {
+            log.debug("[SEARCH] v2 notify failed for {}: {}", postId, e.getMessage());
         }
     }
 

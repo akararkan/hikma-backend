@@ -53,6 +53,8 @@ public final class MediaVariants {
         if (renditions == null) return out;
         for (MediaRendition r : renditions) {
             String key = LABEL_TO_CLIENT_KEY.get(r.getId().getLabel());
+            if (key == null) key = optimizedKey(r.getId().getLabel());
+            if (key == null) key = ladderKey(r.getId().getLabel());
             if (key != null && r.getUrl() != null) {
                 out.putIfAbsent(key, r.getUrl());
             }
@@ -60,12 +62,56 @@ public final class MediaVariants {
         return out;
     }
 
-    /** Best display URL for lists/feeds: feed → full → original → anything. */
+    /**
+     * Keys of the optimized image set (docs/media/IMAGE_OPTIMIZATION.md): label {@code img_{variant}_{format}} →
+     * {@code opt{Variant}{Format}}, e.g. {@code optMediumAvif}, {@code optThumb2xWebp}, {@code optShareJpeg}.
+     * Prefixed so they can never collide with the legacy {@code feed / full / thumb} keys: old clients ignore them,
+     * new clients prefer them and fall back to the legacy ones.
+     */
+    public static String optimizedKey(String label) {
+        if (label == null || !label.startsWith("img_")) return null;
+        String[] p = label.split("_");
+        if (p.length != 3) return null;
+        return "opt" + cap(p[1]) + cap(p[2]);
+    }
+
+    /**
+     * Rungs of the quality-first video pipeline that are not on the legacy ladder ({@code 540p}, {@code 240p}, a 1440-wide
+     * source …): label {@code {n}p} → client key {@code v{n}}, the same shape as {@code v720}.
+     */
+    public static String ladderKey(String label) {
+        if (label == null || label.length() < 2 || label.charAt(label.length() - 1) != 'p') return null;
+        String n = label.substring(0, label.length() - 1);
+        for (int i = 0; i < n.length(); i++) if (!Character.isDigit(n.charAt(i))) return null;
+        return "v" + n;
+    }
+
+    private static String cap(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
+
+    /**
+     * BF3: display order among the optimized image set (an image uploaded through the presigned API has no legacy
+     * {@code feed}/{@code full}). WebP is the broadest modern format; JPEG next for very old clients; AVIF last because
+     * a single stored URL must decode everywhere.
+     */
+    static final java.util.List<String> OPTIMIZED_PRIMARY_ORDER = java.util.List.of(
+            "optLargeWebp", "optLargeJpeg", "optMediumWebp", "optMediumJpeg", "optFullWebp", "optFullJpeg",
+            "optLargePng", "optMediumPng", "optLargeAvif", "optMediumAvif", "optFullAvif");
+
+    /** Best optimized display URL (see {@link #OPTIMIZED_PRIMARY_ORDER}), or null when the map carries none. */
+    public static String optimizedPrimaryUrl(Map<String, String> variants) {
+        if (variants == null || variants.isEmpty()) return null;
+        for (String k : OPTIMIZED_PRIMARY_ORDER) if (variants.get(k) != null) return variants.get(k);
+        return null;
+    }
+
+    /** Best display URL for lists/feeds: feed → full → original → optimized (WebP/JPEG first) → anything. */
     public static String primaryUrl(Map<String, String> variants) {
         if (variants == null || variants.isEmpty()) return null;
         if (variants.containsKey("feed")) return variants.get("feed");
         if (variants.containsKey("full")) return variants.get("full");
         if (variants.containsKey("original")) return variants.get("original");
+        String optimized = optimizedPrimaryUrl(variants);
+        if (optimized != null) return optimized;
         return variants.values().iterator().next();
     }
 
@@ -88,7 +134,16 @@ public final class MediaVariants {
             String url = variants.get(key);
             if (url != null) return url;
         }
-        return null;
+        // a non-ladder rung (v540, v240 …) beats nothing: take the tallest one present
+        String bestKey = null;
+        int bestRung = -1;
+        for (String key : variants.keySet()) {
+            if (key.length() > 1 && key.charAt(0) == 'v' && key.substring(1).chars().allMatch(Character::isDigit)) {
+                int rung = Integer.parseInt(key.substring(1));
+                if (rung > bestRung) { bestRung = rung; bestKey = key; }
+            }
+        }
+        return bestKey == null ? null : variants.get(bestKey);
     }
 
     /** Adaptive (HLS master) URL when the packager has produced one, else null. */

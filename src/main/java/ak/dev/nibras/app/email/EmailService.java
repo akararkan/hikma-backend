@@ -48,7 +48,7 @@ import java.util.UUID;
 public class EmailService {
 
     private static final int RETRY_ATTEMPTS = 3;
-    private static final String MAILER_TAG  = "IRC-Platform/1.0";
+    private static final String MAILER_TAG  = "Nibras-Platform/1.0";
 
     private final JavaMailSender mailSender;
 
@@ -64,7 +64,7 @@ public class EmailService {
     @Value("${irc.email.from-address}")
     private String fromAddress;
 
-    @Value("${irc.email.from-name:IRC Platform}")
+    @Value("${irc.email.from-name:Nibras}")
     private String fromName;
 
     @Value("${irc.email.enabled:true}")
@@ -73,7 +73,7 @@ public class EmailService {
     @Value("${irc.email.provider:smtp}")
     private String provider;
 
-    @Value("${irc.base-url:https://irc.example.com}")
+    @Value("${nibras.base-url:${irc.base-url:https://nibras.example.com}}")
     private String baseUrl;
 
     /**

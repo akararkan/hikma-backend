@@ -46,11 +46,19 @@ import java.util.function.Function;
  * <p>Single-row hydrate variants keep the per-row reads — they're already 1
  * round-trip and don't benefit from batching.</p>
  */
+@lombok.extern.slf4j.Slf4j
 @Service
 @RequiredArgsConstructor
 public class PostHydrator {
 
     private final UserRepository             userRepo;
+    /** Optional (setter) so the constructor shape stays; null reads as "not verified". */
+    private ak.dev.nibras.app.user.service.VerifiedLookup verifiedLookup;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVerifiedLookup(ak.dev.nibras.app.user.service.VerifiedLookup v) { this.verifiedLookup = v; }
+    private boolean isVerified(UUID id) { return verifiedLookup != null && verifiedLookup.isVerified(id); }
+    private Set<UUID> verifiedAmong(Set<UUID> ids) { return verifiedLookup == null ? Set.of() : verifiedLookup.verifiedAmong(ids); }
+    private final ak.dev.nibras.app.knowledge.service.KnowledgeVocabularyService vocabulary;
     private final ak.dev.nibras.app.media.service.MediaVariantHydrator variantHydrator;
     private final PostByIdRepository         postByIdRepo;
     private final PostCounterRepository      postCounterRepo;
@@ -58,6 +66,80 @@ public class PostHydrator {
     private final ReactionByPostRepository   reactionRepo;
     private final CommentReactionRepository  commentReactionRepo;
     private final SaveLookupRepository       saveRepo;
+
+    /**
+     * Private accounts (docs/privacy/PRIVATE_ACCOUNTS.md): every list path drops posts by private accounts the viewer
+     * does not follow. Research / question rows in the home feed are not affected (scholarly content stays public).
+     */
+    private ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts = ak.dev.nibras.app.user.privacy.PrivateAccounts.NONE;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPrivateAccounts(ak.dev.nibras.app.user.privacy.PrivateAccounts privateAccounts) {
+        if (privateAccounts != null) this.privateAccounts = privateAccounts;
+    }
+
+    /**
+     * The audience the author picked ("Only me", "Followers", public — {@link ak.dev.nibras.app.post.audience.PostAudience}).
+     * Every list path drops the posts the viewer is not in the audience of. Fail-closed default for hand-wired tests.
+     */
+    private ak.dev.nibras.app.post.audience.PostAudience audience = ak.dev.nibras.app.post.audience.PostAudience.WITHOUT_FOLLOWS;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPostAudience(ak.dev.nibras.app.post.audience.PostAudience audience) {
+        if (audience != null) this.audience = audience;
+    }
+
+    /** Of these posts, the ids outside the viewer's audience. */
+    private Set<UUID> outsideAudience(UUID viewerId, java.util.Collection<PostByIdEntity> posts) {
+        var a = audience != null ? audience : ak.dev.nibras.app.post.audience.PostAudience.WITHOUT_FOLLOWS;
+        return a.hiddenAmong(viewerId, posts, PostByIdEntity::getId, PostByIdEntity::getAuthorId, PostByIdEntity::getVisibility);
+    }
+
+    /** Of these authors, the private accounts the current viewer may not see. */
+    private Set<UUID> hiddenAuthors(UUID viewerId, java.util.Collection<UUID> authorIds) {
+        try {
+            return privateAccounts.hiddenFor(viewerId, authorIds);
+        } catch (Exception e) {
+            log.warn("[POST] private-account check failed, hiding the page's authors: {}", e.getMessage());
+            return new HashSet<>(authorIds);                     // fail closed
+        }
+    }
+
+    /** Create flow: the creator's per-post choices (comments off, hide like count, allow download). Absent in unit tests. */
+    private ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPostSettings(ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings) {
+        this.postSettings = postSettings;
+    }
+
+    /** One batched lookup per page. Failure never breaks a feed: the page simply carries no settings (the defaults). */
+    private Map<UUID, ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings> settingsOf(java.util.Collection<UUID> ids) {
+        if (postSettings == null || ids == null || ids.isEmpty()) return Map.of();
+        try { return postSettings.bulk(ids); }
+        catch (RuntimeException e) { log.debug("[POST] settings lookup skipped: {}", e.getMessage()); return Map.of(); }
+    }
+
+    /**
+     * Adds the create-flow layout, per-item media fields and the creator's settings to every POST item of a page. Reuses the
+     * canonical rows and the variant map the caller already loaded, so it costs one settings query pair per page and no
+     * per-item queries. The like count is zeroed (and flagged) for everyone but the author when the creator hid it.
+     */
+    private List<FeedItemResponse> enrichFeedItems(List<FeedItemResponse> items, Map<UUID, PostByIdEntity> canonical,
+                                                   Map<UUID, MediaVariantHydrator.VariantSet> variants, UUID viewerId) {
+        if (items.isEmpty() || canonical.isEmpty()) return items;
+        var settings = settingsOf(canonical.keySet());
+        List<FeedItemResponse> out = new ArrayList<>(items.size());
+        for (FeedItemResponse it : items) {
+            PostByIdEntity live = "POST".equals(it.entityType()) ? canonical.get(it.id()) : null;
+            if (live == null) { out.add(it); continue; }
+            var s = settings.getOrDefault(live.getId(), ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings.DEFAULT);
+            boolean hide = s.hideLikeCount() && (viewerId == null || !viewerId.equals(live.getAuthorId()));
+            FeedItemResponse e = it.withExtras(layoutOf(live), buildMedia(live, variants), s.commentsOff(), hide, s.allowDownload());
+            out.add(hide ? e.withLikeCountHidden() : e);
+        }
+        return out;
+    }
 
     // ── single-post hydration ────────────────────────────────────────────────
 
@@ -111,11 +193,14 @@ public class PostHydrator {
         // savedByMe is always true here (we're hydrating the viewer's own saves)
         // but we still need bulk authors/counters and to honor savedAt/collection.
         Map<UUID, MediaVariantHydrator.VariantSet> variantSets = bulkLoadVariants(postsById.values());
+        Set<UUID> hidden = hiddenAuthors(viewerId, postsById.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, postsById.values());
+        var settingsById = settingsOf(postsById.keySet());
 
         List<PostResponse> out = new ArrayList<>(rows.size());
         for (SaveByUserEntity r : rows) {
             PostByIdEntity p = postsById.get(r.getPostId());
-            if (p == null || !isServable(p)) continue;
+            if (p == null || !isServable(p) || hidden.contains(p.getAuthorId()) || unseen.contains(p.getId())) continue;
             out.add(buildPostResponse(
                     p,
                     counters.get(p.getId()),
@@ -124,7 +209,8 @@ public class PostHydrator {
                     r.getCreatedAt(),
                     r.getCollectionName(),
                     authors.get(p.getAuthorId()),
-                    variantSets));
+                    variantSets,
+                    settingsById.getOrDefault(p.getId(), ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings.DEFAULT)));
         }
         return out;
     }
@@ -222,7 +308,9 @@ public class PostHydrator {
         Set<UUID> likedSet = postIds.isEmpty() ? Set.of() : bulkLikedPosts(viewerId, postIds);
         Set<UUID> savedSet = postIds.isEmpty() ? Set.of() : bulkSavedPosts(viewerId, postIds);
         Map<UUID, MediaVariantHydrator.VariantSet> reelVariants =
-                canonical.isEmpty() ? Map.of() : bulkLoadReelVariants(canonical.values());
+                canonical.isEmpty() ? Map.of() : bulkLoadVariants(canonical.values());
+        Set<UUID> hidden = hiddenAuthors(viewerId, canonical.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, canonical.values());
 
         List<FeedItemResponse> out = new ArrayList<>(rows.size());
         for (FeedByUserEntity r : rows) {
@@ -231,7 +319,7 @@ public class PostHydrator {
                 // Feed rows can outlive canonical posts (fanout TTL). Once a post
                 // is deleted, hide the stale snapshot immediately. Same gate for
                 // admin-REMOVED posts — feed-side takedown enforcement.
-                if (live == null || !isServable(live)) continue;
+                if (live == null || !isServable(live) || hidden.contains(live.getAuthorId()) || unseen.contains(live.getId())) continue;
                 PostCounterEntity   c    = counters.get(r.getPostId());
                 out.add(new FeedItemResponse(
                         r.getPostId(),
@@ -270,7 +358,7 @@ public class PostHydrator {
                         r.getCreatedAt()));
             }
         }
-        return out;
+        return enrichFeedItems(out, canonical, reelVariants, viewerId);
     }
 
     /** A row is a POST when entity_type is null (legacy) or explicitly "POST". */
@@ -293,12 +381,14 @@ public class PostHydrator {
         Set<UUID> likedSet = bulkLikedPosts(viewerId, postIds);
         Set<UUID> savedSet = bulkSavedPosts(viewerId, postIds);
         Map<UUID, MediaVariantHydrator.VariantSet> reelVariants =
-                canonical.isEmpty() ? Map.of() : bulkLoadReelVariants(canonical.values());
+                canonical.isEmpty() ? Map.of() : bulkLoadVariants(canonical.values());
+        Set<UUID> hidden = hiddenAuthors(viewerId, canonical.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, canonical.values());
 
         List<FeedItemResponse> out = new ArrayList<>(rows.size());
         for (PostByAuthorEntity r : rows) {
             PostByIdEntity      live = canonical.get(r.getPostId());
-            if (live == null || !isServable(live)) continue;
+            if (live == null || !isServable(live) || hidden.contains(live.getAuthorId()) || unseen.contains(live.getId())) continue;
             PostCounterEntity   c    = counters.get(r.getPostId());
             out.add(new FeedItemResponse(
                     r.getPostId(),
@@ -319,7 +409,7 @@ public class PostHydrator {
                     toInstant(r.getCreatedAt()))
                     .withVideoHls(feedHlsUrl(live, r.getPostType(), reelVariants)));
         }
-        return out;
+        return enrichFeedItems(out, canonical, reelVariants, viewerId);
     }
 
     /**
@@ -342,12 +432,14 @@ public class PostHydrator {
         Set<UUID> savedSet = bulkSavedPosts(viewerId, idSet);
 
         Map<UUID, MediaVariantHydrator.VariantSet> reelVariants =
-                canonical.isEmpty() ? Map.of() : bulkLoadReelVariants(canonical.values());
+                canonical.isEmpty() ? Map.of() : bulkLoadVariants(canonical.values());
 
+        Set<UUID> hidden = hiddenAuthors(viewerId, canonical.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, canonical.values());
         List<FeedItemResponse> out = new ArrayList<>(idSet.size());
         for (UUID id : idSet) {
             PostByIdEntity live = canonical.get(id);
-            if (live == null || !isServable(live)) continue;
+            if (live == null || !isServable(live) || hidden.contains(live.getAuthorId()) || unseen.contains(live.getId())) continue;
             PostCounterEntity c = counters.get(id);
             out.add(new FeedItemResponse(
                     id,
@@ -368,7 +460,7 @@ public class PostHydrator {
                     live.getCreatedAt())
                     .withVideoHls(feedHlsUrl(live, live.getPostType(), reelVariants)));
         }
-        return out;
+        return enrichFeedItems(out, canonical, reelVariants, viewerId);
     }
 
     @Transactional(readOnly = true)
@@ -382,11 +474,13 @@ public class PostHydrator {
         Set<UUID> likedSet = bulkLikedPosts(viewerId, postIds);
         Set<UUID> savedSet = bulkSavedPosts(viewerId, postIds);
         Map<UUID, MediaVariantHydrator.VariantSet> variantSets = bulkLoadVariants(canonical.values());
+        Set<UUID> hidden = hiddenAuthors(viewerId, canonical.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, canonical.values());
 
         List<FeedItemResponse> out = new ArrayList<>(rows.size());
         for (ReelsByDayEntity r : rows) {
             PostByIdEntity live = canonical.get(r.getPostId());
-            if (live == null || !isServable(live)) continue;
+            if (live == null || !isServable(live) || hidden.contains(live.getAuthorId()) || unseen.contains(live.getId())) continue;
             PostCounterEntity c = counters.get(r.getPostId());
             out.add(new FeedItemResponse(
                     r.getPostId(),
@@ -413,7 +507,7 @@ public class PostHydrator {
                     toInstant(r.getCreatedAt()))
                     .withVideoHls(reelHlsUrl(live, variantSets)));
         }
-        return out;
+        return enrichFeedItems(out, canonical, variantSets, viewerId);
     }
 
     // ── comment hydration ────────────────────────────────────────────────────
@@ -533,7 +627,8 @@ public class PostHydrator {
         // Single-post path: one bulk load for this post's own assets.
         return buildPostResponse(p, counters, likedByMe, savedByMe, savedAt, savedCollectionName,
                                  authorOf(p.getAuthorId()),
-                                 variantHydrator.load(MediaVariantHydrator.collect(p.getMediaIds())));
+                                 variantHydrator.load(MediaVariantHydrator.collect(p.getMediaIds())),
+                                 settingsOf(List.of(p.getId())).getOrDefault(p.getId(), ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings.DEFAULT));
     }
 
     private PostResponse buildPostResponse(PostByIdEntity p,
@@ -543,7 +638,10 @@ public class PostHydrator {
                                            Instant savedAt,
                                            String savedCollectionName,
                                            AuthorSummary author,
-                                           Map<UUID, MediaVariantHydrator.VariantSet> variantSets) {
+                                           Map<UUID, MediaVariantHydrator.VariantSet> variantSets,
+                                           ak.dev.nibras.app.create.postsettings.PostSettingsService.Settings settings) {
+        UUID viewerId = currentViewerId();
+        boolean hideLikes = settings.hideLikeCount() && (viewerId == null || !viewerId.equals(p.getAuthorId()));
         return new PostResponse(
                 p.getId(),
                 p.getAuthorId(),
@@ -563,7 +661,7 @@ public class PostHydrator {
                 p.getMediaTypes(),
                 p.getThumbnailUrl(),
                 buildMedia(p, variantSets),
-                nullSafe(counters == null ? null : counters.getReactionCount()),
+                hideLikes ? 0L : nullSafe(counters == null ? null : counters.getReactionCount()),
                 nullSafe(counters == null ? null : counters.getCommentCount()),
                 nullSafe(counters == null ? null : counters.getViewCount()),
                 nullSafe(counters == null ? null : counters.getSaveCount()),
@@ -573,7 +671,32 @@ public class PostHydrator {
                 p.getCreatedAt(),
                 p.getUpdatedAt(),
                 savedAt,
-                savedCollectionName);
+                savedCollectionName,
+                p.getTopicId(),
+                topicRef(p.getTopicId()),
+                layoutOf(p),
+                settings.commentsOff(), hideLikes, settings.allowDownload(),
+                ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(
+                        ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), p.getAuthorId()));
+    }
+
+    /** Create-flow layout (docs/create/CREATE_FLOW.md section 7.1); null for posts created before it. */
+    private static ak.dev.nibras.app.post.dto.PostLayoutDto layoutOf(PostByIdEntity p) {
+        var stored = ak.dev.nibras.app.create.layout.PostLayout.parse(p.getLayoutJson());
+        return stored == null ? null : stored.layout();
+    }
+
+    /** From the cached public topic list: no query per post. */
+    private ak.dev.nibras.app.knowledge.topics.TopicRef topicRef(Integer topicId) {
+        if (topicId == null) return null;
+        try {
+            for (var t : vocabulary.allTopics()) {
+                if (topicId.equals(t.getId())) return ak.dev.nibras.app.knowledge.topics.TopicRef.of(t);
+            }
+        } catch (Exception e) {
+            log.debug("[POST] topic lookup skipped: {}", e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -587,6 +710,7 @@ public class PostHydrator {
         if (urls == null || urls.isEmpty()) return null;
         List<String> types = p.getMediaTypes();
         List<String> ids = p.getMediaIds();
+        var stored = ak.dev.nibras.app.create.layout.PostLayout.parse(p.getLayoutJson());
         List<ak.dev.nibras.app.post.dto.PostMediaDto> out = new ArrayList<>(urls.size());
         for (int i = 0; i < urls.size(); i++) {
             String type = types != null && i < types.size() ? types.get(i) : null;
@@ -599,6 +723,9 @@ public class PostHydrator {
                     && set.bestVideoUrl() != null) {
                 url = set.bestVideoUrl();
             }
+            // Quarantine: an asset that is not approved yet is not handed out at all (url null, no variants, no placeholder).
+            if (set != null && set.hidden()) url = null;
+            var item = stored == null ? null : stored.item(i);
             out.add(new ak.dev.nibras.app.post.dto.PostMediaDto(
                     url,
                     type,
@@ -610,7 +737,20 @@ public class PostHydrator {
                     set == null ? null : set.width(),
                     set == null ? null : set.height(),
                     set == null || set.durationMs() == null ? null : set.durationMs() / 1000,
-                    set == null ? null : set.blurhash()));
+                    set == null ? null : set.blurhash(),
+                    set == null ? null : set.thumbhash(),
+                    set == null ? null : set.dominantColor(),
+                    // create flow, additive: shape + the author's display choices (null on older posts)
+                    set == null || set.width() == null || set.height() == null || set.width() <= 0 || set.height() <= 0
+                            ? null : Math.round((double) set.width() / set.height() * 10_000.0) / 10_000.0,
+                    item == null ? null : item.fitMode(),
+                    item == null ? null : item.focal(),
+                    item == null ? null : item.altText(),
+                    set == null || set.durationMs() == null ? null : Long.valueOf(set.durationMs()),
+                    set == null || !"VIDEO".equalsIgnoreCase(type) ? null
+                            : ak.dev.nibras.app.media.dto.MediaVariants.thumbnailUrl(set.variants()),
+                    // may it open full screen? (media viewer brief, additive)
+                    ak.dev.nibras.app.post.dto.PostMediaDto.statusOf(p.getStatus(), set != null && set.hidden(), url)));
         }
         return out;
     }
@@ -653,7 +793,7 @@ public class PostHydrator {
 
     private AuthorSummary authorOf(UUID userId) {
         if (userId == null) return null;
-        return userRepo.findById(userId).map(PostHydrator::toSummary).orElse(null);
+        return userRepo.findById(userId).map(u -> toSummary(u, isVerified(u.getId()))).orElse(null);
     }
 
     private <T> Set<UUID> collectIds(List<T> rows, Function<T, UUID> idFn) {
@@ -673,7 +813,8 @@ public class PostHydrator {
         }
         if (ids.isEmpty()) return Map.of();
         Map<UUID, AuthorSummary> out = new HashMap<>(ids.size());
-        userRepo.findAllById(ids).forEach(u -> out.put(u.getId(), toSummary(u)));
+        Set<UUID> verified = verifiedAmong(ids);
+        userRepo.findAllById(ids).forEach(u -> out.put(u.getId(), toSummary(u, verified.contains(u.getId()))));
         return out;
     }
 
@@ -770,8 +911,8 @@ public class PostHydrator {
         return liked;
     }
 
-    private static AuthorSummary toSummary(User u) {
-        return new AuthorSummary(u.getId(), u.getUsername(), u.getFullName(), u.getProfileImage());
+    private static AuthorSummary toSummary(User u, boolean verified) {
+        return new AuthorSummary(u.getId(), u.getUsername(), u.getFullName(), u.getProfileImage(), verified);
     }
 
     private static Instant toInstant(Object createdAt) {

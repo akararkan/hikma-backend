@@ -53,6 +53,11 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AdminContentService {
 
+    /** Guest mode: tells the CDN and the guest projection that this changed (fire-and-forget, never throws). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.guest.events.GuestVisibilityChangedPublisher guestPurge;
+
+
     private final PostByIdRepository postByIdRepo;
     private final PostByAuthorRepository postByAuthorRepo;
     private final PostCounterRepository postCounterRepo;
@@ -117,6 +122,7 @@ public class AdminContentService {
     // ── post / reel takedown & restore ──────────────────────────────────
 
     public void removePost(UUID postId, String reason, UUID reportId) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         PostByIdEntity post = requirePost(postId);
         if ("REMOVED".equalsIgnoreCase(post.getStatus())) {
             return; // idempotent
@@ -124,6 +130,7 @@ public class AdminContentService {
         post.setStatus("REMOVED");
         post.setUpdatedAt(Instant.now());
         postByIdRepo.save(post);
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
 
         // Search + trending suppression; counters/reactions are retained so a
         // restore keeps engagement intact (design rule).
@@ -151,6 +158,7 @@ public class AdminContentService {
         post.setStatus("PUBLISHED");
         post.setUpdatedAt(Instant.now());
         postByIdRepo.save(post);
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
 
         postSearchService.indexAsync(post);
         Set<String> tags = CassandraHashtagService.extractHashtags(post.getTextContent());
@@ -182,6 +190,7 @@ public class AdminContentService {
     // ── comment / story deletion (irreversible — snapshot first) ────────
 
     public void deleteComment(UUID commentId, String reason, UUID reportId) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         CommentLookupEntity meta = commentLookupRepo.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", "id", commentId));
 
@@ -214,6 +223,7 @@ public class AdminContentService {
     }
 
     public void deleteStory(UUID storyId, String reason, UUID reportId) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         StoryLookupEntity meta = storyLookupRepo.findById(storyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Story", "id", storyId));
         UUID authorId = meta.getAuthorId();
@@ -224,7 +234,7 @@ public class AdminContentService {
                         + jsonString(String.valueOf(meta.getExpiresAt())) + "}", null);
 
         // Author-path delete (story rows + poll rows + tray fan-out)…
-        storyService.deleteStory(storyId, authorId);
+        storyService.deleteStory(storyId, authorId, true);   // takedown: its media goes even if a highlight shows it
 
         // …plus every highlight pin — expired stories live on in highlights.
         int pinsRemoved = 0;
@@ -252,6 +262,7 @@ public class AdminContentService {
     }
 
     public void unpinStoryFromHighlight(UUID highlightId, UUID storyId, String reason) {
+        reason = ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason);
         boolean removed = false;
         for (var pinned : storyInHighlightRepo.listFor(highlightId)) {
             if (storyId.equals(pinned.getStoryId())) {

@@ -95,7 +95,9 @@ public class RedisCacheConfig {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
         RedisCacheConfiguration userProfileCache = typed(defaults, recordMapper, UserResponse.class, Duration.ofMinutes(5))
-                .computePrefixWith(cacheName -> cacheName + ":v2::");
+                // v3: UserResponse gained "status"
+                // v4: the cache holds only the stranger view (no e-mail / role / verification); v3 entries carried the e-mail
+                .computePrefixWith(cacheName -> cacheName + ":v4::");
 
         return RedisCacheManager.builder(factory)
                 .cacheDefaults(defaults.entryTtl(Duration.ofMinutes(5)))
@@ -127,9 +129,11 @@ public class RedisCacheConfig {
                         // vocabularies hit by every profile editor; they change
                         // only via migrations, so an hour of staleness is free.
                         // ":v2" — entries written before the lists became readable
-                        // (see KnowledgeVocabularyService) must not be read again.
+                        // (see KnowledgeVocabularyService) must not be read again;
+                        // ":v3" for topics — the list now carries the taxonomy fields
+                        // and only approved, public topics.
                         Map.entry("knowledge-topics",   defaults.entryTtl(Duration.ofHours(1))
-                                .computePrefixWith(cacheName -> cacheName + ":v2::")),
+                                .computePrefixWith(cacheName -> cacheName + ":v3::")),
                         Map.entry("knowledge-madhhabs", defaults.entryTtl(Duration.ofHours(1))
                                 .computePrefixWith(cacheName -> cacheName + ":v2::"))
                 ))

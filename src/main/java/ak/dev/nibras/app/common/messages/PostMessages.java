@@ -44,6 +44,12 @@ public final class PostMessages {
             "Only the story author can view the viewer log";
     public static final String COMMENT_NOT_FOUND_MSG =
             "Comment not found: %s";
+    public static final String COMMENT_EMPTY = "COMMENT_EMPTY";
+    public static final String COMMENT_EMPTY_MSG =
+            "A comment can't be empty";
+    public static final String COMMENT_TOO_LONG = "COMMENT_TOO_LONG";
+    public static final String COMMENT_TOO_LONG_MSG =
+            "Comment exceeds maximum length of %d characters";
     public static final String POLL_CHOICE_INVALID_MSG =
             "Choice must be A or B";
 

@@ -1,0 +1,30 @@
+databaseChangeLog:
+  # Chat list: show the newest message even when it was deleted (owner request, 2026-12-26). Additive only:
+  #   · conversations.last_message_sender_id — who sent the newest message, so the list can say "You: …" and
+  #     "You deleted this message" after a reload (until now only a live frame knew it). Null for rows written
+  #     before this change, for system notes, and while a message is held by moderation.
+  #   · conversations.last_message_deleted — the newest message was deleted for everyone. The stored preview
+  #     already reads "Message deleted"; the flag lets the app tell that apart from a message whose text is
+  #     literally "Message deleted", and pick its own wording.
+  # Backfill: only the new flag, only for rows whose preview is the server's own deleted placeholder.
+
+  - changeSet:
+      id: 035-conversations-last-message-state
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_message_sender_id uuid NULL;
+              ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_message_deleted boolean NOT NULL DEFAULT false;
+              UPDATE conversations SET last_message_deleted = true
+               WHERE last_message_preview = 'Message deleted' AND last_message_deleted = false
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              ALTER TABLE conversations DROP COLUMN IF EXISTS last_message_deleted;
+              ALTER TABLE conversations DROP COLUMN IF EXISTS last_message_sender_id

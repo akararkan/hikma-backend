@@ -113,7 +113,7 @@ public class FriendSuggestionService {
     static final double W_SPECIALIZATION  = 1.5;   // per shared topic, capped
     static final int    SPECIALIZATION_CAP = 3;
     static final double W_LANGUAGE        = 0.5;
-    static final double W_BADGE           = 0.75;  // RESEARCHER / SCHOLAR / ADMIN
+    static final double W_BADGE           = 0.0;   // retired: account types no longer exist (kept so config/tests referencing it compile)
     static final double W_COMPLETE        = 0.75;  // bio + avatar present
 
     /**
@@ -158,6 +158,8 @@ public class FriendSuggestionService {
     private final UserAuthorAffinityRepository  affinityRepo;
     private final UserRepository                userRepo;
     private final UserProfileRepository         profileRepo;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.user.service.VerifiedLookup verifiedLookup;
 
     // ── Read paths ───────────────────────────────────────────────────────────
 
@@ -186,7 +188,8 @@ public class FriendSuggestionService {
             if (u == null) continue;
             out.add(new SuggestionResponse(
                     u.getId(),
-                    new AuthorSummary(u.getId(), u.getUsername(), u.getFullName(), u.getProfileImage()),
+                    new AuthorSummary(u.getId(), u.getUsername(), u.getFullName(), u.getProfileImage(),
+                            verifiedLookup != null && verifiedLookup.isVerified(u.getId())),
                     storedToScore(r.getScore()),
                     r.getReason(),
                     r.getComputedAt()));
@@ -465,12 +468,6 @@ public class FriendSuggestionService {
 
         // Profile quality — small, source-less nudges.
         double quality = 0;
-        if (candidate.getRole() != null) {
-            switch (candidate.getRole()) {
-                case RESEARCHER, SCHOLAR, ADMIN -> quality += W_BADGE;
-                default -> { }
-            }
-        }
         if (candidate.getProfileImage() != null && profile != null
                 && profile.getProfileBio() != null && !profile.getProfileBio().isBlank()) {
             quality += W_COMPLETE;

@@ -45,9 +45,7 @@ public class MediaQuotaService {
     public void seedDefaults() {
         try {
             seed(Role.USER, 100, 2 * GB);
-            seed(Role.RESEARCHER, 200, 8 * GB);
-            seed(Role.SCHOLAR, 200, 8 * GB);
-            // ADMIN / MODERATOR / SUPPORT / ANALYST: no row → unlimited.
+            // ADMIN: no row → unlimited. (The retired RESEARCHER / SCHOLAR rows are removed by migration 028.)
         } catch (Exception e) {
             log.warn("[MEDIA-QUOTA] default seeding failed: {}", e.getMessage());
         }

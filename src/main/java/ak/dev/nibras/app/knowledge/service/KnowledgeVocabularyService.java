@@ -35,8 +35,13 @@ public class KnowledgeVocabularyService {
         // A mutable ArrayList on purpose: the cache serializer writes no type
         // header for the immutable list Stream.toList() returns, and the entry
         // then fails to read back (every request for the next hour was a 500).
+        // Approved, public and not retired: pending proposals and hidden topics
+        // never reach a picker.
         return topicRepository.findAll().stream()
-                .filter(t -> t.getArchivedAt() == null)
+                .filter(ak.dev.nibras.app.knowledge.entity.Topic::isUsable)
+                .sorted(java.util.Comparator.comparingInt(ak.dev.nibras.app.knowledge.entity.Topic::getSortOrder)
+                        .thenComparing(ak.dev.nibras.app.knowledge.entity.Topic::getNameEn,
+                                String.CASE_INSENSITIVE_ORDER))
                 .collect(Collectors.toCollection(ArrayList::new));
     }
 

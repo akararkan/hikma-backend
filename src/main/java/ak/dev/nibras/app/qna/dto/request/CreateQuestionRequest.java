@@ -34,4 +34,10 @@ public class CreateQuestionRequest {
 
     /** Maximum number of answers. Null = unlimited. */
     private Integer maxAnswers;
+
+    /** Topic ids to file the question under (at most five approved topics). */
+    private List<Integer> topicIds;
+
+    /** Optional cover image: id of an uploaded image asset that is yours (docs/qna/QNA_V2.md §4). */
+    private java.util.UUID coverMediaId;
 }

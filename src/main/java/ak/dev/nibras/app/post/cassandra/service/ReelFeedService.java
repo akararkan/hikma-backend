@@ -53,6 +53,7 @@ public class ReelFeedService {
     private static final int FOR_YOU_MAX_DAYS    = 30;   // fallback walk when the fresh buckets are dry
     private static final int FOR_YOU_FLOOR       = 24;   // stop the fallback walk once the pool has this many
     private static final int FOR_YOU_POOL        = 200;  // candidate pool before ranking
+    private static final int LATEST_MAX_DAYS     = 30;   // how far back the Latest feed walks
 
     private final PostByAuthorRepository postByAuthorRepo;
     private final ReelsByDayRepository   reelsByDayRepo;
@@ -73,6 +74,23 @@ public class ReelFeedService {
      * hazard FeedTimelineService documents for the write path). Results are
      * merge-sorted by createdAt DESC and the top pageSize rows returned.
      */
+    /**
+     * Dedicated pool for the per-author reads. They used to run on the shared bounded {@code taskExecutor} while the
+     * CALLER (often a taskExecutor thread too: the Reels engine's background batch pre-compute, the For You pipeline)
+     * blocked on {@code join()}. With the pool's 8 core threads all parked in callers, the leaf reads queued behind
+     * them and nothing could run: a thread-starvation deadlock (seen in a thread dump during the perf work). The leaf
+     * reads wait on nothing, so a pool of their own cannot starve itself.
+     */
+    private static final java.util.concurrent.ExecutorService FAN_IN = java.util.concurrent.Executors.newFixedThreadPool(
+            16, new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "reel-fanin-" + n.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+
     public List<PostByAuthorEntity> followingReels(UUID viewerId, int pageSize, Instant cursor) {
         List<UUID> following = followingIdsCache.getFilteredFollowingIds(viewerId);
         if (following.isEmpty()) return List.of();
@@ -83,7 +101,7 @@ public class ReelFeedService {
 
         List<CompletableFuture<List<PostByAuthorEntity>>> futures = capped.stream()
                 .map(authorId -> CompletableFuture.supplyAsync(
-                        () -> fetchAuthorReels(authorId, cursor), taskExecutor))
+                        () -> fetchAuthorReels(authorId, cursor), FAN_IN))
                 .toList();
 
         return futures.stream()
@@ -162,6 +180,26 @@ public class ReelFeedService {
      * ranking. Each bucket read is one cheap partition first-page; the walk
      * stops the moment the floor is met.
      */
+    /**
+     * The global "Latest" feed: every reel newest-first, walking the UTC day buckets backwards from the cursor's day
+     * (or today). Strictly older than {@code before} when given; at most {@code size} rows; looks back at most
+     * {@value #LATEST_MAX_DAYS} days. Visibility (blocks, mutes, privacy, hidden things) is NOT applied here — the
+     * Reels engine's hard gate does that.
+     */
+    public List<ReelsByDayEntity> latestReels(Instant before, int size) {
+        int want = Math.max(1, size);
+        LocalDate day = (before == null ? Instant.now() : before).atZone(ZoneOffset.UTC).toLocalDate();
+        List<ReelsByDayEntity> out = new ArrayList<>(want);
+        for (int i = 0; i < LATEST_MAX_DAYS && out.size() < want; i++, day = day.minusDays(1)) {
+            int need = want - out.size();
+            List<ReelsByDayEntity> rows = before != null && i == 0
+                    ? reelsByDayRepo.nextPage(day.toString(), before, need)
+                    : reelsByDayRepo.firstPage(day.toString(), need);
+            if (rows != null) out.addAll(rows);
+        }
+        return out;
+    }
+
     private List<ReelsByDayEntity> collectCandidates() {
         List<ReelsByDayEntity> all = new ArrayList<>(FOR_YOU_POOL);
         LocalDate today  = LocalDate.now(ZoneOffset.UTC);

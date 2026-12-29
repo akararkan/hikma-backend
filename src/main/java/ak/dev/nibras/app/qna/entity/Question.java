@@ -91,6 +91,12 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
     private ak.dev.nibras.app.moderation.enums.ModerationStatus moderationStatus;
 
     /** When the verdict above landed — inline at create, or later from the queue/sweeper/admin. */
+    /** Optimistic-concurrency version: checked and incremented by every update (see {@code Versions}). */
+    @org.springframework.data.annotation.Version
+    @Column("version")
+    @Builder.Default
+    private Long version = 0L;
+
     @Column("moderation_decided_at")
     private LocalDateTime moderationDecidedAt;
 
@@ -121,9 +127,8 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
     private Long shareCount = 0L;
 
     /**
-     * Number of answers the author has marked accepted. Denormalized so feed
-     * cards can badge "resolved" ({@code hasAcceptedAnswer = acceptedAnswerCount > 0})
-     * without loading answers. Maintained on accept / unaccept / delete.
+     * DEPRECATED (Q&A v2: accepted answers were removed). The column stays (additive-only policy) but nothing reads or
+     * writes it any more.
      */
     @Column("accepted_answer_count")
     @Builder.Default
@@ -146,6 +151,10 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
     }
 
     /** True while the question is written but not published — visible to its author only. */
+    /** Optional cover image: a media asset id (images only). See docs/qna/QNA_V2.md §4. */
+    @Column("cover_media_id")
+    private UUID coverMediaId;
+
     public boolean isModerationHeld() {
         return moderationStatus != null && moderationStatus.held();
     }
@@ -153,7 +162,7 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
     // ── Relations: read on first use, for the whole result set at once ─────
     //    (see ak.dev.nibras.app.common.jdbc.hydration.LazyRelations)
 
-    public static final int REL_AUTHOR = 1, REL_TAGS = 2;
+    public static final int REL_AUTHOR = 1, REL_TAGS = 2, REL_TOPICS = 4, REL_COVER = 8;
 
     @Transient
     @Getter(AccessLevel.NONE)
@@ -163,13 +172,37 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
     @Override
     public void lazy(ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Question> relations) {
         this.lazy = relations;
+        this.topics = null;
         this.author = null;
         this.tags = null;
+        this.coverLoaded = false;
+        this.coverSet = null;
     }
 
     @Override
     public ak.dev.nibras.app.common.jdbc.hydration.LazyRelations<Question> lazy() {
         return lazy;
+    }
+
+    /** Resolved variants of the cover asset (batch-loaded for the whole result set on first use; null = no/deleted asset). */
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient boolean coverLoaded;
+
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private transient ak.dev.nibras.app.media.service.MediaVariantHydrator.VariantSet coverSet;
+
+    public ak.dev.nibras.app.media.service.MediaVariantHydrator.VariantSet coverSet() {
+        if (coverMediaId == null) return null;
+        if (!coverLoaded && lazy != null) lazy.load(REL_COVER);
+        return coverSet;
+    }
+
+    public void fillCover(ak.dev.nibras.app.media.service.MediaVariantHydrator.VariantSet value) {
+        if (!coverLoaded) { coverSet = value; coverLoaded = true; }
     }
 
     public User getAuthor() {
@@ -188,5 +221,26 @@ public class Question extends BaseAuditEntity implements ak.dev.nibras.app.commo
 
     public void fillTags(Set<String> value) {
         if (tags == null) tags = value;
+    }
+
+    /** Topics this question is filed under. Not a column — read on first use (see the hydrator). */
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @Builder.Default
+    private java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> topics = new java.util.ArrayList<>();
+
+    public java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> getTopics() {
+        if (topics == null && lazy != null) lazy.load(REL_TOPICS);
+        return topics == null ? java.util.List.of() : topics;
+    }
+
+    public void fillTopics(java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> value) {
+        if (topics == null) topics = value;
+    }
+
+    /** After the links were rewritten: the next read sees the stored state. */
+    public void setTopics(java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> value) {
+        this.topics = value;
     }
 }

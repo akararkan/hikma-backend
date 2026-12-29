@@ -71,6 +71,9 @@ public class AuditLoggingInterceptor implements HandlerInterceptor {
         try {
             String path = request.getRequestURI();
             if (path == null || SKIP_PATTERN.matcher(path).matches()) return;
+            // A sign-up session id in the path is a bearer secret for the half-finished sign-up: store the route pattern, never the id.
+            boolean signupPath = isSignupPath(path);
+            if (signupPath) path = redactSignupPath(path);
 
             Object startedObj = request.getAttribute(STARTED_AT_ATTR);
             long started = startedObj instanceof Long l ? l : System.currentTimeMillis();
@@ -102,7 +105,7 @@ public class AuditLoggingInterceptor implements HandlerInterceptor {
 
             AuditOperation operation = inferOperation(request);
             AuditOutcome   outcome   = inferOutcome(response, ex);
-            ResourcePath   resource  = parseResource(path);
+            ResourcePath   resource  = signupPath ? new ResourcePath("Signup", null) : parseResource(path);
 
             AuditLog draft = AuditLog.builder()
                     .userId(userId)
@@ -128,6 +131,15 @@ public class AuditLoggingInterceptor implements HandlerInterceptor {
             // Audit must never break the request — swallow and move on.
             log.debug("[AUDIT-INTERCEPT] capture failed: {}", loggingEx.getMessage());
         }
+    }
+
+    static boolean isSignupPath(String path) {
+        return path != null && (path.equals("/api/v1/signup") || path.startsWith("/api/v1/signup/"));
+    }
+
+    /** {@code /api/v1/signup/session/<uuid>} becomes {@code /api/v1/signup/session/{id}}. */
+    static String redactSignupPath(String path) {
+        return UUID_PATTERN.matcher(path).replaceAll("{id}");
     }
 
     private static AuditOperation inferOperation(HttpServletRequest request) {

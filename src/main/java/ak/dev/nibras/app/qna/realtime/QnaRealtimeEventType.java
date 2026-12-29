@@ -13,14 +13,10 @@ public enum QnaRealtimeEventType {
     ANSWER_EDITED,
     ANSWER_DELETED,
 
-    // ── answer reactions (apply to top-level answers AND reanswers) ────
+    // ── answer reactions (top-level answers only — replies carry none, QNA_V2 §3) ────
     ANSWER_REACTION_ADDED,
     ANSWER_REACTION_CHANGED,
     ANSWER_REACTION_REMOVED,
-
-    // ── accept / unaccept (question author only) ───────────────────────
-    ANSWER_ACCEPTED,
-    ANSWER_UNACCEPTED,
 
     // ── question lifecycle ─────────────────────────────────────────────
     QUESTION_UPDATED,

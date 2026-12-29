@@ -18,7 +18,9 @@ public record PollResponse(
         boolean closed,
         long totalVoters,
         /** Option indexes the viewer picked (empty if they haven't voted). */
-        List<Integer> myVotes
+        List<Integer> myVotes,
+        /** The poll's deadline, if it has one (clients show a countdown and render closed after it). */
+        java.time.Instant closesAt
 ) {
     public record PollOption(int index, String text, long voterCount) {}
 }

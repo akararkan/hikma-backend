@@ -87,5 +87,15 @@ public record ResearchResponse(
 
     // ── Display-friendly timestamps ──────────────────────────────────────
     String timeAgo,
-    String formattedDate
+    String formattedDate,
+
+    // ── Taxonomy ─────────────────────────────────────────────────────────
+    /** Topics the paper is filed under (at most five). */
+    java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> topics,
+
+    /** Optimistic-concurrency version; also sent as the ETag. Send it back as If-Match when editing. */
+    Long version,
+
+    /** What the VIEWER may do with this paper: edit = the researcher (owner) only, never an admin. */
+    ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities
 ) {}

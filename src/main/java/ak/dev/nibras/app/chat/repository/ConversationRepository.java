@@ -34,14 +34,44 @@ public interface ConversationRepository extends JdbcRepo<Conversation, UUID> {
         UPDATE conversations
            SET last_message_id = :messageId,
                last_message_at = :at,
-               last_message_preview = :preview
+               last_message_preview = :preview,
+               last_message_sender_id = :senderId,
+               last_message_deleted = false
          WHERE id = :id
            AND (last_message_id IS NULL OR last_message_id < :messageId)
         """)
     int advanceLastMessage(@Param("id") UUID id,
                            @Param("messageId") long messageId,
                            @Param("at") LocalDateTime at,
-                           @Param("preview") String preview);
+                           @Param("preview") String preview,
+                           @Param("senderId") UUID senderId);
+
+    /**
+     * Delete for everyone of the newest message: the list keeps showing it, as deleted. Guarded like
+     * {@link #refreshLastMessagePreview}, so deleting an older message leaves the row alone.
+     */
+    @Modifying
+    @Query("""
+        UPDATE conversations
+           SET last_message_preview = :preview,
+               last_message_deleted = true
+         WHERE id = :id AND last_message_id = :messageId
+        """)
+    int markLastMessageDeleted(@Param("id") UUID id,
+                               @Param("messageId") long messageId,
+                               @Param("preview") String preview);
+
+    /** A held message took the pointer with no sender (moderation); its release names the sender, only while it is
+     *  still the newest message. */
+    @Modifying
+    @Query("""
+        UPDATE conversations
+           SET last_message_sender_id = :senderId
+         WHERE id = :id AND last_message_id = :messageId
+        """)
+    int setLastMessageSender(@Param("id") UUID id,
+                             @Param("messageId") long messageId,
+                             @Param("senderId") UUID senderId);
 
     /**
      * Swap the inbox preview of a message that already owns the pointer — the

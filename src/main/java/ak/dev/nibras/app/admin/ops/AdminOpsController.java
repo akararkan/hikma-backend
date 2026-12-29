@@ -83,7 +83,7 @@ public class AdminOpsController {
     @Value("${spring.cassandra.keyspace-name:irc_keyspace}") private String cassandraKeyspace;
     @Value("${spring.data.redis.host:localhost}") private String redisHost;
     @Value("${app.tags.trending-refresh-ms:600000}") private long trendingRefreshMs;
-    @Value("${irc.base-url:http://localhost:5173}") private String frontendBaseUrl;
+    @Value("${nibras.base-url:${irc.base-url:http://localhost:5173}}") private String frontendBaseUrl;
 
     /** Registry key → (schedule, description) for the jobs view. */
     private static final Map<String, String[]> JOB_REGISTRY = new LinkedHashMap<>();
@@ -520,7 +520,7 @@ public class AdminOpsController {
         out.put("spring.cassandra.keyspace-name", cassandraKeyspace);
         out.put("spring.data.redis.host", redisHost);
         out.put("app.tags.trending-refresh-ms", trendingRefreshMs);
-        out.put("irc.base-url", frontendBaseUrl);
+        out.put("nibras.base-url", frontendBaseUrl);
         return ResponseEntity.ok(out);
     }
 }

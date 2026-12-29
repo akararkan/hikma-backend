@@ -18,6 +18,9 @@ public interface QuestionService {
 
     QuestionResponse editQuestion(UUID questionId, EditQuestionRequest request, UUID requesterId);
 
+    /** {@link #editQuestion} that first checks the client's version (from If-Match); {@code null} skips the check. */
+    QuestionResponse editQuestion(UUID questionId, EditQuestionRequest request, UUID requesterId, Long expectedVersion);
+
     QuestionResponse getQuestion(UUID questionId);
 
     /** Block-aware fetch — returns 404 to a blocked viewer. */
@@ -55,6 +58,10 @@ public interface QuestionService {
 
     /** Block-aware cursor variant. */
     CursorPage<QuestionResponse> getFeedCursor(UUID viewerId, LocalDateTime cursor, int limit);
+
+    /** Responses for rows already read (one batched lookup of the viewer's saves). */
+    java.util.List<QuestionResponse> toResponses(java.util.List<ak.dev.nibras.app.qna.entity.Question> rows,
+                                                 UUID viewerId);
 
     Page<QuestionResponse> getFollowingFeed(UUID userId, Pageable pageable);
 
@@ -108,6 +115,9 @@ public interface QuestionService {
      */
     Page<QuestionAnswerResponse> getAnswers(UUID questionId, UUID requesterId, Pageable pageable);
 
+    /** Sorted listing (QNA_V2 §2): {@code top} (default), {@code newest}, {@code oldest}. */
+    Page<QuestionAnswerResponse> getAnswers(UUID questionId, UUID requesterId, Pageable pageable, String sort);
+
     Page<QuestionAnswerResponse> getReanswers(UUID questionId, UUID answerId, Pageable pageable);
 
     Page<QuestionAnswerResponse> getReanswers(UUID questionId, UUID answerId, UUID requesterId, Pageable pageable);
@@ -134,12 +144,6 @@ public interface QuestionService {
     QuestionResponse unlockAnswers(UUID questionId, UUID requesterId);
 
     QuestionResponse setAnswerLimit(UUID questionId, Integer maxAnswers, UUID requesterId);
-
-    // ── Accept / unaccept (question-author flag, kept for back-compat) ──────
-
-    QuestionAnswerResponse acceptAnswer(UUID questionId, UUID answerId, UUID requesterId);
-
-    QuestionAnswerResponse unacceptAnswer(UUID questionId, UUID answerId, UUID requesterId);
 
     // ── Attachments (upload files to answer) ─────────────────────────────────
 
@@ -231,4 +235,18 @@ public interface QuestionService {
      * user actually performs the copy / share action.
      */
     ShareLinkInfo recordShare(UUID questionId, UUID requesterId, String baseUrl);
+
+    // ── Moderation (platform ADMIN only; never an edit) ────────────────────────────────────────────
+    // Authorship is NOT required, but the actor must be an ADMIN. The admin controller records the
+    // reason, the moderation decision and the audit entry.
+
+    void moderateCloseQuestion(UUID questionId, UUID adminId, String reason);
+
+    void moderateReopenQuestion(UUID questionId, UUID adminId);
+
+    void moderateArchiveQuestion(UUID questionId, UUID adminId);
+
+    void moderateDeleteQuestion(UUID questionId, UUID adminId);
+
+    void moderateDeleteAnswer(UUID questionId, UUID answerId, UUID adminId);
 }

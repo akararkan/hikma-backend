@@ -49,6 +49,7 @@ public class UploadSessionService {
     private final MediaProperties props;
     private final MediaIngestService mediaIngest;
     private final UploadSessionRepository sessionRepo;
+    private final ak.dev.nibras.app.media.video.VideoService videoPipeline;
 
     public record InitResult(UUID id, long chunkBytes, int totalChunks, Instant expiresAt) {}
     public record SessionStatus(UUID id, long chunkBytes, int totalChunks,
@@ -61,6 +62,11 @@ public class UploadSessionService {
         MediaSurface surface = parseSurface(surfaceName);
         if (fileName == null || fileName.isBlank() || totalBytes <= 0) {
             throw new BadRequestException(MediaMessages.MEDIA_INVALID_MSG, MediaMessages.MEDIA_INVALID);
+        }
+        if (ak.dev.nibras.app.media.video.VideoLimits.looksLikeVideo(mime, fileName) && !surface.passthroughOnly()) {
+            // 30 MiB rule at session init: reject BEFORE any chunk moves (413 VIDEO_TOO_LARGE).
+            videoPipeline.assertDeclaredWithinLimit(ownerId,
+                    ak.dev.nibras.app.media.video.VideoLimits.useCaseOfSurface(surface.name(), false), totalBytes);
         }
         mediaIngest.assertUploadAllowed(surface, fileName, mime, totalBytes);
         if (sessionRepo.countByOwnerId(ownerId) >= props.getUploads().getMaxOpenSessionsPerUser()) {
@@ -98,7 +104,20 @@ public class UploadSessionService {
         try {
             Path tmp = Files.createTempFile(dir, "in-", ".tmp");
             try {
-                long written = copyLimited(body, tmp, limit);
+                long written;
+                try {
+                    written = copyLimited(body, tmp, limit);
+                } catch (BadRequestException overflow) {
+                    // A video session whose chunk keeps going past what was declared is an oversize attempt: abort the whole
+                    // session (spec §3.2 "abort the multipart upload"), not just the chunk.
+                    if (ak.dev.nibras.app.media.video.VideoLimits.looksLikeVideo(s.getMime(), s.getFileName())) {
+                        cleanup(sessionId);
+                        sessionRepo.delete(s);
+                        throw ak.dev.nibras.app.media.video.VideoRejectedException.tooLarge(
+                                videoPipeline.limitFor(ak.dev.nibras.app.media.video.VideoLimits.useCaseOfSurface(s.getSurface(), false)), s.getTotalBytes() + 1);
+                    }
+                    throw overflow;
+                }
                 long expected = expectedChunkSize(s, index);
                 if (written != expected) {
                     throw new BadRequestException(

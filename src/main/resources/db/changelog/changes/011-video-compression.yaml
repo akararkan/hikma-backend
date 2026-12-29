@@ -1,0 +1,149 @@
+databaseChangeLog:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Quality-first video pipeline (Nibras_Video_Compression_Prompt.md §12).
+  # Additive: media_assets / media_renditions are untouched. For an uploaded video
+  # media_videos.id IS the media_assets.id (asset_id points at it too), so ownership,
+  # quota, attachments and deletion keep applying; a REJECTED upload that never got an
+  # asset keeps its own random id (abuse monitoring, no bytes retained — spec §12).
+  # ───────────────────────────────────────────────────────────────────────────
+  - changeSet:
+      id: 011-media-videos
+      author: nibras
+      comment: >
+        One row per video handled by the new pipeline. original_sha256 is nullable until the worker first
+        reads the bytes (presigned uploads). status follows the §10.2 state machine; processing status is
+        deliberately independent of moderation status (renditions exist but are only exposed when the
+        owning content is visible).
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_videos (
+                id                  uuid PRIMARY KEY,
+                asset_id            uuid REFERENCES media_assets (id) ON DELETE CASCADE,
+                owner_id            uuid NOT NULL,
+                use_case            varchar(16) NOT NULL DEFAULT 'POST',
+                surface             varchar(24),
+                source              varchar(24) NOT NULL DEFAULT 'UPLOAD',
+                original_key        text,
+                original_sha256     char(64),
+                declared_size_bytes bigint,
+                original_size_bytes bigint,
+                original_mime       varchar(64),
+                original_container  varchar(64),
+                original_vcodec     varchar(32),
+                original_acodec     varchar(32),
+                original_bitrate    bigint,
+                original_width      integer,
+                original_height     integer,
+                original_fps        numeric(7,3),
+                duration_ms         bigint,
+                rotation            integer,
+                is_hdr              boolean,
+                has_audio           boolean,
+                content_class       varchar(16),
+                strategy            varchar(24),
+                plan                jsonb,
+                target_size_bytes   bigint,
+                status              varchar(16) NOT NULL,
+                processing_version  integer NOT NULL,
+                config_hash         varchar(32) NOT NULL,
+                error_code          varchar(40),
+                error_message       text,
+                attempts            integer NOT NULL DEFAULT 0,
+                progress_pct        smallint NOT NULL DEFAULT 0,
+                eta_seconds         integer,
+                cancel_requested    boolean NOT NULL DEFAULT false,
+                playable_at         timestamptz,
+                poster_key          text,
+                poster_asset_id     uuid,
+                hls_master_key      text,
+                view_count          bigint NOT NULL DEFAULT 0,
+                created_at          timestamptz NOT NULL DEFAULT now(),
+                updated_at          timestamptz NOT NULL DEFAULT now(),
+                processed_at        timestamptz
+              );
+              CREATE INDEX IF NOT EXISTS idx_media_videos_status ON media_videos (status, created_at);
+              CREATE INDEX IF NOT EXISTS idx_media_videos_owner ON media_videos (owner_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_media_videos_sha ON media_videos (original_sha256) WHERE original_sha256 IS NOT NULL;
+              CREATE INDEX IF NOT EXISTS idx_media_videos_asset ON media_videos (asset_id) WHERE asset_id IS NOT NULL;
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_videos CASCADE
+
+  - changeSet:
+      id: 011-media-video-renditions
+      author: nibras
+      comment: >
+        One row per produced rendition (an MP4 rung, an HLS rung playlist, or a copy). The unique key makes a
+        re-delivered result an idempotent upsert; quality_mean/p1 record the VMAF the gate saw.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_video_renditions (
+                id                  uuid PRIMARY KEY,
+                video_id            uuid NOT NULL REFERENCES media_videos (id) ON DELETE CASCADE,
+                processing_version  integer NOT NULL,
+                rung                integer NOT NULL,
+                codec               varchar(8) NOT NULL,
+                packaging           varchar(12) NOT NULL,
+                width               integer NOT NULL,
+                height              integer NOT NULL,
+                fps                 numeric(7,3),
+                video_bitrate       bigint,
+                audio_bitrate       bigint,
+                audio_copied        boolean NOT NULL DEFAULT false,
+                size_bytes          bigint NOT NULL,
+                rate_mode           varchar(12) NOT NULL,
+                crf                 numeric(4,1),
+                preset              varchar(12),
+                quality_metric      varchar(12),
+                quality_mean        numeric(5,2),
+                quality_p1          numeric(5,2),
+                no_gain             boolean NOT NULL DEFAULT false,
+                quality_fallback    boolean NOT NULL DEFAULT false,
+                storage_key         text NOT NULL,
+                encode_ms           bigint,
+                created_at          timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (video_id, processing_version, rung, codec, packaging)
+              );
+              CREATE INDEX IF NOT EXISTS idx_mvr_video ON media_video_renditions (video_id, processing_version);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_video_renditions CASCADE
+
+  - changeSet:
+      id: 011-media-video-jobs
+      author: nibras
+      comment: >
+        The exactly-once gate (spec §10.4), same shape as media_image_jobs: a unique job per
+        (video, lane, processing_version, config_hash); a worker wins it with an atomic UPDATE and a crashed
+        claim becomes claimable again after the claim timeout.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_video_jobs (
+                video_id            uuid NOT NULL REFERENCES media_videos (id) ON DELETE CASCADE,
+                lane                varchar(10) NOT NULL,
+                processing_version  integer NOT NULL,
+                config_hash         varchar(32) NOT NULL,
+                state               varchar(10) NOT NULL DEFAULT 'QUEUED',
+                claimed_by          varchar(64),
+                claimed_at          timestamptz,
+                finished_at         timestamptz,
+                attempts            integer NOT NULL DEFAULT 0,
+                last_error          varchar(300),
+                PRIMARY KEY (video_id, lane, processing_version, config_hash)
+              );
+              CREATE INDEX IF NOT EXISTS idx_mvj_state ON media_video_jobs (state, claimed_at);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_video_jobs CASCADE

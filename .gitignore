@@ -59,3 +59,8 @@ files_list_src_clean.txt
 # archives / agent dirs
 *.zip
 .claude/
+
+# seed media and run state (downloaded by scripts/seed_fetch_*.py)
+scripts/seed_data/media/
+scripts/seed_data/.seed_state.json
+scripts/seed_data/.seed_multilingual_state.json

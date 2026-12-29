@@ -16,9 +16,9 @@ public class PollCreateDto {
     @Size(max = 300)
     private String question;
 
-    /** 2–10 answer options, in display order. */
+    /** 2–12 answer options, in display order. */
     @NotEmpty
-    @Size(min = 2, max = 10, message = ChatMessages.VAL_POLL_OPTIONS_RANGE)
+    @Size(min = 2, max = 12, message = "a poll needs 2–12 options")
     private List<@NotBlank @Size(max = 100) String> options;
 
     /** Voters may pick more than one option (not allowed for quizzes). */
@@ -36,4 +36,6 @@ public class PollCreateDto {
     /** Shown to quiz voters after they answer. */
     @Size(max = 200)
     private String explanation;
+    /** Optional close time: voting stops then and the poll renders as closed. Must be in the future, within 30 days. */
+    private java.time.Instant closesAt;
 }

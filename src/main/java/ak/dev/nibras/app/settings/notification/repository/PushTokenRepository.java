@@ -16,11 +16,20 @@ public interface PushTokenRepository extends JdbcRepo<PushToken, UUID> {
 
     List<PushToken> findByUserId(UUID userId);
 
-    Optional<PushToken> findByToken(String token);
+    Optional<PushToken> findByTokenHash(String tokenHash);
+
+    /** The device row of a provider token, found through its hash (index {@code uq_push_tokens_token_hash}). */
+    default Optional<PushToken> findByToken(String token) {
+        return findByTokenHash(PushToken.hashOf(token));
+    }
 
     @Modifying
-    @Query("DELETE FROM push_tokens WHERE token = :token")
-    long deleteByToken(@Param("token") String token);
+    @Query("DELETE FROM push_tokens WHERE token_hash = :tokenHash")
+    long deleteByTokenHash(@Param("tokenHash") String tokenHash);
+
+    default long deleteByToken(String token) {
+        return deleteByTokenHash(PushToken.hashOf(token));
+    }
 
     @Modifying
     @Query("DELETE FROM push_tokens WHERE sid = :sid")

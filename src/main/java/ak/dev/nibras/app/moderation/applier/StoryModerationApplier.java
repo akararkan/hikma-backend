@@ -79,7 +79,7 @@ public class StoryModerationApplier implements ModerationApplier {
         try {
             // The author-delete path also tears down the attached poll and pushes
             // STORY_REMOVED to every tray whose ring this story lit.
-            storyService.deleteStory(meta.getStoryId(), meta.getAuthorId());
+            storyService.deleteStory(meta.getStoryId(), meta.getAuthorId(), true);   // takedown: media goes too
             log.info("[MODERATION] story {} rejected and removed", meta.getStoryId());
         } catch (Exception alreadyGone) {
             log.debug("[MODERATION] story {} already removed: {}",

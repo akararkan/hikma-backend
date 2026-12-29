@@ -22,6 +22,9 @@ public interface ResearchService {
 
     ResearchResponse update(UUID researchId, UpdateResearchRequest request, UUID researcherId);
 
+    /** {@link #update} that first checks the client's version (from If-Match); {@code null} skips the check. */
+    ResearchResponse update(UUID researchId, UpdateResearchRequest request, UUID researcherId, Long expectedVersion);
+
     void delete(UUID researchId, UUID researcherId);
 
     ResearchResponse publish(UUID researchId, UUID researcherId);
@@ -82,6 +85,14 @@ public interface ResearchService {
     ResearchResponse getByShareToken(String shareToken, UUID currentUserId);
 
     Page<ResearchSummaryResponse> getFeed(Pageable pageable, UUID currentUserId);
+
+    /** Cursor feed of published papers, newest first, without the viewer's blocked authors. */
+    ak.dev.nibras.app.common.pagination.CursorSlice<ResearchSummaryResponse> getFeedCursor(
+            String cursor, Integer limit, UUID currentUserId);
+
+    /** Feed cards for rows already read (one batched lookup of the viewer's saves and likes). */
+    java.util.List<ResearchSummaryResponse> summarize(
+            java.util.List<ak.dev.nibras.app.research.entity.Research> rows, UUID currentUserId);
 
     Page<ResearchSummaryResponse> getFollowingFeed(UUID userId, Pageable pageable);
 
@@ -154,6 +165,12 @@ public interface ResearchService {
     void deleteComment(UUID researchId, UUID commentId, UUID userId);
 
     Page<CommentResponse> getComments(UUID researchId, Pageable pageable, UUID currentUserId);
+
+    /**
+     * The same list in a chosen order: {@code newest} (default, also for null or blank), {@code oldest} or
+     * {@code relevant} (days since 1970 + 1.5·ln(1 + likes + 2·replies), as post comments). Anything else is a 400.
+     */
+    Page<CommentResponse> getComments(UUID researchId, Pageable pageable, UUID currentUserId, String sort);
 
     /** @deprecated use {@link #reactToComment} with {@code ReactionType.LIKE}. Kept idempotent for back-compat. */
     @Deprecated

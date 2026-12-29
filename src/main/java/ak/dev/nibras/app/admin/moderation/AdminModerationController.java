@@ -37,7 +37,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/moderation")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: moderation queue/bulk is MODERATOR RW
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: moderation queue/bulk is MODERATOR RW
 public class AdminModerationController {
 
     private static final Set<String> CONTENT_TARGETS = Set.of("POST", "COMMENT", "STORY");

@@ -32,10 +32,18 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PostModerationApplier implements ModerationApplier {
 
+    /** Guest mode: tells the CDN and the guest projection that this changed (fire-and-forget, never throws). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.guest.events.GuestVisibilityChangedPublisher guestPurge;
+
+
     private final PostByIdRepository postRepository;
     private final CassandraPostService postService;
     private final PostSearchService postSearchService;
     private final ak.dev.nibras.app.common.tag.service.ContentTagService contentTagService;
+    /** Quarantine workflow: a post whose media is still unapproved stays hidden even when its text is cleared. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.PostPublicationGate mediaGate;
 
     @Override
     public ModeratedEntityType supports() {
@@ -46,8 +54,17 @@ public class PostModerationApplier implements ModerationApplier {
     public void onApproved(ModerationCase moderationCase) {
         PostByIdEntity post = load(moderationCase);
         if (post == null) return;
-        if ("PUBLISHED".equalsIgnoreCase(post.getStatus())) {
-            return;   // already published — a re-drive, not a new approval
+        if (!awaitingVerdict(post)) {
+            // PUBLISHED: a re-drive, not a new approval. DELETED (the author deleted it while it was held — the row
+            // is kept as a soft delete) or REMOVED (an admin took it down): approving the text must never bring it
+            // back, fan it out or notify followers. Same rule as PostPublicationGate.publishIfClear.
+            log.debug("[MODERATION] post {} is {} — approval not applied", post.getId(), post.getStatus());
+            return;
+        }
+        if (mediaGate != null && mediaGate.hasWaits(post.getId())) {
+            // Text is cleared but its media is not: PostPublicationGate publishes when the last asset is approved.
+            log.info("[MODERATION] post {} text approved; waiting for its media", post.getId());
+            return;
         }
 
         post.setStatus("PUBLISHED");
@@ -78,10 +95,14 @@ public class PostModerationApplier implements ModerationApplier {
         PostByIdEntity post = load(moderationCase);
         if (post == null) return;
         if ("REJECTED".equalsIgnoreCase(post.getStatus())) return;
+        // A deleted or admin-removed post is already hidden everywhere; flipping it to REJECTED would turn a delete
+        // into a state an admin reversal could later publish.
+        if (isGone(post)) return;
 
         post.setStatus("REJECTED");
         post.setUpdatedAt(Instant.now());
         postRepository.save(post);
+        ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, post.getId());
 
         // A post can reach here already published — an SLA fail-open, or an admin
         // reversing an inline approval — so the two surfaces that keep their own
@@ -100,12 +121,28 @@ public class PostModerationApplier implements ModerationApplier {
         log.info("[MODERATION] post {} rejected and hidden", post.getId());
     }
 
+    /**
+     * Only a post that is waiting on this verdict may be published by it: {@code PENDING_REVIEW} (held at create or by
+     * an edit), or {@code REJECTED} (an admin reversing an earlier rejection through {@code decideManually}).
+     */
+    private static boolean awaitingVerdict(PostByIdEntity post) {
+        String s = post.getStatus();
+        return "PENDING_REVIEW".equalsIgnoreCase(s) || "REJECTED".equalsIgnoreCase(s);
+    }
+
+    /** Soft-deleted by its author, or taken down by an admin. */
+    private static boolean isGone(PostByIdEntity post) {
+        String s = post.getStatus();
+        return CassandraPostService.DELETED.equalsIgnoreCase(s) || "REMOVED".equalsIgnoreCase(s);
+    }
+
     private PostByIdEntity load(ModerationCase moderationCase) {
         try {
             UUID postId = UUID.fromString(moderationCase.getEntityRef());
             PostByIdEntity post = postRepository.findById(postId).orElse(null);
             if (post == null) {
-                // Hard-deleted by its author while held. Nothing to apply, and the
+                // Hard-deleted (legacy rows: deletePost now keeps the row with status
+                // DELETED, which the callers skip). Nothing to apply, and the
                 // case row keeps the evidence — that is the point of storing the
                 // text in moderation_case_fields rather than pointing at the post.
                 log.debug("[MODERATION] post {} gone before verdict applied", postId);

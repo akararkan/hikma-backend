@@ -48,5 +48,7 @@ public record UpdateResearchRequest(
      * list to clear all contributors. Leave null to leave contributors
      * untouched. Each referenced user must be RESEARCHER or SCHOLAR.
      */
-    @Valid List<ContributorRequest> contributors
+    @Valid List<ContributorRequest> contributors,
+    /** Replacement topic set; {@code null} leaves it unchanged, an empty list clears it. */
+    List<Integer> topicIds
 ) {}

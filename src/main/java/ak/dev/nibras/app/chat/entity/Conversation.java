@@ -78,6 +78,15 @@ public class Conversation extends BaseAuditEntity {
     @Column("last_message_preview")
     private String lastMessagePreview;
 
+    /** Who sent the newest message (null: unknown, a system note, or held by moderation). Migration 035. */
+    @Column("last_message_sender_id")
+    private UUID lastMessageSenderId;
+
+    /** The newest message was deleted for everyone; the preview then reads "Message deleted". Migration 035. */
+    @Column("last_message_deleted")
+    @Builder.Default
+    private boolean lastMessageDeleted = false;
+
     /** Live member count — the fan-out strategy cutoff (eager unread ≤ 256). */
     @Column("member_count")
     @Builder.Default
@@ -109,5 +118,10 @@ public class Conversation extends BaseAuditEntity {
 
     public boolean isDirect() {
         return type == ConversationType.DIRECT;
+    }
+
+    /** BF1: the owner's private "Saved messages" conversation. */
+    public boolean isSaved() {
+        return type == ConversationType.SAVED;
     }
 }

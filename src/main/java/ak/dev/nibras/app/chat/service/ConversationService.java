@@ -20,6 +20,7 @@ import ak.dev.nibras.app.chat.realtime.ChatRealtimeEventType;
 import ak.dev.nibras.app.chat.repository.ConversationDraftRepository;
 import ak.dev.nibras.app.chat.repository.ConversationMemberRepository;
 import ak.dev.nibras.app.chat.repository.ConversationRepository;
+import ak.dev.nibras.app.chat.repository.HiddenMessageRepository;
 import ak.dev.nibras.app.chat.util.DirectKeys;
 import ak.dev.nibras.app.chat.util.SnowflakeIdGenerator;
 import ak.dev.nibras.app.common.exception.BadRequestException;
@@ -60,6 +61,8 @@ public class ConversationService {
     private final ConversationRepository conversationRepo;
     private final ConversationMemberRepository memberRepo;
     private final ConversationDraftRepository draftRepo;
+    /** "Delete for me" rows: the list shows a newest message I deleted for myself as deleted (migration 035). */
+    private final HiddenMessageRepository hiddenRepo;
     private final ChatConversationFactory conversationFactory;
     private final ChatRelationshipService relationships;
     private final SystemMessageService systemMessages;
@@ -71,6 +74,10 @@ public class ConversationService {
     private final ChatSettingsService chatSettings;
     /** Automated text moderation of the group's title/description (docs/moderation/). */
     private final ContentModerationService contentModeration;
+    // Group chat v2 (docs/chat/CHAT_GROUPS.md)
+    private final ak.dev.nibras.app.chat.group.GroupProperties groupProps;
+    private final ak.dev.nibras.app.chat.group.GroupStore groupStore;
+    private final ak.dev.nibras.app.chat.group.GroupSettingsApplier groupSettingsApplier;
 
     // ── Create ─────────────────────────────────────────────────────────────────
     // NOTE: the controller calls createDirect / createGroup directly (not a single
@@ -119,22 +126,46 @@ public class ConversationService {
         if (!StringUtils.hasText(req.getTitle())) {
             throw new BadRequestException(ChatMessages.GROUP_TITLE_REQUIRED_MSG);
         }
+        if (groupProps.isEnabled()) {
+            if (!ak.dev.nibras.app.chat.group.GroupRules.validName(req.getTitle(), groupProps)) {
+                throw new BadRequestException("The group name must be " + groupProps.getNameMin() + " to "
+                        + groupProps.getNameMax() + " characters.");
+            }
+            if (!ak.dev.nibras.app.chat.group.GroupRules.validDescription(req.getDescription(), groupProps)) {
+                throw new BadRequestException("The group description can be at most " + groupProps.getDescriptionMax() + " characters.");
+            }
+            if (groupStore.groupsCreatedSince(creatorId, LocalDateTime.now().minusDays(1)) >= groupProps.getCreatePerDay()) {
+                throw new ak.dev.nibras.app.common.exception.ForbiddenException(
+                        "You have created too many groups today. Try again tomorrow.", "GROUP_CREATE_LIMIT");
+            }
+        }
         // De-dupe, drop the creator, drop non-existent / blocked users.
         List<UUID> requested = req.getMemberIds() == null ? List.of() : req.getMemberIds();
         LinkedHashSet<UUID> candidates = new LinkedHashSet<>(requested);
         candidates.remove(creatorId);
-        if (candidates.size() > MAX_GROUP_INITIAL_MEMBERS) {
-            throw new BadRequestException(
-                    ChatMessages.GROUP_MAX_INITIAL_MEMBERS_MSG.formatted(MAX_GROUP_INITIAL_MEMBERS));
+        int initialCap = Math.min(MAX_GROUP_INITIAL_MEMBERS, groupProps.getMaxMembers() - 1);
+        if (candidates.size() > initialCap) {
+            throw new BadRequestException(ChatMessages.GROUP_MAX_INITIAL_MEMBERS_MSG.formatted(initialCap));
         }
         Map<UUID, User> users = candidates.isEmpty() ? Map.of()
                 : userRepository.findActiveByIdIn(candidates).stream().collect(Collectors.toMap(User::getId, u -> u));
         // One cached blocked-set lookup instead of a per-candidate block query.
         Set<UUID> blocked = candidates.isEmpty() ? Set.of() : relationships.blockedEitherWayIds(creatorId);
-        List<UUID> toAdd = candidates.stream()
+        List<UUID> eligible = candidates.stream()
                 .filter(users::containsKey)
                 .filter(id -> !blocked.contains(id))
                 .toList();
+        // Spec §7.4: a person's "who can add me to groups" setting decides whether they are added now or INVITED
+        // (accept/decline within 3 days). Someone whose setting blocks it is never silently added.
+        List<UUID> toAdd = new ArrayList<>(eligible.size());
+        List<UUID> toInvite = new ArrayList<>();
+        for (UUID id : eligible) {
+            if (!groupProps.isEnabled()) { toAdd.add(id); continue; }
+            var pref = ak.dev.nibras.app.chat.group.GroupRules.AddPreference.parse(groupStore.whoCanAddMe(id));
+            boolean ok = pref == ak.dev.nibras.app.chat.group.GroupRules.AddPreference.EVERYONE
+                    || (pref == ak.dev.nibras.app.chat.group.GroupRules.AddPreference.FRIENDS && relationships.isConnected(creatorId, id));
+            (ok ? toAdd : toInvite).add(id);
+        }
 
         Conversation c = conversationRepo.save(Conversation.builder()
                 .type(ConversationType.GROUP)
@@ -143,7 +174,10 @@ public class ConversationService {
                         ? null : req.getDescription().trim())
                 .avatarKey(req.getAvatarKey())
                 .ownerId(creatorId)
-                .groupSettings(GroupSettings.defaults())
+                .groupSettings(groupProps.isEnabled() && groupProps.isSizeBasedDefaults()
+                        ? GroupSettings.defaultsFor(1 + toAdd.size(), groupProps.getSmallGroupMax(),
+                                groupProps.getLargeGroupMin(), groupProps.getDefaultHistoryMode())
+                        : GroupSettings.defaults())
                 .memberCount(1 + toAdd.size())
                 .build());
 
@@ -167,8 +201,19 @@ public class ConversationService {
         String creatorLabel = label(creatorId, users);
         // The GROUP_CREATED system line carries no title, so it is safe to write
         // even while the title is held.
-        systemMessages.write(c.getId(), SystemEventType.GROUP_CREATED, creatorId,
-                creatorLabel + " created the group");
+        {
+            Map<String, Object> gp = new LinkedHashMap<>();
+            gp.put("actor", creatorLabel);
+            systemMessages.write(c.getId(), SystemEventType.GROUP_CREATED, creatorId,
+                    ak.dev.nibras.app.chat.group.GroupI18n.english("chat.group.created", gp),
+                    ak.dev.nibras.app.chat.group.GroupI18n.paramsJson("chat.group.created", gp), null, null);
+        }
+        for (UUID id : toInvite) {
+            if (groupStore.openInvitation(c.getId(), id, creatorId, "INVITE",
+                    LocalDateTime.now().plusDays(groupProps.getInvitationExpiryDays()))) {
+                chatNotifications.notifyGroupInvitation(id, creatorId, c.getId(), c.getTitle(), creatorLabel, false);
+            }
+        }
 
         // Notify + realtime the added members. The invite notification quotes the
         // title into an inbox row and a push payload, which is exactly the kind of
@@ -225,7 +270,9 @@ public class ConversationService {
                 }
             }
         }
-        return mapper.toConversation(c, me, peer, peerLastRead, peerLastDelivered, perViewer);
+        boolean lastHiddenForMe = perViewer && c.getLastMessageId() != null
+                && hiddenRepo.existsByUserIdAndMessageId(userId, c.getLastMessageId());
+        return mapper.toConversation(c, me, peer, peerLastRead, peerLastDelivered, perViewer, lastHiddenForMe);
     }
 
     @Transactional(readOnly = true)
@@ -256,6 +303,12 @@ public class ConversationService {
         Set<UUID> peerUserIds = new HashSet<>(peerByConv.values());
         Map<UUID, User> users = peerUserIds.isEmpty() ? Map.of()
                 : userRepository.findActiveByIdIn(peerUserIds).stream().collect(Collectors.toMap(User::getId, u -> u));
+        // Newest messages this user deleted for themselves, in one round-trip: those rows show the message as
+        // deleted instead of quoting its text.
+        List<Long> newestIds = conversations.values().stream()
+                .map(Conversation::getLastMessageId).filter(java.util.Objects::nonNull).toList();
+        Set<Long> hiddenNewest = newestIds.isEmpty() ? Set.of()
+                : new HashSet<>(hiddenRepo.findHiddenAmong(userId, newestIds));
 
         return page.map(m -> {
             Conversation c = conversations.get(m.getId().getConversationId());
@@ -264,7 +317,8 @@ public class ConversationService {
                 UUID peerId = peerByConv.get(c.getId());
                 peer = peerId == null ? null : mapper.toParticipant(users.get(peerId));
             }
-            return mapper.toConversation(c, m, peer);
+            return mapper.toConversation(c, m, peer, null, null, true,
+                    c.getLastMessageId() != null && hiddenNewest.contains(c.getLastMessageId()));
         });
     }
 
@@ -284,6 +338,15 @@ public class ConversationService {
             boolean titleChanged = req.getTitle() != null && !req.getTitle().equals(c.getTitle());
             boolean descriptionChanged = req.getDescription() != null
                     && !req.getDescription().equals(c.getDescription());
+            if (groupProps.isEnabled()) {
+                if (titleChanged && !ak.dev.nibras.app.chat.group.GroupRules.validName(req.getTitle(), groupProps)) {
+                    throw new BadRequestException("The group name must be " + groupProps.getNameMin() + " to "
+                            + groupProps.getNameMax() + " characters.");
+                }
+                if (descriptionChanged && !ak.dev.nibras.app.chat.group.GroupRules.validDescription(req.getDescription(), groupProps)) {
+                    throw new BadRequestException("The group description can be at most " + groupProps.getDescriptionMax() + " characters.");
+                }
+            }
             if (titleChanged || descriptionChanged) {
                 // §5.5 STRICT, as for group creation: the TITLE_CHANGED system message
                 // quotes the new name into every member's timeline the instant it is
@@ -298,20 +361,23 @@ public class ConversationService {
             }
             if (titleChanged) {
                 c.setTitle(req.getTitle().trim());
-                systemMessages.write(conversationId, SystemEventType.TITLE_CHANGED, userId,
-                        label(userId, Map.of()) + " changed the group name to \"" + c.getTitle() + "\"");
+                groupSystem(conversationId, SystemEventType.TITLE_CHANGED, userId, "chat.group.title_changed",
+                        Map.of("actor", label(userId, Map.of()), "title", c.getTitle()));
+                groupStore.audit(conversationId, userId, "TITLE_CHANGED", null, "{}");
                 touchedInfo = true;
             }
             if (descriptionChanged) {
                 c.setDescription(req.getDescription().isBlank() ? null : req.getDescription().trim());
-                systemMessages.write(conversationId, SystemEventType.DESCRIPTION_CHANGED, userId,
-                        label(userId, Map.of()) + " changed the group description");
+                groupSystem(conversationId, SystemEventType.DESCRIPTION_CHANGED, userId, "chat.group.description_changed",
+                        Map.of("actor", label(userId, Map.of())));
+                groupStore.audit(conversationId, userId, "DESCRIPTION_CHANGED", null, "{}");
                 touchedInfo = true;
             }
             if (req.getAvatarKey() != null && !req.getAvatarKey().equals(c.getAvatarKey())) {
                 c.setAvatarKey(req.getAvatarKey());
-                systemMessages.write(conversationId, SystemEventType.AVATAR_CHANGED, userId,
-                        label(userId, Map.of()) + " changed the group photo");
+                groupSystem(conversationId, SystemEventType.AVATAR_CHANGED, userId, "chat.group.avatar_changed",
+                        Map.of("actor", label(userId, Map.of())));
+                groupStore.audit(conversationId, userId, "AVATAR_CHANGED", null, "{}");
                 touchedInfo = true;
             }
         }
@@ -320,7 +386,10 @@ public class ConversationService {
                 throw new ForbiddenException(
                         ChatMessages.CHANGE_GROUP_SETTINGS_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
             }
-            c.setGroupSettings(req.getSettings());
+            // Validated, MERGED (a stale client that never sends the v2 knobs cannot reset them), audited, announced.
+            c.setGroupSettings(groupProps.isEnabled()
+                    ? groupSettingsApplier.apply(c, userId, label(userId, Map.of()), req.getSettings())
+                    : req.getSettings());
             touchedInfo = true;
         }
         conversationRepo.save(c);
@@ -340,6 +409,13 @@ public class ConversationService {
         return resp;
     }
 
+    /** Writes a group SYSTEM message with its English fallback AND the structured i18n key + parameters. */
+    private void groupSystem(UUID conversationId, SystemEventType type, UUID actorId, String key, Map<String, ?> params) {
+        systemMessages.write(conversationId, type, actorId,
+                ak.dev.nibras.app.chat.group.GroupI18n.english(key, params),
+                ak.dev.nibras.app.chat.group.GroupI18n.paramsJson(key, params), null, null);
+    }
+
     // ── Read marker ─────────────────────────────────────────────────────────────────
 
     @Transactional
@@ -347,15 +423,19 @@ public class ConversationService {
         ConversationMember me = memberRepo.findMember(conversationId, userId)
                 .orElseThrow(() -> new ForbiddenException(
                         ChatMessages.NOT_A_MEMBER_MSG, ChatMessages.NOT_A_MEMBER));
-        boolean advanced = lastReadMessageId > me.getLastReadMessageId();
-        if (advanced) {
-            me.setLastReadMessageId(lastReadMessageId);
-            me.setUnreadCount(0);
-        }
+        // One atomic UPDATE of the marker columns only (docs/chat/BRIEF.md §15): forward-only, bounded by the
+        // conversation's last message. The old read-then-write of the whole row could undo a concurrent unread
+        // bump or a removal, and accepted a marker past the newest message.
+        boolean advanced = memberRepo.advanceReadMarker(conversationId, userId, lastReadMessageId) > 0;
         // Opening the chat always clears an explicit "marked unread" flag.
-        me.setMarkedUnread(false);
-        memberRepo.update(me);
+        if (me.isMarkedUnread()) memberRepo.clearMarkedUnread(conversationId, userId);
         unreadBadge.invalidate(userId);
+        if (advanced) {
+            // Receipts and mention clearing use the stored (bounded) marker, never the raw request.
+            lastReadMessageId = memberRepo.findMember(conversationId, userId)
+                    .map(ConversationMember::getLastReadMessageId).orElse(lastReadMessageId);
+        }
+        if (advanced) groupStore.clearMentionsUpTo(conversationId, userId, lastReadMessageId);
         if (!advanced) return;
 
         // Blue-tick the sender(s) — but never leak receipts on a pending request /
@@ -399,12 +479,18 @@ public class ConversationService {
             throw new ForbiddenException(
                     ChatMessages.CHANGE_GROUP_SETTINGS_FORBIDDEN_MSG, ChatMessages.ADMINS_ONLY);
         }
+        // Groups offer the spec's presets only (off / 24 h / 7 d / 90 d); a 1-to-1 keeps its free value.
+        if (c.isGroup() && groupProps.isEnabled() && !groupProps.getDisappearingSeconds().contains(seconds)) {
+            throw new BadRequestException("Choose off, 24 hours, 7 days or 90 days.");
+        }
         c.setDisappearingSeconds(seconds);
         conversationRepo.save(c);
-        systemMessages.write(conversationId, SystemEventType.DISAPPEARING_CHANGED, userId,
-                label(userId, Map.of()) + (seconds == 0
-                        ? " turned off disappearing messages"
-                        : " set disappearing messages to " + humanDuration(seconds)));
+        Map<String, Object> dp = new LinkedHashMap<>();
+        dp.put("actor", label(userId, Map.of()));
+        if (seconds != 0) dp.put("duration", humanDuration(seconds));
+        groupSystem(conversationId, SystemEventType.DISAPPEARING_CHANGED, userId,
+                seconds == 0 ? "chat.group.disappearing_off" : "chat.group.disappearing_on", dp);
+        if (c.isGroup()) groupStore.audit(conversationId, userId, "DISAPPEARING_CHANGED", null, "{\"seconds\":" + seconds + "}");
         broadcaster.broadcast(memberRepo.findActiveMemberIds(conversationId),
                 ChatRealtimeEvent.builder()
                         .eventType(ChatRealtimeEventType.CONVERSATION_UPDATED)
@@ -445,6 +531,14 @@ public class ConversationService {
 
     // ── Delete / hide ──────────────────────────────────────────────────────────────────
 
+    /** BF1: optional so tests and slices need not provide it; the lifecycle never throws into this flow. */
+    private ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle mediaLifecycle;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMediaLifecycle(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle mediaLifecycle) {
+        this.mediaLifecycle = mediaLifecycle;
+    }
+
     /**
      * {@code DELETE /conversations/{id}}. The <b>group owner</b> deletes the whole
      * group for everyone (destructive soft-delete). <b>Everyone else</b> — a DM participant or a non-owner group member —
@@ -464,6 +558,8 @@ public class ConversationService {
             // Owner deletes the group for everyone.
             c.setDeletedAt(LocalDateTime.now());
             conversationRepo.save(c);
+            // BF1: every live-location share in it ends now (spec §6.4 "chat deleted" → REVOKED).
+            if (mediaLifecycle != null) mediaLifecycle.onConversationDeleted(conversationId);
             broadcaster.broadcast(memberRepo.findActiveMemberIds(conversationId),
                     ChatRealtimeEvent.builder()
                             .eventType(ChatRealtimeEventType.CONVERSATION_UPDATED)

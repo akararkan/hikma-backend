@@ -40,16 +40,16 @@ public class MentionController {
     private final ak.dev.nibras.app.post.cassandra.repository.MentionByUserRepository mentionByUserRepo;
     private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
 
+    /** A composer helper for signed-in people: 401 without a token (it is not part of the guest surface and applies no guest visibility rules). */
     @GetMapping("/suggest")
     public ResponseEntity<List<Suggestion>> suggest(
             @RequestParam("q") String q,
             @RequestParam(value = "limit", required = false, defaultValue = "10") int limit,
             @AuthenticationPrincipal User user) {
-        UUID viewerId = user != null ? user.getId() : null;
+        if (user == null) return ResponseEntity.status(401).build();
+        UUID viewerId = user.getId();
         List<Suggestion> hits = suggestions.suggest(q, limit, viewerId);
-        if (viewerId != null) {
-            activityService.recordMentionLookup(viewerId, q, null, hits.size());
-        }
+        activityService.recordMentionLookup(viewerId, q, null, hits.size());
         return ResponseEntity.ok(hits);
     }
 
@@ -70,6 +70,22 @@ public class MentionController {
     }
 
     public record ClickRequest(String query, UUID targetUserId) {}
+
+    /** "Only me" / "Followers" posts, held and deleted posts, private accounts (post/audience). Absent only in hand-wired unit tests. */
+    private ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setVisiblePosts(ak.dev.nibras.app.post.audience.VisiblePosts visiblePosts) { this.visiblePosts = visiblePosts; }
+
+    /** The post a mention row lives in: the post itself, or the post a mentioning comment is on. Null for other sources. */
+    public static UUID postOfMention(ak.dev.nibras.app.post.cassandra.entity.MentionByUserEntity r) {
+        String type = r.getSourceType() == null ? "POST" : r.getSourceType();
+        return switch (type) {
+            case "POST" -> r.getPostId();
+            case "POST_COMMENT" -> r.getSourceParentId();
+            default -> null;
+        };
+    }
 
     /**
      * The unified mentions-of-me inbox: one row per direct {@code @mention}
@@ -95,6 +111,9 @@ public class MentionController {
         var rows = cursor == null
                 ? mentionByUserRepo.firstPage(me, safe)
                 : mentionByUserRepo.pageAfter(me, cursor, safe);
+        if (rows.isEmpty()) return ResponseEntity.ok(List.of());
+        // Mentions inside posts the caller may not see ("Only me", "Followers" without following, removed) are dropped.
+        if (visiblePosts != null) rows = visiblePosts.filter(me, rows, MentionController::postOfMention);
         if (rows.isEmpty()) return ResponseEntity.ok(List.of());
 
         // Hydrate every mentioning author in one round-trip. The profile

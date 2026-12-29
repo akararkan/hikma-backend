@@ -1,0 +1,20 @@
+databaseChangeLog:
+  - changeSet:
+      id: 026-oxford-accent-default
+      author: nibras
+      comment: >
+        The built-in accent used to default to a green (#1B7F5A). Once clients began applying the account's
+        appearance, every account got green buttons. Reset ONLY that legacy default to the brand's Oxford Blue;
+        values a person picked from the swatches are left alone.
+      changes:
+        - sql:
+            sql: >
+              UPDATE user_settings
+                 SET appearance = jsonb_set(appearance, '{accentColor}', '"#002147"')
+               WHERE upper(appearance->>'accentColor') = '#1B7F5A';
+      rollback:
+        - sql:
+            sql: >
+              UPDATE user_settings
+                 SET appearance = jsonb_set(appearance, '{accentColor}', '"#1B7F5A"')
+               WHERE upper(appearance->>'accentColor') = '#002147';

@@ -1,0 +1,24 @@
+databaseChangeLog:
+  - changeSet:
+      id: 029-perf-indexes
+      author: nibras-perf
+      comment: >
+        Three small indexes for per-request queries that were found (EXPLAIN, docs/perf/BACKEND_PERF.md) to scan the
+        NON-LEADING column of a composite key or to sort: media_renditions is keyed (label, media_id) but every feed
+        hydration reads WHERE media_id = ANY(..); user_mutes is keyed (muted_id, muter_id) but the viewer filter reads
+        WHERE muter_id = ..; notifications has no (user_id, created_at) index for the ordered list. All are plain,
+        additive, IF NOT EXISTS, and safe to drop.
+      changes:
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_media_renditions_media ON media_renditions (media_id)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_user_mutes_muter ON user_mutes (muter_id) INCLUDE (muted_id)
+        - sql:
+            sql: CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications (user_id, created_at DESC)
+      rollback:
+        - sql:
+            sql: DROP INDEX IF EXISTS idx_media_renditions_media
+        - sql:
+            sql: DROP INDEX IF EXISTS idx_user_mutes_muter
+        - sql:
+            sql: DROP INDEX IF EXISTS idx_notifications_user_created

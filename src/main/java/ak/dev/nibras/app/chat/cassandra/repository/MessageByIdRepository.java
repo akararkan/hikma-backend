@@ -53,4 +53,8 @@ public interface MessageByIdRepository extends CassandraRepository<MessageByIdEn
 
     @Query("UPDATE message_by_id SET deleted = true, body = null, media = null WHERE message_id = :messageId")
     void tombstone(@Param("messageId") long messageId);
+
+    /** Admin delete: tombstone and mark who removed it ("Removed by an admin" placeholder). */
+    @Query("UPDATE message_by_id SET deleted = true, body = null, media = null, system_event = 'REMOVED_BY_ADMIN' WHERE message_id = :messageId")
+    void tombstoneRemovedByAdmin(@Param("messageId") long messageId);
 }

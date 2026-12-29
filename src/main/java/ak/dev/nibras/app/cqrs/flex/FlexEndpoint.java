@@ -37,4 +37,11 @@ public @interface FlexEndpoint {
 
     /** Success status; {@code NO_CONTENT} sends an empty body. */
     HttpStatus status() default HttpStatus.OK;
+
+    /**
+     * Sensitive action: the caller must have re-entered their password within
+     * the step-up window ({@code POST /api/v1/security/step-up}), exactly like
+     * controller methods annotated {@code @RequiresStepUp}.
+     */
+    boolean stepUp() default false;
 }

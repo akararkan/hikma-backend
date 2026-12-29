@@ -57,6 +57,8 @@ public class PollService {
     private final ChatRealtimeBroadcaster broadcaster;
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
+    private final ak.dev.nibras.app.chat.group.GroupProperties groupProps;
+    private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
 
     // ── Payload ──────────────────────────────────────────────────────────────────
 
@@ -71,10 +73,24 @@ public class PollService {
             Integer correctOptionIndex,
             String explanation,
             boolean closed,
-            Instant closedAt) {}
+            Instant closedAt,
+            Instant closesAt) {
+
+        /** Closed explicitly, or its deadline has passed. */
+        public boolean isClosed(Instant now) {
+            return closed || (closesAt != null && !now.isBefore(closesAt));
+        }
+    }
 
     /** Validate a poll definition at send time and serialize it for storage. */
     public String validateAndSerialize(PollCreateDto dto) {
+        if (dto.getOptions().size() > groupProps.getPollMaxOptions() || dto.getOptions().size() < groupProps.getPollMinOptions()) {
+            throw new BadRequestException("A poll needs " + groupProps.getPollMinOptions() + " to " + groupProps.getPollMaxOptions() + " options.");
+        }
+        if (dto.getClosesAt() != null && (!dto.getClosesAt().isAfter(Instant.now().plusSeconds(60))
+                || dto.getClosesAt().isAfter(Instant.now().plus(java.time.Duration.ofDays(30))))) {
+            throw new BadRequestException("A poll can close between 1 minute and 30 days from now.");
+        }
         if (dto.isQuiz()) {
             if (dto.isAllowsMultipleAnswers()) {
                 throw new BadRequestException(ChatMessages.QUIZ_MULTIPLE_ANSWERS_MSG);
@@ -90,7 +106,7 @@ public class PollService {
         PollPayload payload = new PollPayload(
                 dto.getQuestion().trim(), List.copyOf(dto.getOptions()),
                 dto.isAllowsMultipleAnswers(), dto.isAnonymous(), dto.isQuiz(),
-                dto.getCorrectOptionIndex(), dto.getExplanation(), false, null);
+                dto.getCorrectOptionIndex(), dto.getExplanation(), false, null, dto.getClosesAt());
         return serialize(payload);
     }
 
@@ -100,7 +116,7 @@ public class PollService {
         MessageByIdEntity m = requirePollMessage(messageId);
         requireActiveMember(m.getConversationId(), userId);
         PollPayload p = parse(m.getPoll());
-        if (p.closed()) throw new BadRequestException(ChatMessages.POLL_CLOSED_MSG);
+        if (p.isClosed(Instant.now())) throw new BadRequestException(ChatMessages.POLL_CLOSED_MSG);
 
         Set<Integer> picks = new LinkedHashSet<>(req.getOptionIndexes());
         for (Integer i : picks) {
@@ -137,7 +153,7 @@ public class PollService {
         MessageByIdEntity m = requirePollMessage(messageId);
         requireActiveMember(m.getConversationId(), userId);
         PollPayload p = parse(m.getPoll());
-        if (p.closed()) throw new BadRequestException(ChatMessages.POLL_CLOSED_MSG);
+        if (p.isClosed(Instant.now())) throw new BadRequestException(ChatMessages.POLL_CLOSED_MSG);
         if (p.quiz()) throw new BadRequestException(ChatMessages.QUIZ_ANSWERS_FINAL_MSG);
         PollVoteByMessageEntity prior = voteRepo.findOne(messageId, userId);
         if (prior != null) {
@@ -162,7 +178,7 @@ public class PollService {
         if (!p.closed()) {
             PollPayload closed = new PollPayload(p.question(), p.options(),
                     p.allowsMultipleAnswers(), p.anonymous(), p.quiz(),
-                    p.correctOptionIndex(), p.explanation(), true, Instant.now());
+                    p.correctOptionIndex(), p.explanation(), true, Instant.now(), p.closesAt());
             String json = serialize(closed);
             messageByIdRepo.updatePoll(messageId, json);
             messageRepo.updatePoll(m.getConversationId(), m.getBucket(), messageId, json);
@@ -230,12 +246,39 @@ public class PollService {
         return out;
     }
 
+    /** Who voted for what — ONLY for non-anonymous polls, and only for members of the chat. */
+    public record VoterView(UUID userId, String username, String fullName) {}
+
+    public Map<Integer, List<VoterView>> voters(long messageId, UUID viewerId) {
+        MessageByIdEntity m = requirePollMessage(messageId);
+        memberRepo.findMember(m.getConversationId(), viewerId).filter(x -> x.canRead())
+                .orElseThrow(() -> new ForbiddenException(ChatMessages.NOT_A_MEMBER_MSG, ChatMessages.NOT_A_MEMBER));
+        PollPayload p = parse(m.getPoll());
+        if (p.anonymous()) throw new ForbiddenException("This poll is anonymous.", "ANONYMOUS_POLL");
+        List<PollVoteByMessageEntity> votes = voteRepo.findByMessage(messageId);
+        Map<UUID, ak.dev.nibras.app.user.entity.User> users = userRepository
+                .findActiveByIdIn(votes.stream().map(PollVoteByMessageEntity::getUserId).toList()).stream()
+                .collect(java.util.stream.Collectors.toMap(ak.dev.nibras.app.user.entity.User::getId, u -> u));
+        Map<Integer, List<VoterView>> out = new java.util.TreeMap<>();
+        for (int i = 0; i < p.options().size(); i++) out.put(i, new ArrayList<>());
+        for (PollVoteByMessageEntity v : votes) {
+            ak.dev.nibras.app.user.entity.User u = users.get(v.getUserId());
+            if (u == null || v.getOptions() == null) continue;
+            for (Integer opt : v.getOptions()) {
+                List<VoterView> l = out.get(opt);
+                if (l != null) l.add(new VoterView(u.getId(), u.getUsername(), u.getFullName()));
+            }
+        }
+        return out;
+    }
+
     // ── internals ────────────────────────────────────────────────────────────────
 
     private PollResponse render(PollPayload p, Map<Integer, Long> counts, List<Integer> myVotes) {
         boolean voted = !myVotes.isEmpty();
         // Quiz answer + explanation are revealed only after voting / close.
-        boolean reveal = !p.quiz() || voted || p.closed();
+        boolean closedNow = p.isClosed(Instant.now());
+        boolean reveal = !p.quiz() || voted || closedNow;
         List<PollResponse.PollOption> options = new ArrayList<>(p.options().size());
         for (int i = 0; i < p.options().size(); i++) {
             options.add(new PollResponse.PollOption(i, p.options().get(i), counts.getOrDefault(i, 0L)));
@@ -243,7 +286,7 @@ public class PollService {
         long voters = counts.getOrDefault(-1, 0L); // -1 carries the voters total
         return new PollResponse(p.question(), options, p.allowsMultipleAnswers(), p.anonymous(),
                 p.quiz(), reveal ? p.correctOptionIndex() : null, reveal ? p.explanation() : null,
-                p.closed(), voters, myVotes);
+                closedNow, voters, myVotes, p.closesAt());
     }
 
     /** Option counts (key −1 = total voters), from Redis or rebuilt from Cassandra. */

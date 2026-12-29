@@ -1,16 +1,11 @@
 package ak.dev.nibras.app.user.enums;
 
 /**
- * The complete badge set. Each badge is automatically derived from the
- * user's {@link Role} — there's no separate verification workflow:
- * <ul>
- *   <li>{@link #VERIFIED_SCHOLAR}     — every user with {@code role = SCHOLAR}.</li>
- *   <li>{@link #VERIFIED_RESEARCHER}  — every user with {@code role = RESEARCHER}.</li>
- * </ul>
- * (A SCHOLAR receives only the Scholar badge — the role already implies
- * researcher privileges, so showing both would be noisy.)
+ * Badge kinds. The role-derived badges (VERIFIED_SCHOLAR / VERIFIED_RESEARCHER) were retired together with
+ * the Scholar and Researcher account types (migration 028-rbac-admin-user). The only badge left is
+ * {@link #VERIFIED}: it comes from an approved verification (not from a role), and it is the same fact the
+ * top-level {@code verified} flag reports.
  */
 public enum BadgeType {
-    VERIFIED_SCHOLAR,
-    VERIFIED_RESEARCHER
+    VERIFIED
 }

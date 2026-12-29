@@ -29,13 +29,13 @@ public class EmailTemplate {
 
     /**
      * Public-facing frontend URL. CTA buttons in every email use this — the
-     * backend's {@code irc.base-url} is never used here because the backend
+     * backend's {@code nibras.base-url} is never used here because the backend
      * has no user-facing pages to land on.
      */
     @Value("${app.frontend-url:}")
     private String frontendUrl;
 
-    @Value("${irc.email.from-name:IRC Platform}")
+    @Value("${irc.email.from-name:Nibras}")
     private String brandName;
 
     public Rendered render(NotificationResponse n, String recipientName) {
@@ -282,6 +282,8 @@ public class EmailTemplate {
             case RESTRICTED           -> EmailMessages.NOTIF_VERB_RESTRICTED;
             case CONNECTION_REQUEST   -> EmailMessages.NOTIF_VERB_CONNECTION_REQUEST;
             case CONNECTION_ACCEPTED  -> EmailMessages.NOTIF_VERB_CONNECTION_ACCEPTED;
+            case FOLLOW_REQUEST       -> EmailMessages.NOTIF_VERB_FOLLOW_REQUEST;
+            case FOLLOW_REQUEST_APPROVED -> EmailMessages.NOTIF_VERB_FOLLOW_REQUEST_APPROVED;
 
             case POST_NEW             -> EmailMessages.NOTIF_VERB_POST_NEW;
             case POST_REACTED         -> many ? EmailMessages.NOTIF_VERB_POST_REACTED : EmailMessages.NOTIF_VERB_POST_REACTED;
@@ -321,6 +323,9 @@ public class EmailTemplate {
             case TRENDING_DIGEST  -> EmailMessages.NOTIF_VERB_TRENDING_DIGEST;
 
             case ADMIN_ANOMALY    -> EmailMessages.NOTIF_VERB_ADMIN_ANOMALY;
+
+            // Notifications v2 kinds: in-app / push only (no email template), the generic verb covers them.
+            case SHARE_RECEIVED, CONTENT_PUBLISHED, CONTENT_REVIEW, SECURITY_LOGIN -> EmailMessages.NOTIF_VERB_DEFAULT;
         };
     }
 
@@ -328,7 +333,7 @@ public class EmailTemplate {
         if (type == null) return "";
         return switch (type) {
             case POST_NEW, POST_REACTED, POST_COMMENTED,
-                 POST_COMMENT_REPLIED, POST_COMMENT_REACTED, POST_SHARED -> "on IRC";
+                 POST_COMMENT_REPLIED, POST_COMMENT_REACTED, POST_SHARED -> "on Nibras";
             case PUBLICATION_LIKED, PUBLICATION_COMMENTED,
                  PUBLICATION_COMMENT_REACTED, PUBLICATION_CITED,
                  RESEARCH_CONTRIBUTOR_ADDED -> "in your research";
@@ -341,7 +346,9 @@ public class EmailTemplate {
     private String ctaLabel(NotificationType type) {
         if (type == null) return EmailMessages.NOTIF_CTA_DEFAULT;
         return switch (type) {
-            case NEW_FOLLOWER, CONNECTION_REQUEST, CONNECTION_ACCEPTED -> EmailMessages.NOTIF_CTA_NEW_FOLLOWER;
+            case NEW_FOLLOWER, CONNECTION_REQUEST, CONNECTION_ACCEPTED,
+                 FOLLOW_REQUEST_APPROVED                                -> EmailMessages.NOTIF_CTA_NEW_FOLLOWER;
+            case FOLLOW_REQUEST                                        -> EmailMessages.NOTIF_CTA_FOLLOW_REQUEST;
             case POST_NEW                                              -> EmailMessages.NOTIF_CTA_POST_NEW;
             case POST_REACTED, POST_COMMENTED, POST_COMMENT_REPLIED,
                  POST_COMMENT_REACTED, POST_SHARED,
@@ -395,7 +402,7 @@ public class EmailTemplate {
 
     /**
      * Builds the absolute URL the email CTA opens. Always uses the frontend
-     * URL — never the backend's {@code irc.base-url}, since the backend has
+     * URL — never the backend's {@code nibras.base-url}, since the backend has
      * no user-facing pages and {@code https://api.../posts/{id}} would 404.
      *
      * <p>Returns {@code null} when {@code app.frontend-url} is not configured

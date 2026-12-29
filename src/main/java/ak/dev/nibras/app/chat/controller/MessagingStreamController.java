@@ -46,21 +46,35 @@ public class MessagingStreamController {
     private final JwtTokenProvider jwtTokenProvider;
     private final ak.dev.nibras.app.chat.service.ChatSettingsService chatSettings;
     private final ak.dev.nibras.app.chat.service.StarService starService;
+    private final ak.dev.nibras.app.realtime.ticket.RealtimeTicketService tickets;
+    private final ak.dev.nibras.app.security.session.SessionDenylist sessionDenylist;
+    private final org.springframework.security.core.userdetails.UserDetailsService userDetailsService;
 
     /** The one SSE stream for all of the caller's conversations. */
     @GetMapping(value = "/messaging/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("permitAll()")
     public SseEmitter stream(@RequestParam(value = "token", required = false) String token,
+                             @RequestParam(value = "ticket", required = false) String ticket,
                              HttpServletResponse response) {
         UUID userId = SecurityUtils.getCurrentUserId().orElse(null);
+        // Preferred for clients that cannot set a header: a one-time ticket from POST /api/v1/realtime/ticket.
+        if (userId == null && StringUtils.hasText(ticket)) {
+            userId = tickets.redeem(ticket);
+        }
         if (userId == null && StringUtils.hasText(token)) {
             try {
+                // The legacy query-token path gets the same checks as the header and STOMP paths: a revoked
+                // session or a disabled account no longer opens a stream with a still-unexpired token.
                 if (jwtTokenProvider.validateToken(token)
                         && "ACCESS".equals(jwtTokenProvider.getTokenType(token))) {
-                    userId = jwtTokenProvider.getUserIdFromToken(token);
+                    UUID sid = jwtTokenProvider.getSidFromToken(token);
+                    boolean revoked = sid != null && sessionDenylist.isDenied(sid);
+                    boolean enabled = !revoked
+                            && userDetailsService.loadUserByUsername(jwtTokenProvider.getEmailFromToken(token)).isEnabled();
+                    if (!revoked && enabled) userId = jwtTokenProvider.getUserIdFromToken(token);
                 }
             } catch (Exception ex) {
-                log.warn("[CHAT-SSE] invalid token via query param: {}", ex.getMessage());
+                log.warn("[CHAT-SSE] query token refused ({})", ex.getClass().getSimpleName());
             }
         }
         if (userId == null) {

@@ -1,0 +1,26 @@
+databaseChangeLog:
+  - changeSet:
+      id: 027-post-settings
+      author: nibras
+      comment: >
+        Per-post creator choices made in the Create flow (docs/create/CREATE_FLOW.md section 6.1): turn comments off, hide the
+        like count, allow downloads. Reels keep the same three choices in reel_meta; this table covers every other post.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS post_settings (
+                post_id         uuid        PRIMARY KEY,
+                author_id       uuid        NOT NULL,
+                comments_off    boolean     NOT NULL DEFAULT false,
+                hide_like_count boolean     NOT NULL DEFAULT false,
+                allow_download  boolean     NOT NULL DEFAULT false,
+                created_at      timestamptz NOT NULL DEFAULT now(),
+                updated_at      timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_settings_author ON post_settings (author_id)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS post_settings

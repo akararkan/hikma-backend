@@ -1,5 +1,6 @@
 package ak.dev.nibras.app.post.cassandra.service;
 
+import ak.dev.nibras.app.feed.social.FeedSignals;
 import ak.dev.nibras.app.post.cassandra.entity.CommentLookupEntity;
 import ak.dev.nibras.app.post.cassandra.entity.CommentReactionEntity;
 import ak.dev.nibras.app.post.cassandra.entity.PostByIdEntity;
@@ -63,6 +64,8 @@ public class CassandraReactionService {
     private final CassandraNotificationService notificationService;
     private final CqlOperations             cqlOperations;
     private final AuthorAffinityService     affinityService;
+    /** Feed v2: turns the like into social context + learned topic interest (asynchronous, best-effort). */
+    private final FeedSignals               feedSignals;
 
     // ── POSTS ────────────────────────────────────────────────────────────────
 
@@ -90,25 +93,35 @@ public class CassandraReactionService {
             reactionByUserRepo.delete(userId, prior.getCreatedAt(), postId);
             counterService.decrementPostReactions(postId);
             broadcastPostReaction(postId, userId, PostRealtimeEventType.REACTION_REMOVED);
+            feedSignals.unliked(userId, postId);
             return false;
         }
 
+        addPostReaction(postId, userId);
+        return true;
+    }
+
+    /**
+     * Idempotent "this user likes this post". The LWT {@code INSERT … IF NOT EXISTS} is the only decision
+     * (no read-then-write window), so two concurrent or repeated requests record exactly one like and only the
+     * winner bumps the counter, broadcasts and notifies (feed spec acceptance #25).
+     *
+     * @return true when THIS call created the like, false when it already existed
+     */
+    public boolean addPostReaction(UUID postId, UUID userId) {
         Instant now = Instant.now();
         boolean inserted = cqlOperations.execute(
                 "INSERT INTO reactions_by_post (post_id, user_id, created_at) " +
                         "VALUES (?, ?, ?) IF NOT EXISTS",
                 postId, userId, now);
-        if (!inserted) {
-            // Lost the race: a concurrent toggle already inserted. The other
-            // request owns the counter + broadcast + notification. State is liked.
-            return true;
-        }
+        if (!inserted) return false;   // already liked: the other request owns the side effects
         reactionByUserRepo.save(ReactionByUserEntity.builder()
                 .userId(userId).createdAt(now).postId(postId).build());
         counterService.incrementPostReactions(postId);
         broadcastPostReaction(postId, userId, PostRealtimeEventType.REACTION_ADDED);
         notifyPostReaction(postId, userId);
         affinityService.recordForPost(userId, postId, AuthorAffinityService.WEIGHT_REACTION);
+        feedSignals.liked(userId, postId);
         return true;
     }
 

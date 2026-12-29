@@ -12,5 +12,7 @@ public enum ReportTargetType {
     QUESTION,
     ANSWER,
     MESSAGE,
-    STORY
+    STORY,
+    /** A whole group chat (title / description / purpose) — docs/chat/CHAT_GROUPS.md §reports. */
+    GROUP
 }

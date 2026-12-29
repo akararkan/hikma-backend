@@ -71,6 +71,24 @@ public class MentionService {
                                UUID mentionerId,
                                String mentionerUsername,
                                boolean allowFollowersToken) {
+        scanAndPublish(text, sourceType, sourceId, sourceParentId, mentionerId, mentionerUsername,
+                allowFollowersToken, Set.of());
+    }
+
+    /**
+     * As above, minus {@code alreadyNotified}: people the caller has just notified about this same comment through
+     * its own channel ("replied to your comment", "commented on your research", "answered your question"). A reply
+     * starts with "@name" of the person replied to, so without this they would get two notifications for one reply.
+     */
+    @Transactional(readOnly = true)
+    public void scanAndPublish(String text,
+                               MentionSource sourceType,
+                               UUID sourceId,
+                               UUID sourceParentId,
+                               UUID mentionerId,
+                               String mentionerUsername,
+                               boolean allowFollowersToken,
+                               Set<UUID> alreadyNotified) {
 
         if (text == null || text.isEmpty() || mentionerId == null || sourceType == null || sourceId == null) {
             return;
@@ -84,6 +102,7 @@ public class MentionService {
         }
 
         Set<UUID> directRecipients = resolveDirectRecipients(parsed.getUsernames(), mentionerId);
+        if (alreadyNotified != null && !alreadyNotified.isEmpty()) directRecipients.removeAll(alreadyNotified);
 
         if (directRecipients.isEmpty() && !wantsFollowersFanOut) {
             return;

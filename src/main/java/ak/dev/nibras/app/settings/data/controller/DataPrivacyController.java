@@ -52,7 +52,7 @@ public class DataPrivacyController {
         DataExportService.Download dl = exportService.openDownload(userId, jobId);
         Resource body = new InputStreamResource(dl.stream());
         ResponseEntity.BodyBuilder b = ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"irc-export.zip\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"nibras-export.zip\"")
                 .contentType(MediaType.parseMediaType("application/zip"));
         if (dl.length() >= 0) b.contentLength(dl.length());
         return b.body(body);

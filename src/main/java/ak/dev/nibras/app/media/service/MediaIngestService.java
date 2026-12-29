@@ -71,6 +71,15 @@ public class MediaIngestService {
     private final S3StorageService storage;
     private final FileSignatureInspector signatureInspector;
     private final ImageModerationGate imageModerationGate;
+    /** Optional second-opinion layer (ShieldGemma 2); inert unless enabled. */
+    private final ak.dev.nibras.app.moderation.safety.SafetyIntake safetyIntake;
+    /** Optional second track: private original + async worker (flag-gated, never throws). */
+    private final ak.dev.nibras.app.media.image.ImageOptimizationService imageOptimization;
+    /** The 30 MiB video rule + the quality-first video pipeline (second track, flag-gated, never throws). */
+    private final ak.dev.nibras.app.media.video.VideoService videoPipeline;
+    /** Quarantine workflow (step 01/02): the asset is private + queued for scanning when the mode is ENFORCE. Never throws. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.ModerationWorkflowService moderationWorkflow;
 
     // ── Ingest ───────────────────────────────────────────────────────────────
 
@@ -92,6 +101,11 @@ public class MediaIngestService {
         MediaKind kind = MediaKind.classify(file.getContentType(), file.getOriginalFilename());
         enforceContentSafety(file, kind);
         validateKindAndSize(file, surface, kind);
+        if (kind == MediaKind.VIDEO && !surface.passthroughOnly()) {
+            // Authoritative 30 MiB check on the parsed part (413 VIDEO_TOO_LARGE): the multipart pre-check can only see headers.
+            videoPipeline.assertActualWithinLimit(ownerId,
+                    ak.dev.nibras.app.media.video.VideoLimits.useCaseOfSurface(surface.name(), false), file.getSize());
+        }
         if (props.getIngest().isQuotaEnabled() && !surface.quotaExempt() && ownerId != null) {
             quotaService.enforce(ownerId, file.getSize());
         }
@@ -124,6 +138,13 @@ public class MediaIngestService {
             if (screen != null && screen.needsReview()) {
                 imageModerationGate.recordReviewCase(result.assetId(), result.url(),
                         ownerId, surface, screen);
+            }
+            if (moderationWorkflow != null) {
+                moderationWorkflow.intake(result.assetId(), ownerId, surface, kind, screen == null ? null : screen.nsfwScore());
+            }
+            if (kind == MediaKind.IMAGE) {
+                safetyIntake.enroll(result.assetId(), ownerId, surface, kind,
+                        screen == null ? null : screen.nsfwScore());
             }
             return result;
         } catch (AppException e) {
@@ -228,6 +249,8 @@ public class MediaIngestService {
         try {
             ImagePipeline.ImageOutcome outcome =
                     imagePipeline.processAndPersist(asset.getId(), bytes, plan);
+            imageOptimization.enrollFromIngest(asset.getId(), ownerId, bytes, file.getContentType(),
+                    file.getOriginalFilename(), surface, MediaTier.HIGH);
             return buildResult(asset.getId(), MediaKind.IMAGE, outcome.renditions(),
                     outcome.width(), outcome.height(), null,
                     file.getSize(), file.getContentType(), file.getOriginalFilename(), false);
@@ -288,8 +311,14 @@ public class MediaIngestService {
                 Integer durationMs = durationSeconds != null ? durationSeconds * 1000
                         : (info == null ? null : info.durationMs());
 
-                boolean async = props.getIngest().isVideoAsyncEnabled();
-                if (async) {
+                // Second track: keep a private original and queue the quality-first pipeline. In ACTIVE it owns the
+                // ladder, so the legacy transcode is skipped (the original stays playable until the new renditions land).
+                boolean takenOver = videoPipeline.enrollFromIngest(assetId, ownerId, tmp, file.getContentType(),
+                        file.getOriginalFilename(), surface, hash);
+                boolean async = props.getIngest().isVideoAsyncEnabled() || takenOver;
+                if (takenOver) {
+                    // processing = true: the new worker finishes the asset (renditions + READY)
+                } else if (async) {
                     eventPublisher.publishProcessRequested(assetId, "ingest");
                 } else {
                     statusService.markReady(assetId, stored,
@@ -308,6 +337,8 @@ public class MediaIngestService {
                             storage.getPublicUrl("media/" + assetId + "/poster.jpg"),
                             ownerId, surface, posterScreen);
                 }
+                safetyIntake.enroll(assetId, ownerId, surface, kind,
+                        posterScreen == null ? null : posterScreen.nsfwScore());
                 return result;
             } catch (Exception e) {
                 deleteService.deleteAssetNow(assetId);

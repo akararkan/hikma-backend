@@ -1,0 +1,45 @@
+databaseChangeLog:
+  # Private accounts and follow requests (docs/privacy/PRIVATE_ACCOUNTS.md). Additive only: a user with no row is
+  # PUBLIC, so every existing account keeps today's behaviour. Each changeset has a rollback.
+
+  - changeSet:
+      id: 024-user-account-privacy
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_account_privacy (
+                user_id                 uuid        PRIMARY KEY,
+                is_private              boolean     NOT NULL DEFAULT false,
+                auto_approve_on_public  boolean     NOT NULL DEFAULT true,
+                updated_at              timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_user_account_privacy_private ON user_account_privacy (user_id) WHERE is_private
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_account_privacy
+
+  # A pending follow on a private account. Not a follow: approving it inserts the user_follows row and deletes this.
+  - changeSet:
+      id: 024-follow-requests
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS follow_requests (
+                requester_id  uuid        NOT NULL,
+                target_id     uuid        NOT NULL,
+                created_at    timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (requester_id, target_id),
+                CONSTRAINT ck_follow_requests_not_self CHECK (requester_id <> target_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_follow_requests_target ON follow_requests (target_id, created_at DESC)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS follow_requests

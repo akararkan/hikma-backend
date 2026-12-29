@@ -21,7 +21,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ResearchMapper {
 
-    @Value("${irc.base-url:https://irc.example.com}")
+    @Value("${nibras.base-url:${irc.base-url:https://nibras.example.com}}")
     private String baseUrl;
 
     private final CounterCache counterCache;
@@ -137,7 +137,7 @@ public class ResearchMapper {
                 c[5], // shares
                 c[6], // citations
                 r.isCommentsEnabled(),
-                r.isDownloadsEnabled(),
+                true, // downloadsEnabled: no paper restricts its files any more (owner, 2026-12-27); see recordDownload
                 r.getShareToken(),
                 buildShareUrl(r.getShareToken()),
                 r.getTags().stream().map(ResearchTag::getTagName).toList(),
@@ -150,7 +150,10 @@ public class ResearchMapper {
                 r.getCreatedAt(),
                 r.getUpdatedAt(),
                 TimeDisplayUtil.timeAgo(r.getPublishedAt() != null ? r.getPublishedAt() : r.getCreatedAt()),
-                TimeDisplayUtil.formattedDate(r.getPublishedAt() != null ? r.getPublishedAt() : r.getCreatedAt())
+                TimeDisplayUtil.formattedDate(r.getPublishedAt() != null ? r.getPublishedAt() : r.getCreatedAt()),
+                r.getTopics(),
+                r.getVersion(),
+                ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), author.getId())
         );
     }
 
@@ -255,7 +258,8 @@ public class ResearchMapper {
                 buildShareUrl(r.getShareToken()),
                 reacted,
                 saved,
-                savedAt
+                savedAt,
+                r.getTopics()
         );
     }
 

@@ -67,7 +67,7 @@ public class AdminUserController {
     // class-level grant.
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Page<AdminUserRow>> directory(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) Role role,
@@ -82,14 +82,14 @@ public class AdminUserController {
     }
 
     @GetMapping("/analytics")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT','ANALYST')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AdminUserAnalyticsResponse> analytics(
             @RequestParam(defaultValue = "90") int window) {
         return ResponseEntity.ok(adminUserService.analytics(window));
     }
 
     @GetMapping("/{userId}")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AdminUserDetail> detail(@PathVariable UUID userId) {
         return ResponseEntity.ok(adminUserService.detail(userId));
     }
@@ -101,33 +101,33 @@ public class AdminUserController {
     }
 
     @GetMapping("/{userId}/sessions")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<List<AdminSessionRow>> sessions(@PathVariable UUID userId) {
         return ResponseEntity.ok(adminUserService.sessions(userId));
     }
 
     @GetMapping("/{userId}/login-events")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Page<AdminLoginEventRow>> loginEvents(
             @PathVariable UUID userId, @PageableDefault(size = 25) Pageable pageable) {
         return ResponseEntity.ok(adminUserService.loginEvents(userId, pageable));
     }
 
     @GetMapping("/{userId}/settings-audit")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<Page<AdminSettingsAuditRow>> settingsAudit(
             @PathVariable UUID userId, @PageableDefault(size = 25) Pageable pageable) {
         return ResponseEntity.ok(adminUserService.settingsAudit(userId, pageable));
     }
 
     @GetMapping("/{userId}/moderation")
-    @PreAuthorize("hasAnyRole('ADMIN','MODERATOR','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AdminModerationSummary> moderation(@PathVariable UUID userId) {
         return ResponseEntity.ok(adminUserService.moderation(userId));
     }
 
     @GetMapping("/{userId}/data")
-    @PreAuthorize("hasAnyRole('ADMIN','SUPPORT')")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AdminUserDataResponse> data(@PathVariable UUID userId) {
         return ResponseEntity.ok(adminUserService.data(userId));
     }

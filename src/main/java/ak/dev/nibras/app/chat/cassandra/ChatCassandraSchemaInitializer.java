@@ -50,8 +50,13 @@ public class ChatCassandraSchemaInitializer {
                     duration_ms   int,
                     waveform      text,
                     file_name     text,
-                    alt_text      text
+                    alt_text      text,
+                    attachment_id uuid,
+                    view_once     boolean
                 )""".formatted(keyspace));
+            // BF1: UDT fields added after the type first shipped (CREATE TYPE IF NOT EXISTS never alters it).
+            ensureTypeField("media_ref", "attachment_id", "uuid");
+            ensureTypeField("media_ref", "view_once", "boolean");
 
             session.execute("""
                 CREATE TABLE IF NOT EXISTS %s.messages_by_conversation (
@@ -68,6 +73,7 @@ public class ChatCassandraSchemaInitializer {
                     poll            text,
                     location        text,
                     contact         text,
+                    share           text,
                     edited_at       timestamp,
                     deleted         boolean,
                     system_event    text,
@@ -92,6 +98,7 @@ public class ChatCassandraSchemaInitializer {
                     poll            text,
                     location        text,
                     contact         text,
+                    share           text,
                     deleted         boolean,
                     edited_at       timestamp,
                     system_event    text,
@@ -151,6 +158,8 @@ public class ChatCassandraSchemaInitializer {
             ensureColumn("message_by_id", "poll", "text");
             ensureColumn("message_by_id", "location", "text");
             ensureColumn("message_by_id", "contact", "text");
+            ensureColumn("messages_by_conversation", "share", "text");
+            ensureColumn("message_by_id", "share", "text");
             ensureColumn("message_counters", "comments", "counter");
             // Automated text moderation (docs/moderation/) — both message tables
             // carry the held/rejected flag so the read path and the applier agree.
@@ -159,6 +168,9 @@ public class ChatCassandraSchemaInitializer {
             // NULL = predates moderation, and those rows were all delivered.
             ensureColumn("messages_by_conversation", "delivered", "boolean");
             ensureColumn("message_by_id", "delivered", "boolean");
+            // Structured parameters of SYSTEM messages (group events), so clients can localize names/counts.
+            ensureColumn("messages_by_conversation", "system_params", "text");
+            ensureColumn("message_by_id", "system_params", "text");
 
             log.info("[CHAT-CASSANDRA] media_ref UDT + message/poll/counter/gallery tables ready");
         } catch (Exception e) {
@@ -213,6 +225,21 @@ public class ChatCassandraSchemaInitializer {
             }
         } catch (Exception e) {
             log.warn("[CHAT-CASSANDRA] could not ensure column {}.{}: {}", table, column, e.getMessage());
+        }
+    }
+
+    /** Idempotently add a field to an existing UDT (no-op when present). Existing values read the new field as null. */
+    private void ensureTypeField(String type, String field, String cqlType) {
+        try {
+            var row = session.execute("SELECT field_names FROM system_schema.types WHERE keyspace_name = ? AND type_name = ?",
+                    keyspace, type).one();
+            if (row == null) return;
+            java.util.List<String> fields = row.getList("field_names", String.class);
+            if (fields != null && fields.contains(field)) return;
+            session.execute("ALTER TYPE " + keyspace + "." + type + " ADD " + field + " " + cqlType);
+            log.info("[CHAT-CASSANDRA] added {}.{} ({})", type, field, cqlType);
+        } catch (Exception e) {
+            log.warn("[CHAT-CASSANDRA] could not ensure type field {}.{}: {}", type, field, e.getMessage());
         }
     }
 

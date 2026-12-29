@@ -31,7 +31,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/feed")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','ANALYST')")   // §6 matrix: feed observability is ANALYST-readable
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: feed observability is ANALYST-readable
 public class AdminFeedController {
 
     private final HomeFeedService homeFeedService;

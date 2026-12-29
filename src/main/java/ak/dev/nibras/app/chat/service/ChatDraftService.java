@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -47,6 +48,19 @@ public class ChatDraftService {
         return draftRepo.findByUserIdAndConversationId(userId, conversationId)
                 .map(this::toResponse)
                 .orElseThrow(() -> new ResourceNotFoundException("Draft", "conversationId", conversationId));
+    }
+
+    /**
+     * BF1: every draft of the caller (text + selected attachment ids + reply target), newest first, for cross-device
+     * draft sync. Drafts of conversations the caller can no longer read are left out.
+     */
+    @Transactional(readOnly = true)
+    public List<DraftResponse> listMine(UUID userId, int limit) {
+        int n = Math.max(1, Math.min(limit, 200));
+        return draftRepo.findAllForUser(userId, n).stream()
+                .filter(d -> memberRepo.findMember(d.getConversationId(), userId).map(ConversationMember::canRead).orElse(false))
+                .map(this::toResponse)
+                .toList();
     }
 
     @Transactional

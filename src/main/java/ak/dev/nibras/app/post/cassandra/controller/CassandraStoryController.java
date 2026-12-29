@@ -57,9 +57,33 @@ public class CassandraStoryController {
      *                      falls back to 24h. Determines when the story
      *                      auto-deletes; same TTL applied to the lookup row.
      */
+    /**
+     * {@code mediaId} (BF3, additive): a file uploaded beforehand — through the regular media upload or the presigned
+     * optimized-image API. When present the server resolves its URL (an optimized variant for new-pipeline images)
+     * and the client's {@code mediaUrl}/{@code thumbnailUrl} are ignored.
+     */
     public record CreateStoryRequest(String storyType, String visibility,
                                      String mediaUrl, String thumbnailUrl,
-                                     String textContent, Integer lifetimeHours) {}
+                                     String textContent, Integer lifetimeHours, String mediaId) {
+        public CreateStoryRequest(String storyType, String visibility, String mediaUrl, String thumbnailUrl,
+                                  String textContent, Integer lifetimeHours) {
+            this(storyType, visibility, mediaUrl, thumbnailUrl, textContent, lifetimeHours, null);
+        }
+    }
+
+    /** Story playback: one seen path for the old and the new endpoints (null in slices that do not load it). */
+    private ak.dev.nibras.app.post.story.StorySeenService seenService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeenService(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.post.story.StorySeenService seenService) {
+        this.seenService = seenService;
+    }
+
+    /** BF3: resolves a story's {@code mediaId} exactly like a post's (ownership, readiness, optimized URL). */
+    private ak.dev.nibras.app.post.cassandra.service.PostMediaResolver mediaResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMediaResolver(ak.dev.nibras.app.post.cassandra.service.PostMediaResolver mediaResolver) { this.mediaResolver = mediaResolver; }
 
     /** Create a story (JSON). authorId is derived from the JWT — body must not pass it. */
     @PostMapping(value = "/stories", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -67,6 +91,20 @@ public class CassandraStoryController {
                                                       @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
         rateLimiter.checkSocial(user.getId());
+        if (req.mediaId() != null && !req.mediaId().isBlank() && mediaResolver != null) {
+            var resolved = mediaResolver.resolve(user.getId(), java.util.List.of(req.mediaId()));
+            if (resolved.urls().isEmpty()) {
+                throw new ak.dev.nibras.app.common.exception.BadRequestException("Not a media id: " + req.mediaId(), "INVALID_MEDIA_ID");
+            }
+            String kind = resolved.types().get(0);
+            if (!"IMAGE".equals(kind) && !"VIDEO".equals(kind)) {
+                throw new ak.dev.nibras.app.common.exception.BadRequestException("A story can only carry a photo or a video.", "MEDIA_KIND_NOT_ALLOWED");
+            }
+            return ResponseEntity.ok(storyService.createStory(
+                    user.getId(), req.storyType(), req.visibility(),
+                    resolved.urls().get(0), resolved.thumbnailUrl(), req.textContent(),
+                    StoryLifetime.fromHours(req.lifetimeHours()), resolved.ids().get(0)));
+        }
         return ResponseEntity.ok(storyService.createStory(
                 user.getId(), req.storyType(), req.visibility(),
                 req.mediaUrl(), req.thumbnailUrl(), req.textContent(),
@@ -117,13 +155,21 @@ public class CassandraStoryController {
 
     /**
      * Active stories for an author, filtered by what the viewer can see.
-     * Viewer derived from JWT; anonymous callers see PUBLIC only.
+     * Viewer derived from JWT. Watching a story is an account action, so a token is required (401 without one);
+     * a suspended, blocked or private-and-not-followed author answers with an empty list.
      */
     @GetMapping("/stories/by-author/{authorId}")
     public List<StoryByAuthorEntity> active(@PathVariable UUID authorId,
                                             @AuthenticationPrincipal User user) {
-        return storyService.activeStoriesFor(authorId, user != null ? user.getId() : null);
+        if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
+        if (readGate != null && !readGate.authorReadable(authorId, user.getId())) return List.of();
+        return storyService.activeStoriesFor(authorId, user.getId());
     }
+
+    private ak.dev.nibras.app.post.story.StoryReadGate readGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setReadGate(ak.dev.nibras.app.post.story.StoryReadGate readGate) { this.readGate = readGate; }
 
     /** Hard-delete a story before its 24h TTL — author only. */
     @DeleteMapping("/stories/{storyId}")
@@ -139,7 +185,8 @@ public class CassandraStoryController {
     public ResponseEntity<Void> recordView(@PathVariable UUID storyId,
                                            @AuthenticationPrincipal User user) {
         if (user == null) throw new UnauthorizedException(PostMessages.AUTH_REQUIRED_MSG);
-        storyService.recordView(storyId, user.getId());
+        if (seenService != null) seenService.markSeen(user.getId(), java.util.List.of(storyId));   // playback: same path as POST /stories/seen
+        else storyService.recordView(storyId, user.getId());
         return ResponseEntity.accepted().build();
     }
 
@@ -182,6 +229,12 @@ public class CassandraStoryController {
         }
         if (viewerId == null) throw new UnauthorizedException(
                 PostMessages.AUTH_REQUIRED_SSE_MSG);
+
+        // PA-B: only viewers who may see the story (moderation, private account, audience) can subscribe; the
+        // realtime service re-checks every event, so access lost later also ends the stream.
+        if (!storyService.canViewStory(storyId, viewerId)) {
+            throw new ak.dev.nibras.app.common.exception.ResourceNotFoundException("Story", "id", storyId);
+        }
 
         // Disable proxy buffering so events stream immediately.
         response.setHeader("X-Accel-Buffering", "no");

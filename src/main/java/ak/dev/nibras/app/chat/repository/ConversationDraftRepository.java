@@ -19,6 +19,10 @@ public interface ConversationDraftRepository extends JdbcRepo<ConversationDraft,
     @Query("DELETE FROM conversation_drafts WHERE user_id = :userId AND conversation_id = :conversationId")
     void deleteByUserIdAndConversationId(@Param("userId") UUID userId, @Param("conversationId") UUID conversationId);
 
+    /** BF1: every draft of the user (cross-device draft sync), newest first. */
+    @Query("SELECT * FROM conversation_drafts WHERE user_id = :userId ORDER BY updated_at DESC NULLS LAST LIMIT :limit")
+    java.util.List<ConversationDraft> findAllForUser(@Param("userId") UUID userId, @Param("limit") int limit);
+
     /** Whole-conversation purge (ConversationPurgeJob) only. */
     @Modifying
     @Query("DELETE FROM conversation_drafts WHERE conversation_id = :cid")

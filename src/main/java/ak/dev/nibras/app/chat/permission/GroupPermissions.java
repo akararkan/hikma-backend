@@ -50,7 +50,21 @@ public final class GroupPermissions {
             case PROMOTE_ADMIN ->
                     actorIsOwner || (actorIsAdmin && s.isAdminsCanPromote() && targetIsPlainMember);
 
-            case CHANGE_SETTINGS, DELETE_ANY_MESSAGE, CREATE_INVITE ->
+            case CHANGE_SETTINGS, DELETE_ANY_MESSAGE ->
+                    actorIsStaff;
+            // Spec §7.3 "Share invite link": admins only by default; the owner may open it to every member.
+            case CREATE_INVITE, SHARE_INVITE_LINK ->
+                    actorIsStaff || s.effShareInvite() == MemberScope.ALL_MEMBERS;
+            case SEND_MEDIA ->
+                    actorIsStaff || s.effSendMedia() == MemberScope.ALL_MEMBERS;
+            case SEND_LINKS ->
+                    actorIsStaff || s.effSendLinks() == MemberScope.ALL_MEMBERS;
+            case CREATE_POLL ->
+                    actorIsStaff || s.effCreatePolls() == MemberScope.ALL_MEMBERS;
+            // Ban follows the kick rule: an admin may ban plain members, the owner anyone (but never themselves).
+            case BAN_MEMBER ->
+                    actorIsOwner || (actorIsAdmin && targetIsPlainMember);
+            case RESET_INVITE_LINK, APPROVE_JOIN, MENTION_EVERYONE, VIEW_AUDIT_LOG ->
                     actorIsStaff;
 
             case DEMOTE_ADMIN, TRANSFER_OWNERSHIP, DELETE_GROUP ->

@@ -5,6 +5,7 @@ import ak.dev.nibras.app.admin.support.AdminAuditor;
 import ak.dev.nibras.app.admin.support.RequiresStepUp;
 import ak.dev.nibras.app.audit.enums.AuditOperation;
 import ak.dev.nibras.app.common.exception.BadRequestException;
+import ak.dev.nibras.app.common.security.ContentAccessPolicy;
 import ak.dev.nibras.app.common.exception.ResourceNotFoundException;
 import ak.dev.nibras.app.common.messages.AdminContentMessages;
 import ak.dev.nibras.app.common.util.Pages;
@@ -39,7 +40,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/qna")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: moderation parts of QnA are MODERATOR RW
+@PreAuthorize("hasRole('ADMIN')")   // MODERATION only (hide/remove/restore, with a reason) — never an edit of the author's words
 public class AdminQnaController {
 
     private final QuestionRepository questionRepository;
@@ -51,7 +52,7 @@ public class AdminQnaController {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AdminQuestionRow(UUID id, String title, String status, UUID authorId,
                                    String authorUsername, Long answerCount,
-                                   Long acceptedAnswerCount, boolean answersLocked,
+                                   boolean answersLocked,
                                    Integer maxAnswers, Long viewCount, LocalDateTime createdAt) {
     }
 
@@ -78,27 +79,28 @@ public class AdminQnaController {
     public ResponseEntity<Void> close(@PathVariable UUID id,
                                       @RequestBody(required = false) ReasonBody body,
                                       @AuthenticationPrincipal User admin) {
-        questionService.closeQuestion(id, admin.getId(), body != null ? body.reason() : null);
-        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_CLOSE",
-                body != null ? body.reason() : null, null, null);
-        adminAuditor.record(AuditOperation.UPDATE, "Question", id, "ADMIN_QUESTION_CLOSE",
-                body != null ? body.reason() : null);
+        String reason = ContentAccessPolicy.requireTakedownReason(body != null ? body.reason() : null);
+        questionService.moderateCloseQuestion(id, admin.getId(), reason);
+        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_CLOSE", reason, null, null);
+        adminAuditor.record(AuditOperation.UPDATE, "Question", id, "ADMIN_QUESTION_CLOSE", reason);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/questions/{id}/reopen")
     public ResponseEntity<Void> reopen(@PathVariable UUID id, @AuthenticationPrincipal User admin) {
-        questionService.reopenQuestion(id, admin.getId());
+        questionService.moderateReopenQuestion(id, admin.getId());
         adminAuditor.record(AuditOperation.UPDATE, "Question", id, "ADMIN_QUESTION_REOPEN");
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/questions/{id}/archive")
-    public ResponseEntity<Void> archive(@PathVariable UUID id, @AuthenticationPrincipal User admin) {
-        questionService.archiveQuestion(id, admin.getId());
-        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_ARCHIVE",
-                null, null, null);
-        adminAuditor.record(AuditOperation.UPDATE, "Question", id, "ADMIN_QUESTION_ARCHIVE");
+    public ResponseEntity<Void> archive(@PathVariable UUID id,
+                                        @RequestBody(required = false) ReasonBody body,
+                                        @AuthenticationPrincipal User admin) {
+        String reason = ContentAccessPolicy.requireTakedownReason(body != null ? body.reason() : null);
+        questionService.moderateArchiveQuestion(id, admin.getId());
+        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_ARCHIVE", reason, null, null);
+        adminAuditor.record(AuditOperation.UPDATE, "Question", id, "ADMIN_QUESTION_ARCHIVE", reason);
         return ResponseEntity.noContent().build();
     }
 
@@ -107,11 +109,10 @@ public class AdminQnaController {
     public ResponseEntity<Void> deleteQuestion(@PathVariable UUID id,
                                                @RequestBody(required = false) ReasonBody body,
                                                @AuthenticationPrincipal User admin) {
-        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_DELETE",
-                body != null ? body.reason() : null, null, null);
-        questionService.deleteQuestion(id, admin.getId());
-        adminAuditor.record(AuditOperation.DELETE, "Question", id, "ADMIN_QUESTION_DELETE",
-                body != null ? body.reason() : null);
+        String reason = ContentAccessPolicy.requireTakedownReason(body != null ? body.reason() : null);
+        moderationRecorder.decision("QUESTION", id.toString(), "ADMIN_QUESTION_DELETE", reason, null, null);
+        questionService.moderateDeleteQuestion(id, admin.getId());
+        adminAuditor.record(AuditOperation.DELETE, "Question", id, "ADMIN_QUESTION_DELETE", reason);
         return ResponseEntity.noContent().build();
     }
 
@@ -123,11 +124,12 @@ public class AdminQnaController {
         QuestionAnswer answer = answerRepository.findByIdAndDeletedAtIsNull(answerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Answer", "id", answerId));
         UUID questionId = answer.getQuestionId();
+        String reason = ContentAccessPolicy.requireTakedownReason(body != null ? body.reason() : null);
         moderationRecorder.decision("ANSWER", answerId.toString(), "ADMIN_ANSWER_DELETE",
-                body != null ? body.reason() : null, null, "questionId=" + questionId);
-        questionService.deleteAnswer(questionId, answerId, admin.getId());
+                reason, null, "questionId=" + questionId);
+        questionService.moderateDeleteAnswer(questionId, answerId, admin.getId());
         adminAuditor.record(AuditOperation.DELETE, "QuestionAnswer", answerId,
-                "ADMIN_ANSWER_DELETE", body != null ? body.reason() : null);
+                "ADMIN_ANSWER_DELETE", reason);
         return ResponseEntity.noContent().build();
     }
 
@@ -136,7 +138,7 @@ public class AdminQnaController {
                 q.getStatus() != null ? q.getStatus().name() : null,
                 q.getAuthor() != null ? q.getAuthor().getId() : null,
                 q.getAuthor() != null ? q.getAuthor().getUsername() : null,
-                q.getAnswerCount(), q.getAcceptedAnswerCount(), q.isAnswersLocked(),
+                q.getAnswerCount(), q.isAnswersLocked(),
                 q.getMaxAnswers(), q.getViewCount(), q.getCreatedAt());
     }
 

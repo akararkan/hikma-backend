@@ -20,7 +20,7 @@ import java.util.*;
  * Auth-side user. Public/social fields live on {@link UserProfile} (1:1).
  *
  * <p>Authorisation surface is intentionally tiny: {@link Role} is the only
- * dimension — {@code USER}, {@code SCHOLAR}, {@code RESEARCHER}, {@code ADMIN}.
+ * dimension — {@code USER} or {@code ADMIN}.
  * No separate account-type or verification-tier complexity; the badge a user
  * displays follows directly from their role (see
  * {@code UserMapper.resolveBadges}).</p>
@@ -87,9 +87,9 @@ public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.
 
     @Column("role")
     @Builder.Default
-    private Role role = Role.SCHOLAR;
+    private Role role = Role.USER;
 
-    /** ORCID researcher identifier, e.g. 0000-0002-1825-0097. */
+    /** Optional ORCID identifier (profile detail only — it grants no privilege). */
     @Column("orcid_id")
     private String orcidId;
 
@@ -115,6 +115,21 @@ public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.
     @Column("is_credentials_non_expired")
     @Builder.Default
     private boolean isCredentialsNonExpired = true;
+
+    // ── Sanctions (derived from user_sanctions by SanctionService) ─────────────
+    // Insert-only: written by one targeted UPDATE when a sanction is issued or
+    // lifted, never by a full-row save of the user, so a stale copy of this
+    // object can never undo a sanction.
+
+    /** Until when the account is suspended (a ban: year 9999). {@code null} = not suspended. */
+    @Column("suspended_until")
+    @org.springframework.data.relational.core.mapping.InsertOnlyProperty
+    private LocalDateTime suspendedUntil;
+
+    /** Until when the member may not publish anything. {@code null} = no restriction. */
+    @Column("posting_restricted_until")
+    @org.springframework.data.relational.core.mapping.InsertOnlyProperty
+    private LocalDateTime postingRestrictedUntil;
 
     // ── Verification ──────────────────────────────────────────────────────────
 
@@ -229,15 +244,9 @@ public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        // SCHOLAR carries RESEARCHER privileges (a scholar IS a researcher);
-        // every other role just maps to its own authority.
-        if (role == Role.SCHOLAR) {
-            return List.of(
-                new SimpleGrantedAuthority("ROLE_SCHOLAR"),
-                new SimpleGrantedAuthority("ROLE_RESEARCHER")
-            );
-        }
-        return List.of(new SimpleGrantedAuthority("ROLE_" + role.name()));
+        // Exactly one authority per role: ROLE_USER or ROLE_ADMIN. ADMIN deliberately does NOT inherit any
+        // content-editing power — publishing/editing is decided per piece of content by ContentAccessPolicy.
+        return List.of(new SimpleGrantedAuthority("ROLE_" + (role == null ? Role.USER : role).name()));
     }
 
     @Override
@@ -246,7 +255,18 @@ public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.
     @Override
  public boolean isAccountNonExpired()     { return isAccountNonExpired; }
     @Override
- public boolean isAccountNonLocked()      { return isAccountNonLocked; }
+ public boolean isAccountNonLocked()      { return isAccountNonLocked && !isSuspended(); }
+
+    /** Suspended or banned right now. Spring Security then treats the account as locked. */
+    public boolean isSuspended() {
+        return suspendedUntil != null && suspendedUntil.isAfter(LocalDateTime.now());
+    }
+
+    /** May not publish right now (a suspended account cannot do anything anyway). */
+    public boolean isPostingRestricted() {
+        return isSuspended()
+                || (postingRestrictedUntil != null && postingRestrictedUntil.isAfter(LocalDateTime.now()));
+    }
     @Override
  public boolean isCredentialsNonExpired() { return isCredentialsNonExpired; }
 
@@ -258,16 +278,6 @@ public class User extends BaseAuditEntity implements UserDetails, ak.dev.nibras.
     public String  getFullName()       { return fname + " " + lname; }
     public boolean isDeleted()         { return deletedAt != null; }
     public boolean isEmailVerified()   { return emailVerifiedAt != null; }
-
-    /** Convenience: a scholar account (the role implies verification). */
-    public boolean isVerifiedScholar() {
-        return role == Role.SCHOLAR;
-    }
-
-    /** Convenience: any account allowed to publish research (scholars + researchers). */
-    public boolean isResearcher() {
-        return role == Role.SCHOLAR || role == Role.RESEARCHER;
-    }
 
     // ── Profile convenience accessors (delegate to UserProfile) ──────────────
     // Used widely across post/qna/research/search modules without touching

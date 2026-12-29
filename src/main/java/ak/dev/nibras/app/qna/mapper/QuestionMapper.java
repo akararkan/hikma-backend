@@ -53,7 +53,11 @@ public class QuestionMapper {
         User author = question.getAuthor();
         long answers = counterCache.getOr(CounterCache.Kind.QUESTION, question.getId(),
                 CounterCache.F_ANSWERS, () -> nz(question.getAnswerCount()));
-        boolean acceptsNewAnswers = question.getStatus() == QuestionStatus.OPEN
+        // OPEN and ANSWERED both accept answers: ANSWERED only means "has at least one answer" (there are no
+        // accepted answers any more). Only CLOSED / ARCHIVED, a locked thread or the per-question cap stop it —
+        // the same rule the answer-create guard in QuestionServiceImpl enforces.
+        boolean acceptsNewAnswers = (question.getStatus() == QuestionStatus.OPEN
+                        || question.getStatus() == QuestionStatus.ANSWERED)
                 && !question.isAnswersLocked()
                 && (question.getMaxAnswers() == null || answers < question.getMaxAnswers());
         return new QuestionResponse(
@@ -73,8 +77,6 @@ public class QuestionMapper {
                 question.isAnswersLocked(),
                 question.getMaxAnswers(),
                 acceptsNewAnswers,
-                nz(question.getAcceptedAnswerCount()) > 0,
-                nz(question.getAcceptedAnswerCount()),
                 isSaved,
                 question.getCreatedAt(),
                 question.getUpdatedAt(),
@@ -82,8 +84,44 @@ public class QuestionMapper {
                 TimeDisplayUtil.formattedDate(question.getCreatedAt()),
                 savedAt,
                 tags == null ? List.of() : tags,
-                question.getKeywords()
+                question.getKeywords(),
+                question.getTopics(),
+                question.getVersion(),
+                ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), author.getId()),
+                coverOf(question, author.getId())
         );
+    }
+
+    /**
+     * The question's cover as THIS viewer may see it (docs/qna/QNA_V2.md §4). The variant set is batch-loaded with the
+     * page ({@code Question.REL_COVER}); an asset that is not approved yet comes back "hidden" (no files), and one that
+     * no longer exists was removed (rejected). Everyone but the author gets nothing until it is approved.
+     */
+    private QuestionCoverResponse coverOf(Question question, UUID authorId) {
+        UUID coverId = question.getCoverMediaId();
+        if (coverId == null) return null;
+        UUID viewer = ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().map(User::getId).orElse(null);
+        boolean author = viewer != null && viewer.equals(authorId);
+        var set = question.coverSet();
+        if (set == null) {                         // asset deleted (rejected / removed)
+            return author ? new QuestionCoverResponse(coverId, null, null, null, null, null, null, null, null, "REJECTED") : null;
+        }
+        if (set.hidden()) {                        // waiting for moderation
+            return author ? new QuestionCoverResponse(coverId, null, set.width(), set.height(), ratio(set.width(), set.height()),
+                    null, null, null, null, "PENDING_REVIEW") : null;
+        }
+        java.util.Map<String, String> v = set.variants() == null ? java.util.Map.of() : set.variants();
+        String url = ak.dev.nibras.app.media.dto.MediaVariants.primaryUrl(v);
+        if (url == null) {                         // still being processed: nothing displayable yet
+            return author ? new QuestionCoverResponse(coverId, null, set.width(), set.height(), ratio(set.width(), set.height()),
+                    null, null, null, null, "PENDING_REVIEW") : null;
+        }
+        return new QuestionCoverResponse(coverId, url, set.width(), set.height(), ratio(set.width(), set.height()),
+                set.blurhash(), set.thumbhash(), set.dominantColor(), v, author ? "APPROVED" : null);
+    }
+
+    private static Double ratio(Integer w, Integer h) {
+        return w == null || h == null || w <= 0 || h <= 0 ? null : Math.round(w * 10000.0 / h) / 10000.0;
     }
 
     /**
@@ -151,18 +189,19 @@ public class QuestionMapper {
                 deleted ? null : answer.getLinks(),
                 attachments,
                 sources,
-                answer.isAccepted(),
                 answer.isEdited(),
                 answer.getEditedAt(),
                 answer.isDeleted(),
                 answer.getDeletedAt(),
-                counterCache.getOr(CounterCache.Kind.ANSWER, answer.getId(),
+                // Replies carry no reactions (QNA_V2 §3): the count is omitted, not 0.
+                parentAnswerId != null ? null : counterCache.getOr(CounterCache.Kind.ANSWER, answer.getId(),
                         CounterCache.F_REACTIONS, () -> nz(answer.getReactionCount())),
-                myReaction,
+                parentAnswerId != null ? null : myReaction,
                 answer.getCreatedAt(),
                 answer.getUpdatedAt(),
                 TimeDisplayUtil.timeAgo(answer.getCreatedAt()),
-                TimeDisplayUtil.formattedDate(answer.getCreatedAt())
+                TimeDisplayUtil.formattedDate(answer.getCreatedAt()),
+                ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), author.getId())
         );
     }
 

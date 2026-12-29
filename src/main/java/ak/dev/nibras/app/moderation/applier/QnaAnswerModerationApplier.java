@@ -89,6 +89,9 @@ public class QnaAnswerModerationApplier implements ModerationApplier {
             if (answer.getParentAnswerId() == null) {
                 UUID questionId = answer.getQuestionId();
                 questionRepository.adjustAnswerCount(questionId, -1);
+                // The deleteAnswer path reverts ANSWERED → OPEN when the last answer goes; a rejection after publication is the
+                // same loss and must do the same, or the question keeps claiming "answered" with zero answers.
+                questionRepository.revertToOpenIfNoAnswers(questionId);
                 Long fresh = questionRepository.findAnswerCount(questionId);
                 counterCache.set(CounterCache.Kind.QUESTION, questionId,
                         CounterCache.F_ANSWERS, fresh == null ? 0L : fresh);

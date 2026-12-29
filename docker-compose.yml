@@ -161,6 +161,162 @@ services:
       - "host.docker.internal:host-gateway"
     profiles: ["on-demand"]
 
+  # ── ShieldGemma 2 second-opinion image safety (docs/moderation/SHIELDGEMMA2.md) ──────────────────────
+  # NOT started by default. Two steps, both opt-in, neither runs on `docker compose up`:
+  #   1) one-off weight download (the ONLY step with internet and the ONLY place HF_TOKEN exists):
+  #        HF_TOKEN=... SG2_REVISION=<40-hex commit> docker compose --profile shieldgemma-init run --rm shieldgemma-init
+  #   2) the service:  docker compose --profile shieldgemma up -d shieldgemma-ai
+  # The Gemma licence must be accepted by the token's account and the terms reviewed by the owner first.
+  shieldgemma-init:
+    build:
+      context: ./services/shieldgemma-ai
+      target: init
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}              # required by the script; empty here so `compose up` of other services is unaffected
+      SG2_REVISION: ${SG2_REVISION:-}      # exact 40-hex commit; the script refuses anything else
+      MODEL_PATH: /models/shieldgemma2
+    volumes:
+      - sg2-models:/models/shieldgemma2
+    profiles: ["shieldgemma-init"]
+
+  shieldgemma-ai:
+    build:
+      context: ./services/shieldgemma-ai
+      target: runtime
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      MODEL_PATH: /models/shieldgemma2
+      # Must match nibras.moderation.shieldgemma.api-key (SHIELDGEMMA_API_KEY). Sent as X-API-Key.
+      SHIELDGEMMA_API_KEY: ${SHIELDGEMMA_API_KEY:-}   # the service refuses to start without one
+      SG2_YES_INDEX: ${SG2_YES_INDEX:-0}
+      MAX_QUEUE: ${SG2_MAX_QUEUE:-8}
+    volumes:
+      - sg2-models:/models/shieldgemma2:ro
+    # No egress: an `internal` network has no route out. The Spring app reaches it over the private network
+    # (or a gateway); in development use docker-compose.shieldgemma.dev.yml, which publishes 127.0.0.1:8001 only.
+    networks: [ai_internal]
+    expose: ["8001"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${SG2_MEM_LIMIT:-24g}
+    pids_limit: 256
+    # GPU (recommended — see the hardware go/no-go in the docs). Uncomment on an NVIDIA host with the container toolkit:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health/model', timeout=3).status==200 else 1)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 180s   # model load can take minutes
+    profiles: ["shieldgemma"]
+
+  # ── Image optimization worker (docs/media/IMAGE_OPTIMIZATION.md) ───────────────────────────────────────────
+  # libvips (sharp) + perceptual quality gate, consuming the image queues the Spring app declares. NOT started by
+  # default:  IMAGES_INTERNAL_TOKEN=... docker compose --profile image-worker up -d --build image-worker
+  # Needs: `npm ci` happens inside the image build (network at BUILD time only); at runtime it talks to RabbitMQ, the
+  # API (claim endpoint) and object storage — restrict egress to exactly those at the host/network firewall.
+  # The Spring side stays inert until nibras.images.mode is SHADOW or ACTIVE (IMAGES_MODE).
+  image-worker:
+    build: ./services/image-worker
+    restart: unless-stopped
+    environment:
+      AMQP_URL: ${IMAGE_WORKER_AMQP_URL:-amqp://guest:guest@rabbitmq:5672}
+      AMQP_EXCHANGE: irc.topic.exchange
+      # The app usually runs on the host in development; in production point this at the API's internal address.
+      API_BASE_URL: ${IMAGE_WORKER_API_BASE_URL:-http://host.docker.internal:8080}
+      # Must equal nibras.images.internal-token (IMAGES_INTERNAL_TOKEN) on the API — the claim endpoint refuses otherwise.
+      IMAGES_INTERNAL_TOKEN: ${IMAGES_INTERNAL_TOKEN:-}
+      STORAGE_DRIVER: s3
+      S3_ENDPOINT: ${R2_ENDPOINT:-}
+      S3_REGION: ${R2_REGION:-auto}
+      S3_BUCKET: ${R2_BUCKET_NAME:-}
+      S3_ACCESS_KEY_ID: ${R2_ACCESS_KEY:-}            # the worker refuses to start without credentials
+      S3_SECRET_ACCESS_KEY: ${R2_SECRET_KEY:-}
+      FAST_LANE_WORKERS: ${IMAGE_WORKER_FAST_LANE:-2}
+      ENHANCE_LANE_WORKERS: ${IMAGE_WORKER_ENHANCE_LANE:-1}
+      VIPS_CONCURRENCY: ${IMAGE_WORKER_VIPS_CONCURRENCY:-1}     # AVIF must not starve the host
+      SHARP_CACHE_MB: ${IMAGE_WORKER_SHARP_CACHE_MB:-50}
+      TMP_DIR: /tmp/image-worker
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - rabbitmq
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${IMAGE_WORKER_MEM_LIMIT:-1g}
+    cpus: ${IMAGE_WORKER_CPUS:-2}
+    pids_limit: 128
+    stop_grace_period: 70s          # finish in-flight jobs (job timeout is 60 s) before SIGKILL
+    healthcheck:
+      test: ["CMD", "node", "src/healthcheck.js"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    profiles: ["image-worker"]
+
+  # ── Video worker (docs/media/VIDEO_COMPRESSION.md "Deployment topology") ─────────────────────────────────────
+  # The SAME jar as the API, started as nibras.role=video-worker: it consumes the video lanes and runs FFmpeg; the API
+  # instance runs with NIBRAS_ROLE=api (no encoding, none of the video sweepers). Each @Scheduled job runs in exactly one of
+  # the two (AppRole). NOT started by default:   docker compose --profile video-worker up -d --build video-worker
+  # It boots the whole context, so give it the same .env as the API, keep it on the INTERNAL network and route no traffic
+  # to it. Its non-video Rabbit listeners stay off (auto-startup=false; the three video lanes opt in explicitly).
+  # NOT BUILT/RUN in the environment this was written in — see services/video-worker/Dockerfile for the FFmpeg pin.
+  video-worker:
+    build:
+      context: .
+      dockerfile: services/video-worker/Dockerfile
+      args:
+        FFMPEG_URL: ${VIDEO_WORKER_FFMPEG_URL:-}
+        FFMPEG_SHA256: ${VIDEO_WORKER_FFMPEG_SHA256:-}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NIBRAS_ROLE: video-worker
+      VIDEO_WORKER_ENABLED: "true"
+      VIDEO_TMP_DIR: /tmp/video-worker
+      VIDEO_FAST_WORKERS: ${VIDEO_FAST_WORKERS:-1}
+      VIDEO_ENHANCE_WORKERS: ${VIDEO_ENHANCE_WORKERS:-1}
+      VIDEO_PROMOTION_WORKERS: ${VIDEO_PROMOTION_WORKERS:-1}
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: "false"
+      SERVER_PORT: "8081"                         # not published; health only
+    depends_on:
+      - rabbitmq
+      - db
+    read_only: true
+    tmpfs:
+      - /tmp:size=${VIDEO_WORKER_TMP_SIZE:-2g}     # one work dir per job, cleaned in finally; sized for 30 MiB inputs × lanes
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${VIDEO_WORKER_MEM_LIMIT:-4g}
+    cpus: ${VIDEO_WORKER_CPUS:-4}                  # ~1 concurrent encode per 4 cores (spec §13)
+    pids_limit: 512
+    stop_grace_period: 130s                        # let an in-flight encode finish or requeue before SIGKILL
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/actuator/health/liveness || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+    profiles: ["video-worker"]
+
 volumes:
   db-data:
   minio-data:
@@ -169,3 +325,8 @@ volumes:
   model-artifacts:
   training-data:
   image-model-cache:
+  sg2-models:
+
+networks:
+  ai_internal:
+    internal: true

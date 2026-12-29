@@ -67,11 +67,28 @@ public class PostDiscoveryService {
      * exactly the timeline's own {@code homeFeedAfter} contract.
      */
     public List<DiscoveredPost> recentPublicPosts(UUID viewer, int limit, java.time.Instant before) {
+        return recentPublicPosts(viewer, limit, before, null);
+    }
+
+    /**
+     * Newest public posts of the given {@code postTypes} only (e.g. {@code EMBEDDED} + {@code REEL}: the posts that
+     * carry a picture or a video, for Explore's grid). {@code null} or empty = every type, as above.
+     */
+    public List<DiscoveredPost> recentPublicPosts(UUID viewer, int limit, java.time.Instant before,
+                                                  java.util.Collection<String> postTypes) {
         if (limit <= 0) return List.of();
         try {
             Query filter = Query.of(q -> q.bool(b -> {
                 if (before != null) {
                     b.must(m -> m.range(r -> r.date(d -> d.field("createdAt").lt(before.toString()))));
+                }
+                if (postTypes != null && !postTypes.isEmpty()) {
+                    b.must(m -> m.bool(tb -> {
+                        for (String type : postTypes) {
+                            tb.should(s -> s.term(t -> t.field("postType").value(type).caseInsensitive(true)));
+                        }
+                        return tb.minimumShouldMatch("1");
+                    }));
                 }
                 return b
                     // visibility: PUBLIC, or absent (pre-visibility rows default public)

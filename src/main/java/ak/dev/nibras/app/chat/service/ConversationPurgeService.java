@@ -317,6 +317,12 @@ public class ConversationPurgeService {
      * win outright (we abort, storage was invisible to both members anyway) or
      * wait and observe the deletion. Returns whether the row was purged.
      */
+    /** BF1: optional (tests construct this service by hand). */
+    private ak.dev.nibras.app.chat.extras.GroupEventStore groupEvents;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGroupEvents(ak.dev.nibras.app.chat.extras.GroupEventStore groupEvents) { this.groupEvents = groupEvents; }
+
     @Transactional
     public boolean finalizePurge(UUID conversationId) {
         Conversation c = conversationRepo.lockById(conversationId).orElse(null);
@@ -330,6 +336,7 @@ public class ConversationPurgeService {
         pinRepo.deleteAllForConversation(conversationId);
         draftRepo.deleteAllForConversation(conversationId);
         scheduledRepo.deleteAllForConversation(conversationId);
+        if (groupEvents != null) groupEvents.deleteForConversation(conversationId);   // BF1: events + RSVPs (places are personal data)
         requestRepo.deleteAllForConversation(conversationId);
         inviteRepo.deleteAllForConversation(conversationId);
         memberRepo.deleteAllForConversation(conversationId);

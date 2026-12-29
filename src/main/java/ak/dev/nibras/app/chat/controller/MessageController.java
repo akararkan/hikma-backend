@@ -70,6 +70,16 @@ public class MessageController {
         return ResponseEntity.ok(messageQueryService.sync(id, requireId(user), after, Pages.clamp(limit)));
     }
 
+    /** Catch-up by number (docs/chat/BRIEF.md §15): messages numbered after {@code seq}, oldest first; repeat while hasMore. */
+    @GetMapping("/conversations/{id}/messages/after-seq")
+    public ResponseEntity<ak.dev.nibras.app.chat.dto.response.SeqSyncResponse> afterSeq(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "0") long seq,
+            @RequestParam(defaultValue = "100") int limit,
+            @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(messageQueryService.syncAfterSeq(id, requireId(user), seq, Pages.clamp(limit)));
+    }
+
     @GetMapping("/conversations/{id}/messages/search")
     public ResponseEntity<List<MessageResponse>> search(
             @PathVariable UUID id,
@@ -327,8 +337,9 @@ public class MessageController {
 
     @PostMapping("/conversations/{id}/messages/{messageId}/pin")
     public ResponseEntity<Void> pin(@PathVariable UUID id, @PathVariable long messageId,
+                                    @RequestParam(required = false) Integer expiryHours,
                                     @AuthenticationPrincipal User user) {
-        messageService.pinMessage(id, messageId, requireId(user));
+        messageService.pinMessage(id, messageId, requireId(user), expiryHours);
         return ResponseEntity.ok().build();
     }
 

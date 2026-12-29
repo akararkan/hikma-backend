@@ -1,0 +1,130 @@
+databaseChangeLog:
+  # Group chat v2 (docs/chat/CHAT_GROUPS.md). Everything is additive and idempotent: IF NOT EXISTS throughout, because
+  # some databases were created by Hibernate ddl-auto long ago and already carry a few of these columns.
+  # Message bodies stay in Cassandra; this changeset only holds membership, governance and audit state.
+  - changeSet:
+      id: 018-chat-groups
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              -- per-member extras: history floor (LAST_50 / OFF modes), mentions-only mute, mention badges
+              ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS history_from_message_id bigint NOT NULL DEFAULT 0;
+              ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS mentions_only boolean NOT NULL DEFAULT false;
+              ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS mention_count integer NOT NULL DEFAULT 0;
+              ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS first_mention_message_id bigint;
+              ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS quiet_left boolean NOT NULL DEFAULT false;
+              CREATE INDEX IF NOT EXISTS idx_cm_conv_status_joined ON conversation_members (conversation_id, status, joined_at);
+
+              -- invite links that need an admin's approval; pins that expire
+              ALTER TABLE conversation_invites ADD COLUMN IF NOT EXISTS requires_approval boolean NOT NULL DEFAULT false;
+              ALTER TABLE conversation_pins ADD COLUMN IF NOT EXISTS expires_at timestamp;
+
+              -- "Who can add me to groups": EVERYONE | FRIENDS | NOBODY (chat settings screen)
+              ALTER TABLE chat_user_settings ADD COLUMN IF NOT EXISTS who_can_add_me varchar(16) NOT NULL DEFAULT 'FRIENDS';
+
+              CREATE TABLE IF NOT EXISTS chat_group_bans (
+                conversation_id uuid NOT NULL,
+                user_id         uuid NOT NULL,
+                banned_by       uuid,
+                reason          varchar(200),
+                created_at      timestamp NOT NULL DEFAULT now(),
+                PRIMARY KEY (conversation_id, user_id)
+              );
+
+              CREATE TABLE IF NOT EXISTS chat_group_join_requests (
+                conversation_id uuid NOT NULL,
+                user_id         uuid NOT NULL,
+                status          varchar(16) NOT NULL DEFAULT 'PENDING',   -- PENDING | APPROVED | DECLINED | CANCELLED
+                invite_id       uuid,
+                created_at      timestamp NOT NULL DEFAULT now(),
+                decided_by      uuid,
+                decided_at      timestamp,
+                PRIMARY KEY (conversation_id, user_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_cgjr_pending ON chat_group_join_requests (conversation_id, status, created_at);
+
+              CREATE TABLE IF NOT EXISTS chat_group_invitations (
+                conversation_id uuid NOT NULL,
+                invitee_id      uuid NOT NULL,
+                inviter_id      uuid NOT NULL,
+                kind            varchar(16) NOT NULL DEFAULT 'INVITE',    -- INVITE (add-me setting blocked it) | REJOIN (left before)
+                status          varchar(16) NOT NULL DEFAULT 'PENDING',   -- PENDING | ACCEPTED | DECLINED | EXPIRED
+                created_at      timestamp NOT NULL DEFAULT now(),
+                expires_at      timestamp NOT NULL,
+                PRIMARY KEY (conversation_id, invitee_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_cgi_invitee ON chat_group_invitations (invitee_id, status);
+
+              -- Admin audit log: who changed what. NEVER holds message content. Retention job deletes rows after 90 days.
+              CREATE TABLE IF NOT EXISTS chat_group_audit (
+                id              bigserial PRIMARY KEY,
+                conversation_id uuid NOT NULL,
+                actor_id        uuid,
+                action          varchar(40) NOT NULL,
+                target_id       uuid,
+                details         jsonb,
+                created_at      timestamp NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_cga_conv_time ON chat_group_audit (conversation_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_cga_time ON chat_group_audit (created_at);
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              DROP TABLE IF EXISTS chat_group_audit;
+              DROP TABLE IF EXISTS chat_group_invitations;
+              DROP TABLE IF EXISTS chat_group_join_requests;
+              DROP TABLE IF EXISTS chat_group_bans;
+              ALTER TABLE chat_user_settings DROP COLUMN IF EXISTS who_can_add_me;
+              ALTER TABLE conversation_pins DROP COLUMN IF EXISTS expires_at;
+              ALTER TABLE conversation_members DROP COLUMN IF EXISTS quiet_left;
+              ALTER TABLE conversation_members DROP COLUMN IF EXISTS first_mention_message_id;
+              ALTER TABLE conversation_members DROP COLUMN IF EXISTS mention_count;
+              ALTER TABLE conversation_members DROP COLUMN IF EXISTS mentions_only;
+              ALTER TABLE conversation_members DROP COLUMN IF EXISTS history_from_message_id;
+  # 018 has already been applied on development databases and must never be edited: later additions are NEW changesets.
+  - changeSet:
+      id: 018b-chat-groups-extras
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              -- "Who can add me" lives in chat_user_preferences (chat settings); the column 018 added is redundant.
+              ALTER TABLE chat_user_settings DROP COLUMN IF EXISTS who_can_add_me;
+
+              -- Files of disappearing messages: Cassandra expires the row by TTL, so the stored objects are tracked
+              -- here and deleted by a sweeper at the same moment (spec §7.3 / §8 "also removes stored files").
+              CREATE TABLE IF NOT EXISTS chat_expiring_files (
+                id              bigserial PRIMARY KEY,
+                conversation_id uuid NOT NULL,
+                message_id      bigint NOT NULL,
+                storage_key     varchar(512) NOT NULL,
+                expires_at      timestamp NOT NULL,
+                created_at      timestamp NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_cef_expires ON chat_expiring_files (expires_at);
+              CREATE INDEX IF NOT EXISTS idx_cef_message ON chat_expiring_files (message_id);
+
+              -- Forwarding fan-out marker per source message is kept in Cassandra (message_counters.forwards).
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS chat_expiring_files;
+  - changeSet:
+      id: 018c-report-target-group
+      author: nibras
+      changes:
+        - sql:
+            sql: |
+              -- reports can now target a whole group (ReportTargetType.GROUP); the enum is enforced by the app.
+              ALTER TABLE reports DROP CONSTRAINT IF EXISTS reports_target_type_check;
+      rollback:
+        - sql:
+            sql: SELECT 1;

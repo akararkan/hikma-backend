@@ -32,6 +32,8 @@ public class JdbcConfig extends AbstractJdbcConfiguration {
 
     @Override
     protected List<?> userConverters() {
-        return new ArrayList<>(JsonbConverters.forTypes(JSONB_TYPES));
+        List<Object> converters = new ArrayList<>(JsonbConverters.forTypes(JSONB_TYPES));
+        converters.add(new RoleConverters());
+        return converters;
     }
 }

@@ -69,6 +69,28 @@ public final class AuthRequests {
      * can rotate the credential. The current password must be re-verified to
      * defend against session hijack scenarios.
      */
+    /** Step 1 of "forgot password": where to send the code. */
+    public record ForgotPasswordRequest(
+            @NotBlank(message = AuthMessages.VAL_EMAIL_REQUIRED)
+            @Email(message = AuthMessages.VAL_EMAIL_INVALID)
+            String email
+    ) {}
+
+    /** Step 2 of "forgot password": the code from the e-mail and the new password. */
+    public record ResetPasswordRequest(
+            @NotBlank(message = AuthMessages.VAL_EMAIL_REQUIRED)
+            @Email(message = AuthMessages.VAL_EMAIL_INVALID)
+            String email,
+
+            @NotBlank
+            @jakarta.validation.constraints.Pattern(regexp = "\\d{4,10}", message = "The code is the number from the e-mail.")
+            String code,
+
+            @NotBlank(message = AuthMessages.VAL_NEW_PASSWORD_REQUIRED)
+            @Size(min = 8, max = 128, message = AuthMessages.VAL_NEW_PASSWORD_SIZE)
+            String newPassword
+    ) {}
+
     public record ChangePasswordRequest(
             @NotBlank(message = AuthMessages.VAL_CURRENT_PASSWORD_REQUIRED)
             String currentPassword,

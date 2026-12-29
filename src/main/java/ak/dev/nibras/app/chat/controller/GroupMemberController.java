@@ -38,18 +38,21 @@ public class GroupMemberController {
     }
 
     @PostMapping("/{id}/members")
-    public ResponseEntity<Void> add(@PathVariable UUID id,
-                                    @Valid @RequestBody AddMembersRequest req,
-                                    @AuthenticationPrincipal User user) {
-        memberService.addMembers(id, requireId(user), req.getUserIds());
-        return ResponseEntity.ok().build();
+    public ResponseEntity<ak.dev.nibras.app.chat.group.GroupGovernanceService.AddResult> add(
+            @PathVariable UUID id,
+            @Valid @RequestBody AddMembersRequest req,
+            @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(memberService.addMembers(id, requireId(user), req.getUserIds()));
     }
 
     @DeleteMapping("/{id}/members/{userId}")
     public ResponseEntity<Void> remove(@PathVariable UUID id,
                                        @PathVariable UUID userId,
+                                       @RequestParam(defaultValue = "false") boolean ban,
+                                       @RequestParam(required = false) String reason,
                                        @AuthenticationPrincipal User user) {
-        memberService.removeMember(id, requireId(user), userId);
+        if (ban) memberService.removeAndBan(id, requireId(user), userId, reason);
+        else memberService.removeMember(id, requireId(user), userId);
         return ResponseEntity.noContent().build();
     }
 
@@ -72,8 +75,11 @@ public class GroupMemberController {
     }
 
     @PostMapping("/{id}/leave")
-    public ResponseEntity<Void> leave(@PathVariable UUID id, @AuthenticationPrincipal User user) {
-        memberService.leave(id, requireId(user));
+    public ResponseEntity<Void> leave(@PathVariable UUID id,
+                                      @RequestParam(defaultValue = "false") boolean quiet,
+                                      @RequestParam(required = false) UUID successorId,
+                                      @AuthenticationPrincipal User user) {
+        memberService.leaveWith(id, requireId(user), quiet, successorId);
         return ResponseEntity.noContent().build();
     }
 

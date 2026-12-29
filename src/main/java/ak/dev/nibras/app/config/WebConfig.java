@@ -9,7 +9,15 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * only one source of truth for allowed origins/methods/headers.
  */
 @Configuration
+@lombok.RequiredArgsConstructor
 public class WebConfig implements WebMvcConfigurer {
     // CORS is configured in SecurityConfig — do NOT add addCorsMappings here
     // to avoid conflicts with the Spring Security CORS filter.
+
+    private final ak.dev.nibras.app.settings.safety.sanction.PostingRestrictionGuard postingRestrictionGuard;
+
+    @Override
+    public void addInterceptors(org.springframework.web.servlet.config.annotation.InterceptorRegistry registry) {
+        registry.addInterceptor(postingRestrictionGuard).addPathPatterns("/api/v1/**");
+    }
 }

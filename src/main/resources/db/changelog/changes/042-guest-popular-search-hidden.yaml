@@ -1,0 +1,31 @@
+databaseChangeLog:
+  # Guest mode security review fix: "Popular people" must not list someone who hid themselves from search. guest_people_search already
+  # drops user_search_settings.hidden_from_search = true and search_people.searchable = false; guest_popular_users (041b) did not.
+  # Same columns and types as 041b, so CREATE OR REPLACE keeps the privileges of guest_reader. A person with no search_people row yet
+  # (not indexed so far) or no user_search_settings row is still listed, as before; only an explicit "hidden" or "not searchable" removes them.
+  # The order is untouched (rank_followers, then the live count and id in the API).
+  - changeSet:
+      id: 042-guest-popular-search-hidden
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE OR REPLACE VIEW guest_popular_users WITH (security_barrier = true) AS
+              SELECT u.id, u.username, u.display_name, u.avatar_url, u.avatar_thumb_url, u.verified, u.followers_count,
+                     COALESCE(st.followers_count, 0) AS rank_followers
+                FROM guest_users u
+                LEFT JOIN user_reach_stats st ON st.user_id = u.id
+                LEFT JOIN user_search_settings ss ON ss.user_id = u.id
+                LEFT JOIN search_people sp ON sp.user_id = u.id
+               WHERE COALESCE(ss.hidden_from_search, false) = false
+                 AND COALESCE(sp.searchable, true) = true;
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              CREATE OR REPLACE VIEW guest_popular_users WITH (security_barrier = true) AS
+              SELECT u.id, u.username, u.display_name, u.avatar_url, u.avatar_thumb_url, u.verified, u.followers_count,
+                     COALESCE(st.followers_count, 0) AS rank_followers
+                FROM guest_users u LEFT JOIN user_reach_stats st ON st.user_id = u.id;

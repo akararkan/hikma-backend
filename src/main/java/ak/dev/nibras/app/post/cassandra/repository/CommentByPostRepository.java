@@ -35,6 +35,22 @@ public interface CommentByPostRepository extends CassandraRepository<CommentByPo
     List<CommentByPostEntity> newestPage(@Param("postId") UUID postId,
                                          @Param("pageSize") int pageSize);
 
+    /** Oldest-first keyset on the full clustering key, so rows with the same time are neither skipped nor repeated. */
+    @Query("SELECT * FROM comments_by_post WHERE post_id = :postId " +
+           "AND (created_at, comment_id) > (:at, :id) LIMIT :pageSize")
+    List<CommentByPostEntity> afterKey(@Param("postId") UUID postId,
+                                       @Param("at") Instant at,
+                                       @Param("id") UUID id,
+                                       @Param("pageSize") int pageSize);
+
+    /** Newest-first keyset: the same tuple, read backwards (Cassandra reverses the clustering order). */
+    @Query("SELECT * FROM comments_by_post WHERE post_id = :postId " +
+           "AND (created_at, comment_id) < (:at, :id) ORDER BY created_at DESC, comment_id DESC LIMIT :pageSize")
+    List<CommentByPostEntity> beforeKey(@Param("postId") UUID postId,
+                                        @Param("at") Instant at,
+                                        @Param("id") UUID id,
+                                        @Param("pageSize") int pageSize);
+
     @Query("SELECT * FROM comments_by_post WHERE post_id = :postId " +
            "AND created_at > :cursor LIMIT :pageSize")
     List<CommentByPostEntity> nextPage(@Param("postId") UUID postId,

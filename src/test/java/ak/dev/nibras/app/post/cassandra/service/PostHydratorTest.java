@@ -40,13 +40,14 @@ class PostHydratorTest {
     @Mock private ReactionByPostRepository reactionRepo;
     @Mock private CommentReactionRepository commentReactionRepo;
     @Mock private SaveLookupRepository saveRepo;
+    @Mock private ak.dev.nibras.app.knowledge.service.KnowledgeVocabularyService vocabulary;
 
     private PostHydrator hydrator;
 
     @BeforeEach
     void setUp() {
         hydrator = new PostHydrator(
-                userRepo, variantHydrator, postByIdRepo, postCounterRepo, commentCounterRepo,
+                userRepo, vocabulary, variantHydrator, postByIdRepo, postCounterRepo, commentCounterRepo,
                 reactionRepo, commentReactionRepo, saveRepo);
     }
 

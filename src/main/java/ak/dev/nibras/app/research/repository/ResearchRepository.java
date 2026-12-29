@@ -41,6 +41,33 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
      */
     Page<Research> findByStatusAndDeletedAtIsNullOrderByPublishedAtDesc(ResearchStatus status, Pageable pageable);
 
+    String KEYSET_WHERE = """
+        WHERE r.status = 'PUBLISHED'
+          AND r.deleted_at IS NULL
+          AND r.researcher_id <> ALL(:blocked)
+          AND (CAST(:afterTime AS timestamp) IS NULL
+               OR (r.published_at, r.id) < (CAST(:afterTime AS timestamp), CAST(:afterId AS uuid)))
+        """;
+
+    /** Published papers after a keyset position, newest first (index {@code idx_research_feed_keyset}). */
+    @Query("SELECT r.* FROM researches r " + KEYSET_WHERE + " ORDER BY r.published_at DESC, r.id DESC LIMIT :limit")
+    List<Research> findPublishedKeyset(@Param("blocked") UUID[] blocked,
+                                       @Param("afterTime") LocalDateTime afterTime,
+                                       @Param("afterId") UUID afterId,
+                                       @Param("limit") int limit);
+
+    /** The same, restricted to papers filed under any of {@code topicIds}. */
+    @Query("SELECT r.* FROM researches r " + KEYSET_WHERE + """
+          AND EXISTS (SELECT 1 FROM research_topics rt WHERE rt.research_id = r.id AND rt.topic_id = ANY(:topicIds))
+        ORDER BY r.published_at DESC, r.id DESC
+        LIMIT :limit
+        """)
+    List<Research> findPublishedInTopicsKeyset(@Param("topicIds") Integer[] topicIds,
+                                               @Param("blocked") UUID[] blocked,
+                                               @Param("afterTime") LocalDateTime afterTime,
+                                               @Param("afterId") UUID afterId,
+                                               @Param("limit") int limit);
+
     /** Block-aware feed: hides researches whose author is in a block edge with the viewer. */
     default Page<Research> findFeedExcluding(ResearchStatus status, List<UUID> blockedIds, Pageable pageable) {
         UUID[] blocked = Sql.uuids(blockedIds);
@@ -258,7 +285,7 @@ public interface ResearchRepository extends JdbcRepo<Research, UUID> {
     String ADMIN_BROWSE_WHERE = """
         WHERE (CAST(:status AS text) IS NULL OR r.status = :status)
           AND (CAST(:researcherId AS uuid) IS NULL OR r.researcher_id = :researcherId)
-          AND (CAST(:ircId AS text) IS NULL OR r.irc_id = :ircId)
+          AND (CAST(:ircId AS text) IS NULL OR r.irc_id = :ircId OR r.legacy_irc_id = :ircId)
           AND (CAST(:q AS text) IS NULL OR LOWER(r.title) LIKE LOWER('%' || CAST(:q AS text) || '%'))
           AND r.deleted_at IS NULL
         """;

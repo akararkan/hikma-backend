@@ -1,0 +1,232 @@
+databaseChangeLog:
+  # Guest mode: what a person who is NOT signed in may read (docs/guest/BRIEF.md Appendix D, mapped to the real schema by
+  # docs/guest/DESIGN.md decisions A to F). ADDITIVE ONLY: it adds four columns to users, three projection tables, views and
+  # one NOLOGIN role. It never changes or drops what exists, and every statement can run twice.
+  #
+  #   · Posts, reels, comments and media live in Cassandra, so the database holds a PROJECTION of what a guest may see
+  #     (guest_post_state, guest_post_media_rows, guest_reel_rank), written by the Java GuestProjector (Phase 3). The views
+  #     join the projection with the LIVE owner rules (suspended, private, minor, switch, flagged), so an owner change hides
+  #     content on the next request without waiting for a job. A projected row never makes anything visible by itself.
+  #   · ONE definition of "public": the views guest_users, guest_posts, guest_post_media, guest_post_tags,
+  #     guest_reel_rank_v, guest_people_search and guest_popular_users. The guest API reads those and nothing else.
+  #   · Fail closed: every condition must be exactly the good value; a NULL anywhere hides the row.
+  #   · Existing accounts: guest_visible and search_indexable start true, so every PUBLIC account (no user_account_privacy
+  #     row, or is_private = false) becomes guest-visible when the feature flag is on (nibras.guest.enabled). Private accounts
+  #     stay private. Owners who already switched search indexing off (user_discoverability.indexable = false) keep it off.
+  #   · The role guest_reader is created NOLOGIN. The login the guest API uses is created by the owner and joined to it
+  #     (docs/guest/ROLE.md); no password or login role is created here. If the migration user may not create roles, the
+  #     role block is skipped with a warning and docs/guest/ROLE.md has the statements to run by hand.
+  # 039-guest-mode runs in one transaction. 039b-guest-indexes builds the index on users CONCURRENTLY (outside a transaction).
+
+  - changeSet:
+      id: 039-guest-mode
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              -- the two owner switches, the moderation flag and the one-time notice
+              ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS guest_visible        boolean     NOT NULL DEFAULT true,
+                ADD COLUMN IF NOT EXISTS search_indexable     boolean     NOT NULL DEFAULT true,
+                ADD COLUMN IF NOT EXISTS profile_flagged      boolean     NOT NULL DEFAULT false,
+                ADD COLUMN IF NOT EXISTS guest_notice_seen_at timestamptz;
+
+              -- people who already said "no search engines" (Settings > Discovery > indexable) keep that choice
+              UPDATE users SET search_indexable = false
+               WHERE search_indexable AND id IN (SELECT user_id FROM user_discoverability WHERE NOT indexable);
+
+              -- scholar_verifications is read by the app (verified badge) but older databases got it from Hibernate, not from
+              -- a change set. The verified column of guest_users needs it, so a fresh database gets the same table. Rollback keeps it.
+              CREATE TABLE IF NOT EXISTS scholar_verifications (
+                id            uuid         PRIMARY KEY,
+                user_id       uuid         NOT NULL,
+                status        varchar(20)  NOT NULL,
+                claimed_tier  varchar(30)  NOT NULL,
+                orcid_id      varchar(20),
+                affiliation   varchar(200),
+                evidence_urls text,
+                reviewer_note text,
+                reviewed_by   uuid,
+                reviewed_at   timestamp(6),
+                created_by    uuid,
+                updated_by    uuid,
+                created_at    timestamp(6) NOT NULL,
+                updated_at    timestamp(6) NOT NULL
+              );
+              CREATE INDEX IF NOT EXISTS idx_verification_user ON scholar_verifications (user_id);
+              CREATE INDEX IF NOT EXISTS idx_verification_status ON scholar_verifications (status);
+
+              -- ───────── the projection (written by GuestProjector; read only through the views) ─────────
+              -- noindex and age_restricted have NO default on purpose: the projector must say it, and a forgotten value fails loudly.
+              CREATE TABLE IF NOT EXISTS guest_post_state (
+                post_id        uuid        PRIMARY KEY,
+                author_id      uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind           text        NOT NULL CHECK (kind IN ('POST', 'REEL')),
+                caption        text,
+                language       text,
+                published_at   timestamptz,
+                expires_at     timestamptz,
+                like_count     integer     NOT NULL DEFAULT 0 CHECK (like_count >= 0),
+                comment_count  integer     NOT NULL DEFAULT 0 CHECK (comment_count >= 0),
+                noindex        boolean     NOT NULL,
+                age_restricted boolean     NOT NULL,
+                visible        boolean     NOT NULL DEFAULT false,
+                projected_at   timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS guest_post_state_author_idx ON guest_post_state (author_id, published_at DESC, post_id DESC)
+                WHERE visible;
+              CREATE INDEX IF NOT EXISTS guest_post_state_reels_idx ON guest_post_state (published_at DESC, post_id DESC)
+                WHERE visible AND kind = 'REEL';
+              CREATE INDEX IF NOT EXISTS guest_post_state_projected_idx ON guest_post_state (projected_at);
+
+              CREATE TABLE IF NOT EXISTS guest_post_media_rows (
+                post_id     uuid    NOT NULL REFERENCES guest_post_state(post_id) ON DELETE CASCADE,
+                position    integer NOT NULL CHECK (position >= 0),
+                kind        text    NOT NULL,
+                url         text    NOT NULL,
+                width       integer CHECK (width IS NULL OR width >= 0),
+                height      integer CHECK (height IS NULL OR height >= 0),
+                duration_ms integer CHECK (duration_ms IS NULL OR duration_ms >= 0),
+                PRIMARY KEY (post_id, position)
+              );
+
+              CREATE TABLE IF NOT EXISTS guest_reel_rank (
+                language    text             NOT NULL CHECK (language IN ('ckb', 'ar', 'kmr', 'en', 'all')),
+                post_id     uuid             NOT NULL REFERENCES guest_post_state(post_id) ON DELETE CASCADE,
+                rank        integer          NOT NULL CHECK (rank >= 0),
+                score       double precision NOT NULL,
+                computed_at timestamptz      NOT NULL DEFAULT now(),
+                PRIMARY KEY (language, post_id)
+              );
+              CREATE INDEX IF NOT EXISTS guest_reel_rank_page_idx ON guest_reel_rank (language, rank, post_id);
+
+              -- ───────── who a guest may see ─────────
+              -- Fail closed. Minors are hidden (decision D3): to change it, change age_group here and minorsVisibleToGuests in
+              -- GuestRules together. "Suspended" = the same test the suggestions code uses (disabled, locked, or suspended_until in the future;
+              -- suspended_until is a local timestamp). A user with no user_account_privacy row is public (legacy accounts).
+              -- The username must have the sign-up shape and be lower case (legacy mixed-case names are hidden), which also lets
+              -- the API look a profile up with "username = :x" and no lower(), so the filter can use the index through the barrier.
+              -- hidden_from_search is NOT tested here: it hides a person from search only (see guest_people_search).
+              -- search_indexable here = the new owner switch AND the old user_discoverability.indexable (no row = on).
+              CREATE OR REPLACE VIEW guest_users WITH (security_barrier = true) AS
+              SELECT u.id,
+                     u.username,
+                     COALESCE(NULLIF(btrim(p.display_name), ''), NULLIF(btrim(u.fname || ' ' || u.lname), ''), u.username) AS display_name,
+                     p.avatar_url,
+                     p.avatar_thumb_url,
+                     p.profile_bio AS bio,
+                     EXISTS (SELECT 1 FROM scholar_verifications v WHERE v.user_id = u.id AND v.status = 'APPROVED') AS verified,
+                     (SELECT count(*) FROM user_follows f WHERE f.following_id = u.id) AS followers_count,
+                     (SELECT count(*) FROM user_follows f WHERE f.follower_id = u.id) AS following_count,
+                     (u.search_indexable AND COALESCE(d.indexable, true)) AS search_indexable
+                FROM users u
+                JOIN user_profiles p ON p.user_id = u.id
+                LEFT JOIN user_account_privacy pr ON pr.user_id = u.id
+                LEFT JOIN user_discoverability d ON d.user_id = u.id
+               WHERE u.is_enabled = true AND u.is_account_non_locked = true AND u.deleted_at IS NULL
+                 AND (u.suspended_until IS NULL OR u.suspended_until <= localtimestamp)
+                 AND COALESCE(pr.is_private, false) = false
+                 AND u.guest_visible = true AND u.profile_flagged = false AND u.age_group = 'adult'
+                 AND u.username ~ '^[a-z0-9][a-z0-9._]{1,28}[a-z0-9]$' AND u.username !~ '[.][.]';
+
+              -- ───────── what a guest may see of a post or reel ─────────
+              -- visible is set by the projector (published, not deleted, moderation clean, audience everyone, media final and not held).
+              -- A post with no publish time fails the comparison (NULL is never true), so it stays hidden; so does one scheduled for later.
+              CREATE OR REPLACE VIEW guest_posts WITH (security_barrier = true) AS
+              SELECT s.post_id AS id, s.author_id, s.kind, s.caption, s.language, s.like_count, s.comment_count, s.published_at, s.projected_at,
+                     s.noindex, u.search_indexable AS owner_search_indexable,
+                     (u.search_indexable AND s.noindex = false) AS indexable
+                FROM guest_post_state s JOIN guest_users u ON u.id = s.author_id
+               WHERE s.visible = true AND s.age_restricted = false AND s.kind IN ('POST', 'REEL')
+                 AND s.published_at <= now() AND (s.expires_at IS NULL OR s.expires_at > now());
+
+              CREATE OR REPLACE VIEW guest_post_media WITH (security_barrier = true) AS
+              SELECT m.post_id, m.position, m.kind, m.url, m.width, m.height, m.duration_ms
+                FROM guest_post_media_rows m JOIN guest_posts p ON p.id = m.post_id;
+
+              CREATE OR REPLACE VIEW guest_post_tags WITH (security_barrier = true) AS
+              SELECT ct.content_id AS post_id, t.id AS tag_id, t.canonical_key, t.display_name, ct.position
+                FROM content_tags ct
+                JOIN tags t ON t.id = ct.tag_id AND t.status = 'ACTIVE'
+                JOIN guest_posts p ON p.id = ct.content_id AND p.kind = ct.content_type;
+
+              -- the reels order: only an ORDER. A row here never makes anything visible; a reel hidden a second ago is gone from the next page.
+              CREATE OR REPLACE VIEW guest_reel_rank_v WITH (security_barrier = true) AS
+              SELECT r.language, r.rank, r.score, r.post_id, p.author_id, r.computed_at
+                FROM guest_reel_rank r JOIN guest_posts p ON p.id = r.post_id AND p.kind = 'REEL';
+
+              -- people search for guests: search_people joined to the guest rules, minus people who hid themselves from search
+              CREATE OR REPLACE VIEW guest_people_search WITH (security_barrier = true) AS
+              SELECT u.id, u.username, u.display_name, u.avatar_url, u.avatar_thumb_url, u.verified, u.followers_count,
+                     sp.handle_key, sp.name_strict, sp.name_loose
+                FROM search_people sp
+                JOIN guest_users u ON u.id = sp.user_id
+                LEFT JOIN user_search_settings ss ON ss.user_id = sp.user_id
+               WHERE sp.searchable = true AND COALESCE(ss.hidden_from_search, false) = false;
+
+              -- popular people: the order comes from user_reach_stats (refreshed by SuggestionStatsJob), the shown count is the live one
+              CREATE OR REPLACE VIEW guest_popular_users WITH (security_barrier = true) AS
+              SELECT u.id, u.username, u.display_name, u.avatar_url, u.avatar_thumb_url, u.verified, u.followers_count, st.followers_count AS rank_followers
+                FROM guest_users u JOIN user_reach_stats st ON st.user_id = u.id;
+
+              -- ───────── the database role the guest API connects as: it can read the guest views and NOTHING else ─────────
+              DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'guest_reader') THEN
+                  CREATE ROLE guest_reader NOLOGIN;
+                END IF;
+                REVOKE ALL ON ALL TABLES IN SCHEMA public FROM guest_reader;
+                GRANT USAGE ON SCHEMA public TO guest_reader;
+                GRANT SELECT ON guest_users, guest_posts, guest_post_media, guest_post_tags, guest_reel_rank_v, guest_people_search, guest_popular_users TO guest_reader;
+              EXCEPTION WHEN insufficient_privilege THEN
+                RAISE WARNING 'guest_reader was not created or granted (no privilege): run docs/guest/ROLE.md by hand';
+              END $$;
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP VIEW IF EXISTS guest_popular_users;
+              DROP VIEW IF EXISTS guest_people_search;
+              DROP VIEW IF EXISTS guest_reel_rank_v;
+              DROP VIEW IF EXISTS guest_post_tags;
+              DROP VIEW IF EXISTS guest_post_media;
+              DROP VIEW IF EXISTS guest_posts;
+              DROP VIEW IF EXISTS guest_users;
+              DROP TABLE IF EXISTS guest_reel_rank;
+              DROP TABLE IF EXISTS guest_post_media_rows;
+              DROP TABLE IF EXISTS guest_post_state;
+              ALTER TABLE users
+                DROP COLUMN IF EXISTS guest_notice_seen_at, DROP COLUMN IF EXISTS profile_flagged,
+                DROP COLUMN IF EXISTS search_indexable, DROP COLUMN IF EXISTS guest_visible;
+              -- A role belongs to the whole cluster. It is dropped only when nothing else uses it: no member (the guest API login) and no
+              -- privilege left in another database. scholar_verifications is kept (the app reads it).
+              DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'guest_reader')
+                   AND NOT EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid WHERE r.rolname = 'guest_reader') THEN
+                  REVOKE ALL ON ALL TABLES IN SCHEMA public FROM guest_reader;
+                  REVOKE USAGE ON SCHEMA public FROM guest_reader;
+                  DROP ROLE guest_reader;
+                END IF;
+              EXCEPTION WHEN dependent_objects_still_exist OR insufficient_privilege THEN
+                RAISE NOTICE 'guest_reader is still used (another database, a login, or no privilege): left in place';
+              END $$;
+
+  - changeSet:
+      id: 039b-guest-indexes
+      author: nibras
+      runInTransaction: false
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE INDEX CONCURRENTLY IF NOT EXISTS users_guest_visible_idx ON users (id)
+                WHERE guest_visible = true AND profile_flagged = false AND age_group = 'adult' AND deleted_at IS NULL;
+      rollback:
+        - sql:
+            splitStatements: true
+            endDelimiter: ;
+            sql: |
+              DROP INDEX IF EXISTS users_guest_visible_idx

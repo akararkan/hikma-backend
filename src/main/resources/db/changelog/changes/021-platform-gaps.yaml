@@ -1,0 +1,120 @@
+databaseChangeLog:
+  # Platform gaps (docs/privacy/ACCOUNT_ERASURE.md, docs/media/VIDEO_COMPRESSION.md §captions, docs/search/TAG_SEARCH.md,
+  # docs/moderation/MODERATION_WORKFLOW.md §research/Q&A). Additive only; each changeset has a rollback.
+
+  # Account erasure: one row per (user, phase, step). The orchestrator claims rows atomically and retries failures.
+  - changeSet:
+      id: 021-account-erasure-steps
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS account_erasure_steps (
+                user_id       uuid        NOT NULL,
+                phase         varchar(16) NOT NULL,
+                step          varchar(64) NOT NULL,
+                status        varchar(16) NOT NULL DEFAULT 'PENDING',
+                attempts      integer     NOT NULL DEFAULT 0,
+                reason        varchar(64),
+                last_error    text,
+                requested_at  timestamptz NOT NULL DEFAULT now(),
+                updated_at    timestamptz NOT NULL DEFAULT now(),
+                done_at       timestamptz,
+                PRIMARY KEY (user_id, phase, step),
+                CONSTRAINT ck_account_erasure_phase CHECK (phase IN ('DEACTIVATE','ERASE')),
+                CONSTRAINT ck_account_erasure_status CHECK (status IN ('PENDING','RUNNING','RETRY','DONE','FAILED'))
+              );
+              CREATE INDEX IF NOT EXISTS idx_account_erasure_due ON account_erasure_steps (status, updated_at)
+                WHERE status IN ('PENDING','RUNNING','RETRY');
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS account_erasure_steps;
+
+  # Sensitive-query support cards: the OWNER's wording per language (empty by default; written with qualified advice).
+  - changeSet:
+      id: 021-search-support-cards
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS search_support_cards (
+                support_key  text        NOT NULL,
+                language     varchar(8)  NOT NULL,
+                title        text,
+                body         text,
+                link_url     text,
+                link_label   text,
+                updated_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (support_key, language),
+                CONSTRAINT ck_search_support_language CHECK (language IN ('en','ar','ckb','kmr'))
+              );
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS search_support_cards;
+
+  # Feed feedback on research papers and questions: the item id stays in post_id; this records which kind it was.
+  - changeSet:
+      id: 021-feed-feedback-content-type
+      author: nibras
+      changes:
+        - sql:
+            sql: ALTER TABLE feed_feedback ADD COLUMN IF NOT EXISTS content_type varchar(16) NOT NULL DEFAULT 'POST';
+      rollback:
+        - sql:
+            sql: ALTER TABLE feed_feedback DROP COLUMN IF EXISTS content_type;
+
+  # Research papers and Q&A answers held for their media (the post-style hold, ENFORCE only): one row per unapproved asset.
+  - changeSet:
+      id: 021-moderation-content-waits
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS moderation_content_waits (
+                entity_type  varchar(32) NOT NULL,
+                entity_ref   varchar(64) NOT NULL,
+                asset_id     uuid        NOT NULL,
+                created_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (entity_type, entity_ref, asset_id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_moderation_content_waits_asset ON moderation_content_waits (asset_id);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS moderation_content_waits;
+
+  # Video caption tracks (WebVTT, ckb/kmr/ar/en): uploaded, private, served through the video's visibility rules.
+  - changeSet:
+      id: 021-media-video-captions
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_video_captions (
+                video_id     uuid        NOT NULL REFERENCES media_videos (id) ON DELETE CASCADE,
+                language     varchar(8)  NOT NULL,
+                label        varchar(64),
+                storage_key  text        NOT NULL,
+                size_bytes   integer     NOT NULL,
+                source       varchar(16) NOT NULL DEFAULT 'UPLOAD',
+                created_by   uuid,
+                created_at   timestamptz NOT NULL DEFAULT now(),
+                updated_at   timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (video_id, language),
+                CONSTRAINT ck_media_video_captions_language CHECK (language IN ('ckb','kmr','ar','en')),
+                CONSTRAINT ck_media_video_captions_source CHECK (source IN ('UPLOAD','SERVICE'))
+              );
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_video_captions;

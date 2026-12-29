@@ -41,7 +41,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/research")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §6 matrix: moderation parts of research are MODERATOR RW
+@PreAuthorize("hasRole('ADMIN')")   // §6 matrix: moderation parts of research are MODERATOR RW
 public class AdminResearchController {
 
     private final ResearchRepository researchRepository;
@@ -143,9 +143,10 @@ public class AdminResearchController {
     @RequiresStepUp
     public ResponseEntity<Void> unpublish(@PathVariable UUID id,
                                           @RequestBody(required = false) ReasonBody body) {
+        String why = requiredReason(body);   // refuse BEFORE anything changes
         Research r = require(id);
         researchService.unpublish(id, r.getResearcher().getId());
-        record(r, "ADMIN_RESEARCH_UNPUBLISH", reason(body));
+        record(r, "ADMIN_RESEARCH_UNPUBLISH", why);
         notifyOwner(r, AdminContentMessages.NOTIF_RESEARCH_UNPUBLISHED_TITLE,
                 AdminContentMessages.NOTIF_RESEARCH_UNPUBLISHED_BODY
                         .formatted(r.getTitle(), suffix(body)));
@@ -156,9 +157,10 @@ public class AdminResearchController {
     @RequiresStepUp
     public ResponseEntity<Void> retract(@PathVariable UUID id,
                                         @RequestBody(required = false) ReasonBody body) {
+        String why = requiredReason(body);   // refuse BEFORE anything changes
         Research r = require(id);
         researchService.retract(id, r.getResearcher().getId());
-        record(r, "ADMIN_RESEARCH_RETRACT", reason(body));
+        record(r, "ADMIN_RESEARCH_RETRACT", why);
         notifyOwner(r, AdminContentMessages.NOTIF_RESEARCH_RETRACTED_TITLE,
                 AdminContentMessages.NOTIF_RESEARCH_RETRACTED_BODY
                         .formatted(r.getTitle(), suffix(body)));
@@ -169,10 +171,11 @@ public class AdminResearchController {
     @RequiresStepUp
     public ResponseEntity<Void> delete(@PathVariable UUID id,
                                        @RequestBody(required = false) ReasonBody body) {
+        String why = requiredReason(body);   // refuse BEFORE anything changes
         Research r = require(id);
         UUID ownerId = r.getResearcher().getId();
         String title = r.getTitle();
-        record(r, "ADMIN_RESEARCH_DELETE", reason(body));
+        record(r, "ADMIN_RESEARCH_DELETE", why);
         researchService.delete(id, ownerId);
         notifyUser(ownerId, AdminContentMessages.NOTIF_RESEARCH_REMOVED_TITLE,
                 AdminContentMessages.NOTIF_RESEARCH_REMOVED_BODY.formatted(title, suffix(body)));
@@ -262,6 +265,11 @@ public class AdminResearchController {
 
     private static String reason(ReasonBody body) {
         return body != null ? body.reason() : null;
+    }
+
+    /** Moderation is accountable: a takedown needs a reason (RBAC policy). */
+    private static String requiredReason(ReasonBody body) {
+        return ak.dev.nibras.app.common.security.ContentAccessPolicy.requireTakedownReason(reason(body));
     }
 
     private static String suffix(ReasonBody body) {

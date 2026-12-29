@@ -23,6 +23,13 @@ public interface ReelViewService {
     Page<ReelViewResponse> listMyWatched(UUID userId, Pageable pageable);
 
     /**
+     * Watch history by cursor, newest first, optionally limited to {@code [since, until)}. Each row carries the reel's
+     * summary when the viewer may still see it. {@code cursor} is the {@code nextCursor} of the previous page.
+     */
+    ReelViewResponse.CursorPage pageMyWatched(UUID userId, java.time.Instant since, java.time.Instant until,
+                                              String cursor, int limit);
+
+    /**
      * Post ids of the viewer's most recent watch sessions (newest first, up to
      * {@code limit} rows) — the "already seen" set behind badges such as the
      * Following tab's unwatched-reels count. One partition read, no paging.

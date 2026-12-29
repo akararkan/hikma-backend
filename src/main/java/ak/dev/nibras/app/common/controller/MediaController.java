@@ -36,6 +36,10 @@ public class MediaController {
     private final S3StorageService storageService;
     private final MediaSignedUrlService signedUrls;
     private final ak.dev.nibras.app.media.repository.MediaRenditionRepository renditionRepository;
+    /** Second-opinion moderation holds (inert unless nibras.moderation.shieldgemma is enabled in an enforcing mode). */
+    private final ak.dev.nibras.app.moderation.safety.MediaHoldService moderationHolds;
+    /** videos/{id}/… keys are served only while the exposure gate (moderation hold) allows the video. */
+    private final ak.dev.nibras.app.media.video.VideoExposureGate videoGate;
 
     private static final Map<String, String> EXT_TO_MIME = Map.ofEntries(
             Map.entry("jpg",  "image/jpeg"),
@@ -43,6 +47,7 @@ public class MediaController {
             Map.entry("png",  "image/png"),
             Map.entry("gif",  "image/gif"),
             Map.entry("webp", "image/webp"),
+            Map.entry("avif", "image/avif"),    // optimized-image pipeline (the worker also sets Content-Type; this is the fallback)
             Map.entry("svg",  "image/svg+xml"),
             Map.entry("mp4",  "video/mp4"),
             Map.entry("webm", "video/webm"),
@@ -79,7 +84,17 @@ public class MediaController {
 
         // Pre-moderation originals (intent-flow staging area) are never publicly
         // addressable — only produced renditions under media/ serve.
-        if (s3Key.startsWith("raw/")) {
+        // Caption tracks live under videos/{id}/captions/ but are private: read through the authorized captions endpoint only.
+        // Watermarked reel downloads (downloads/) are handed out only as short-lived presigned URLs.
+        if (s3Key.startsWith("raw/") || s3Key.startsWith("originals/") || s3Key.startsWith("chat-private/") || s3Key.startsWith("downloads/") || isCaptionKey(s3Key)) {
+            return ResponseEntity.notFound().build();
+        }
+
+        // Held / rejected (or still-unscanned required-surface) assets are not publicly reachable.
+        if (moderationHolds.isBlocked(s3Key)) {
+            return ResponseEntity.notFound().build();
+        }
+        if (isHeldVideo(s3Key)) {
             return ResponseEntity.notFound().build();
         }
 
@@ -138,6 +153,13 @@ public class MediaController {
         if (obj.etag() != null && !obj.etag().isBlank()) {
             headers.setETag(obj.etag());
         }
+        // Chat files (docs/chat/CHAT_MEDIA_LOCATION.md §4.4): never let a browser sniff a type, and never render
+        // markup-capable types inline from our origin — HTML/SVG/XML/JS are downloads only. A signed chat URL for
+        // a FILE attachment also carries dl=1, which forces a download whatever the type.
+        headers.set("X-Content-Type-Options", "nosniff");
+        if (forcesDownload(contentType) || "1".equals(request.getParameter("dl"))) {
+            headers.set(HttpHeaders.CONTENT_DISPOSITION, "attachment");
+        }
         // NOTE: CORS headers are emitted by the Spring Security CORS filter — do
         // NOT set Access-Control-Allow-Origin here (it produced a duplicate ACAO).
 
@@ -146,6 +168,17 @@ public class MediaController {
                 .headers(headers)
                 .cacheControl(cachePolicyFor(s3Key))
                 .body(new InputStreamResource(obj.inputStream()));
+    }
+
+    /** Content types a browser would execute or render as markup — served as a download, never inline. */
+    private static boolean forcesDownload(String contentType) {
+        if (contentType == null) return false;
+        String t = contentType.toLowerCase(java.util.Locale.ROOT);
+        int semi = t.indexOf(';');
+        if (semi >= 0) t = t.substring(0, semi).trim();
+        return t.equals("text/html") || t.equals("application/xhtml+xml") || t.equals("image/svg+xml")
+                || t.equals("text/xml") || t.equals("application/xml") || t.equals("text/javascript")
+                || t.equals("application/javascript") || t.equals("application/x-javascript");
     }
 
     /**
@@ -157,7 +190,9 @@ public class MediaController {
     public ResponseEntity<Void> headMedia(HttpServletRequest request) {
         String s3Key = request.getRequestURI().substring("/api/v1/media/".length());
         if (s3Key.isBlank() || s3Key.contains("..")) return ResponseEntity.badRequest().build();
-        if (s3Key.startsWith("raw/")) return ResponseEntity.notFound().build();
+        if (s3Key.startsWith("raw/") || s3Key.startsWith("originals/") || s3Key.startsWith("chat-private/") || s3Key.startsWith("downloads/") || isCaptionKey(s3Key)) return ResponseEntity.notFound().build();
+        if (moderationHolds.isBlocked(s3Key)) return ResponseEntity.notFound().build();
+        if (isHeldVideo(s3Key)) return ResponseEntity.notFound().build();
         if (signedUrls.protects(s3Key)
                 && !signedUrls.verify(s3Key, request.getParameter("exp"), request.getParameter("sig"))) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
@@ -237,11 +272,22 @@ public class MediaController {
      * policy (UUID-named, practically immutable, but no hard guarantee).
      * Signature-protected keys must never park in shared caches.
      */
+    /** {@code videos/{uuid}/…}: the video pipeline's files — hidden while its owner content is not publicly visible. */
+    private boolean isHeldVideo(String s3Key) {
+        java.util.UUID id = ak.dev.nibras.app.media.video.VideoKeys.videoIdOfKey(s3Key);
+        return id != null && !videoGate.isPublic(id);
+    }
+
     private CacheControl cachePolicyFor(String s3Key) {
         if (signedUrls.protects(s3Key)) {
             return CacheControl.noStore().cachePrivate();
         }
-        if (s3Key.startsWith("media/")) {
+        if (s3Key.startsWith("videos/") && s3Key.endsWith(".m3u8")) {
+            // playlists can gain variants when a later lane (or AV1 promotion) finishes: short cache; segments below are immutable
+            return CacheControl.maxAge(Duration.ofSeconds(60)).cachePublic();
+        }
+        // images/{id}/v{n}/… (optimized-image pipeline) is versioned and never rewritten: a new processingVersion writes a new path.
+        if (s3Key.startsWith("media/") || s3Key.startsWith("videos/") || s3Key.startsWith("images/")) {
             return CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable();
         }
         return CacheControl.maxAge(Duration.ofDays(7)).cachePublic();
@@ -255,5 +301,9 @@ public class MediaController {
         }
         return "application/octet-stream";
     }
-}
 
+    /** {@code videos/{id}/captions/…} — private caption tracks (VideoCaptionService). */
+    public static boolean isCaptionKey(String s3Key) {
+        return s3Key != null && s3Key.startsWith("videos/") && s3Key.contains("/captions/");
+    }
+}

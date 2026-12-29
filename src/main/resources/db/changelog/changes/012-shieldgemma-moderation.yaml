@@ -1,0 +1,93 @@
+databaseChangeLog:
+  # ───────────────────────────────────────────────────────────────────────────
+  # Second-opinion image safety layer (Nibras_ShieldGemma2_OpenNSFW2_Moderation_Prompt.md §8).
+  # Additive. The spec's illustrative `moderation_requests` table does not exist in this
+  # repository (moderation_cases is the human queue and is untouched); the per-asset state and
+  # the per-model scores therefore live in two new tables keyed by the media asset id.
+  # No row here ever holds media or extracted frames — scores, timestamps and decisions only.
+  # No FK to media_assets on purpose: the evidence of a rejection must outlive the deleted asset
+  # (retention is a sweeper setting, nibras.moderation.safety-retention-days).
+  # ───────────────────────────────────────────────────────────────────────────
+  - changeSet:
+      id: 012-media-moderation
+      author: nibras
+      comment: >
+        One row per scanned asset. state is PENDING | APPROVED | HELD | REJECTED. `enforcing` records
+        whether the mode at enrollment affected visibility (ESCALATION / FULL); rows created in SHADOW
+        are never enforced, so they cannot hide anything. hold_required = the surface stays hidden
+        while PENDING. revision is the optimistic-lock counter for admin label edits.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS media_moderation (
+                asset_id         uuid PRIMARY KEY,
+                owner_id         uuid,
+                surface          varchar(32) NOT NULL,
+                kind             varchar(16) NOT NULL,
+                mode             varchar(16) NOT NULL,
+                enforcing        boolean NOT NULL DEFAULT false,
+                hold_required    boolean NOT NULL DEFAULT false,
+                reported         boolean NOT NULL DEFAULT false,
+                state            varchar(16) NOT NULL DEFAULT 'PENDING',
+                first_model_score numeric(6,5),
+                execution_plan   jsonb,
+                fusion_version   integer,
+                fusion_result    jsonb,
+                models_agree     boolean,
+                categories       text[],
+                coverage         jsonb,
+                review_labels    text[],
+                case_id          uuid,
+                attempts         integer NOT NULL DEFAULT 0,
+                last_error       text,
+                revision         integer NOT NULL DEFAULT 1,
+                created_at       timestamptz NOT NULL DEFAULT now(),
+                updated_at       timestamptz NOT NULL DEFAULT now(),
+                scanned_at       timestamptz,
+                decided_at       timestamptz,
+                decided_by       varchar(64)
+              );
+              CREATE INDEX IF NOT EXISTS idx_media_moderation_state ON media_moderation (state, updated_at);
+              CREATE INDEX IF NOT EXISTS idx_media_moderation_agree ON media_moderation (models_agree) WHERE models_agree = false;
+              CREATE INDEX IF NOT EXISTS idx_media_moderation_surface ON media_moderation (surface, created_at DESC);
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS media_moderation
+
+  - changeSet:
+      id: 012-moderation-model-results
+      author: nibras
+      comment: >
+        One row per (model, category, frame). Every score is tied to the model revision and the
+        policy-text hash that produced it, so results stay interpretable after any upgrade and the
+        fusion can be re-evaluated from storage without a single model call.
+        content_sha256 + model_version + policy_hash is also the result-cache key.
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS moderation_model_results (
+                id             bigserial PRIMARY KEY,
+                asset_id       uuid NOT NULL,
+                model_name     varchar(64) NOT NULL,
+                model_version  varchar(128) NOT NULL,
+                policy_hash    varchar(80),
+                category       varchar(16) NOT NULL,
+                score          numeric(6,5) NOT NULL,
+                frame_t_ms     bigint,
+                content_sha256 char(64),
+                preprocessing  varchar(64),
+                duration_ms    integer,
+                created_at     timestamptz NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_mmr_asset ON moderation_model_results (asset_id, model_name, category);
+              CREATE INDEX IF NOT EXISTS idx_mmr_cache ON moderation_model_results (content_sha256, model_name, model_version, policy_hash)
+                WHERE frame_t_ms IS NULL;
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS moderation_model_results

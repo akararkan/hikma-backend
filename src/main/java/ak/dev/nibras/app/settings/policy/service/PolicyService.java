@@ -29,9 +29,19 @@ public class PolicyService {
     private final AboutProperties props;
     private final PolicyAcceptanceRepository repo;
 
-    public AppConfigResponse appConfig() {
+    /** Guest mode (public browsing without an account): set by Spring; absent in unit tests that build this service by hand. */
+    private ak.dev.nibras.app.guest.web.GuestFeatureGuard guestGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGuestGuard(ak.dev.nibras.app.guest.web.GuestFeatureGuard guestGuard) { this.guestGuard = guestGuard; }
+
+    public AppConfigResponse appConfig() { return appConfig(null); }
+
+    /** @param guestId the X-Guest-Id header (staged roll-out buckets by it), or null */
+    public AppConfigResponse appConfig(String guestId) {
         return new AppConfigResponse(props.getMinSupportedVersion(),
-                props.isForceUpdate(), props.getLatestVersion());
+                props.isForceUpdate(), props.getLatestVersion(),
+                guestGuard != null && guestGuard.allowed(guestId));
     }
 
     public PolicyDocResponse policyMeta(String keyRaw) {
@@ -39,13 +49,13 @@ public class PolicyService {
         return switch (key) {
             case "privacy" -> new PolicyDocResponse("privacy", props.getPrivacyPolicyVersion(),
                     props.getPrivacyPolicyVersion(), "Privacy Policy",
-                    "Summary: IRC collects the minimum data needed to run the platform, "
+                    "Summary: Nibras collects the minimum data needed to run the platform, "
                     + "hashes contacts before matching, strips media metadata, and lets you "
                     + "export or delete your data at any time. See the full policy on the web.");
             case "terms" -> new PolicyDocResponse("terms", props.getTermsVersion(),
                     props.getTermsVersion(), "Terms of Service",
                     "Summary: use the platform lawfully and respectfully; you own your content "
-                    + "and grant IRC a licence to display it; accounts may be restricted for "
+                    + "and grant Nibras a licence to display it; accounts may be restricted for "
                     + "guideline violations. See the full terms on the web.");
             case "guidelines" -> new PolicyDocResponse("guidelines", props.getGuidelinesVersion(),
                     props.getGuidelinesVersion(), "Community Guidelines",

@@ -29,7 +29,6 @@ import ak.dev.nibras.app.share.ShareLinkInfo;
 import ak.dev.nibras.app.user.entity.Notification;
 import ak.dev.nibras.app.user.entity.User;
 import ak.dev.nibras.app.user.enums.NotificationType;
-import ak.dev.nibras.app.user.enums.Role;
 import ak.dev.nibras.app.user.repository.UserBlockRepository;
 import ak.dev.nibras.app.user.repository.UserFollowRepository;
 import ak.dev.nibras.app.user.repository.UserRepository;
@@ -65,6 +64,7 @@ import java.util.stream.Collectors;
 public class ResearchServiceImpl implements ResearchService {
 
     private final ResearchRepository         researchRepo;
+    private final ak.dev.nibras.app.knowledge.topics.TopicLinks topicLinks;
     private final ResearchMediaRepository    mediaRepo;
     private final ResearchSourceRepository   sourceRepo;
     private final ResearchContributorRepository contributorRepo;
@@ -80,10 +80,14 @@ public class ResearchServiceImpl implements ResearchService {
 
     private final S3StorageService       s3;
     private final ak.dev.nibras.app.media.service.MediaIngestService mediaIngest;
+    /** ENFORCE: a paper whose media is not approved yet stays unpublished until it is (moderation workflow). */
+    private final ak.dev.nibras.app.moderation.workflow.ContentMediaGate contentMediaGate;
     private final VideoMetadataExtractor videoMetadataExtractor;
     private final ResearchMapper         mapper;
     private final IrcIdentifierService   ircIdentifierService;
     private final ResearchEventPublisher researchEventPublisher;
+    /** Feed v2: likes and comments on papers become friend-activity context (privacy-filtered at read time). */
+    private final ak.dev.nibras.app.feed.social.FeedSignals feedSignals;
     private final MentionService         mentionService;
     private final ak.dev.nibras.app.research.realtime.ResearchRealtimeBroadcaster researchRealtime;
     private final ak.dev.nibras.app.user.service.NotificationDispatcher notificationDispatcher;
@@ -142,15 +146,17 @@ public class ResearchServiceImpl implements ResearchService {
         if (req == null) throw new BadRequestException(ResearchMessages.NULL_REQUEST_BODY_MSG, ResearchMessages.NULL_REQUEST_BODY);
 
         User researcher = findResearcherOrThrow(researcherId);
+        // Checked before anything is written or uploaded.
+        List<Integer> topicIds = topicLinks.validate(req.topicIds());
 
         // S3 keys uploaded so far — used for rollback if anything fails mid-way
         List<String> uploadedS3Keys = new ArrayList<>();
 
         try {
-            // ── IRC identifiers ────────────────────────────────────────────
+            // ── Identifiers: the Nibras code (NIBRAS-XXXX-XXXX-XXXX) and the share token ──
             Long seqNum = researchRepo.nextIrcSequence();
 
-            String ircId      = ircIdentifierService.generateIrcId(seqNum);
+            String ircId      = ircIdentifierService.generateResearchCode(seqNum);
             String shareToken = ircIdentifierService.generateShareToken();
             String slug       = generateSlug(req.title());
 
@@ -188,6 +194,11 @@ public class ResearchServiceImpl implements ResearchService {
             // ── Tags ───────────────────────────────────────────────────────
             if (!CollectionUtils.isEmpty(req.tags())) {
                 saveTags(research, req.tags());
+            }
+
+            // ── Topics ─────────────────────────────────────────────────────
+            if (!CollectionUtils.isEmpty(topicIds)) {
+                fileUnderTopics(research, topicIds);
             }
 
             // ── Sources ────────────────────────────────────────────────────
@@ -310,10 +321,25 @@ public class ResearchServiceImpl implements ResearchService {
             @CacheEvict(value = "research-feed",    allEntries = true)
     })
     public ResearchResponse update(UUID researchId, UpdateResearchRequest req, UUID researcherId) {
+        // Same evictions on both entry points: the call below does not pass through the proxy.
+        return update(researchId, req, researcherId, null);
+    }
+
+    @Override
+    // trending-tags eviction removed — see create() for the rationale.
+    @Caching(evict = {
+            @CacheEvict(value = "research-by-id",   key = "#researchId"),
+            @CacheEvict(value = "research-by-slug", allEntries = true),
+            @CacheEvict(value = "research-feed",    allEntries = true)
+    })
+    public ResearchResponse update(UUID researchId, UpdateResearchRequest req, UUID researcherId,
+                                   Long expectedVersion) {
         if (researchId == null || req == null)
             throw new BadRequestException(ResearchMessages.INVALID_INPUT_RESEARCH_ID_AND_BODY_MSG, ResearchMessages.INVALID_INPUT);
 
         Research research = findResearchOwnedByOrThrow(researchId, researcherId);
+        ak.dev.nibras.app.common.web.Versions.require(expectedVersion, research.getVersion());
+        List<Integer> topicIds = topicLinks.validate(req.topicIds());
 
         // Capture pre-edit text so the mention delta scan only fires for
         // newly added @-handles.
@@ -330,6 +356,10 @@ public class ResearchServiceImpl implements ResearchService {
                 // a kept tag ran ahead of the DELETE of its old row. The diff
                 // path only touches actual changes.
                 syncTags(research, req.tags());
+            }
+
+            if (topicIds != null) {
+                fileUnderTopics(research, topicIds);
             }
 
             if (req.sources() != null) {
@@ -724,6 +754,20 @@ public class ResearchServiceImpl implements ResearchService {
             return mapper.toResponse(research, researcherId);
         }
 
+        // Media hold (moderation workflow, ENFORCE only): the text is clear, but a cover, promo video or attached file
+        // is still being checked (or under review). Held exactly like a text hold — DRAFT + PENDING, nothing fans out —
+        // and released through ResearchModerationApplier once every file is approved; rejected with a rejected file.
+        java.util.List<java.util.UUID> waitingMedia = contentMediaGate.unapprovedForResearch(research.getId(),
+                research.getCoverImageUrl(), research.getCoverImageS3Key(), research.getVideoPromoUrl(), research.getVideoPromoS3Key(),
+                research.getVideoPromoThumbnailUrl(), research.getVideoPromoThumbnailS3Key());
+        if (!waitingMedia.isEmpty()) {
+            research.setModerationStatus(ModerationStatus.PENDING);
+            researchRepo.save(research);
+            contentMediaGate.registerWaits(ModeratedEntityType.RESEARCH, research.getId(), waitingMedia);
+            log.info("[RESEARCH] publish of {} held until {} media file(s) are approved", researchId, waitingMedia.size());
+            return mapper.toResponse(researchRepo.findById(research.getId()).orElse(research), researcherId);
+        }
+
         research.setStatus(ResearchStatus.PUBLISHED);
         research.setPublishedAt(LocalDateTime.now());
         // Written now, so a DB-level constraint failure surfaces here, while the
@@ -775,6 +819,46 @@ public class ResearchServiceImpl implements ResearchService {
         catch (Exception e) { log.warn("[RESEARCH] ES index failed for {}: {}", research.getId(), e.getMessage()); }
 
         try { broadcastLifecycle(research, ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType.RESEARCH_PUBLISHED, researcherId); }
+        catch (Exception e) { log.warn("[RESEARCH] lifecycle broadcast failed for {}: {}", research.getId(), e.getMessage()); }
+    }
+
+    // ── BF3: media added to an ALREADY published paper (ENFORCE) ──────────────────────────────────────────────
+
+    /**
+     * A file attached after publication (cover, promo video, promo thumbnail, media file, source document) that is
+     * not approved yet holds the WHOLE paper — not only the file — exactly like a text edit that re-entered moderation:
+     * back to DRAFT + PENDING (publishedAt kept, so the citation date never moves), out of the catalog and the tag
+     * feed, caches dropped. ContentMediaGate releases it when every file is approved, through
+     * {@code ResearchModerationApplier}, which re-publishes with EDIT side effects only (no second mention / publish
+     * fan-out). A no-op unless the workflow is ENFORCING and the paper is public.
+     *
+     * @return whether the paper was held
+     */
+    boolean holdPublishedForNewMedia(Research research, Object... refs) {
+        if (research == null || !research.isPublished() || !contentMediaGate.enforcing()) return false;
+        java.util.List<java.util.UUID> waiting = contentMediaGate.unapproved(java.util.Arrays.asList(refs));
+        if (waiting.isEmpty()) return false;
+        research.setModerationStatus(ModerationStatus.PENDING);
+        research.setModerationDecidedAt(LocalDateTime.now());
+        research.setStatus(ResearchStatus.DRAFT);
+        researchRepo.save(research);
+        try { researchSearch.indexAsync(research); } catch (Exception e) { log.warn("[RESEARCH] de-index of held {} failed: {}", research.getId(), e.getMessage()); }
+        contentTagService.untag(research.getId());
+        contentMediaGate.registerWaits(ModeratedEntityType.RESEARCH, research.getId(), waiting);
+        log.info("[RESEARCH] published paper {} held until {} newly attached file(s) are approved", research.getId(), waiting.size());
+        return true;
+    }
+
+    /**
+     * Release of a paper that was ALREADY public before a media edit held it: the paper comes back exactly as an edit
+     * does — catalog, tag feed and an UPDATED lifecycle event — without the first-publication fan-out (no mention
+     * pings, no "published" event, no activity record), which already happened once.
+     */
+    public void republishAfterEditHold(Research research, UUID researcherId) {
+        indexTagsToCassandra(research);
+        try { researchSearch.indexAsync(research); }
+        catch (Exception e) { log.warn("[RESEARCH] ES index failed for {}: {}", research.getId(), e.getMessage()); }
+        try { broadcastLifecycle(research, ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType.RESEARCH_UPDATED, researcherId); }
         catch (Exception e) { log.warn("[RESEARCH] lifecycle broadcast failed for {}: {}", research.getId(), e.getMessage()); }
     }
 
@@ -947,6 +1031,8 @@ public class ResearchServiceImpl implements ResearchService {
             }
 
             researchRepo.save(research);
+            holdPublishedForNewMedia(research, research.getVideoPromoS3Key(), research.getVideoPromoUrl(),
+                    research.getVideoPromoThumbnailS3Key(), research.getVideoPromoThumbnailUrl());
             log.info("Video promo uploaded for research {} — duration={}s, hasThumbnail={}",
                     researchId, durationSeconds, thumbnail != null && !thumbnail.isEmpty());
             return mapper.toResponse(research, researcherId);
@@ -989,6 +1075,7 @@ public class ResearchServiceImpl implements ResearchService {
             research.setCoverImageS3Key(coverIngest.storageKey());
             research.setCoverImageUrl(coverIngest.url());
             researchRepo.save(research);
+            holdPublishedForNewMedia(research, coverIngest.assetId(), coverIngest.storageKey(), coverIngest.url());
             return mapper.toResponse(research, researcherId);
         } catch (AppException e) { throw e; }
         catch (Exception e) {
@@ -1033,7 +1120,9 @@ public class ResearchServiceImpl implements ResearchService {
                     .fileSize(file.getSize())
                     .displayOrder(displayOrder != null ? displayOrder : 0)
                     .caption(caption).altText(altText).build();
-            return mapper.toMediaResponse(mediaRepo.save(media));
+            var saved = mapper.toMediaResponse(mediaRepo.save(media));
+            holdPublishedForNewMedia(research, ingest.assetId(), ingest.storageKey(), ingest.url());
+            return saved;
         } catch (DataIntegrityViolationException e) {
             throw new BadRequestException(ResearchMessages.MEDIA_METADATA_ERROR_MSG, ResearchMessages.MEDIA_METADATA_ERROR);
         } catch (Exception e) {
@@ -1109,7 +1198,7 @@ public class ResearchServiceImpl implements ResearchService {
         validateFile(file, "document", Arrays.asList(
                 "application/pdf", "application/msword",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"));
-        findResearchOwnedByOrThrow(researchId, researcherId);
+        Research research = findResearchOwnedByOrThrow(researchId, researcherId);
         ResearchSource source = sourceRepo.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Source", "id", sourceId));
         if (!source.getResearchId().equals(researchId))
@@ -1126,7 +1215,9 @@ public class ResearchServiceImpl implements ResearchService {
             source.setMimeType(file.getContentType());
             source.setFileSize(file.getSize());
             source.setSourceType(SourceType.MEDIA_FILE);
-            return mapper.toSourceResponse(sourceRepo.save(source));
+            var saved = mapper.toSourceResponse(sourceRepo.save(source));
+            holdPublishedForNewMedia(research, ingest.assetId(), ingest.storageKey(), ingest.url());
+            return saved;
         } catch (AppException e) { throw e; }
         catch (Exception e) {
             throw new AppException(ResearchMessages.SOURCE_UPLOAD_ERROR_MSG, HttpStatus.INTERNAL_SERVER_ERROR, ResearchMessages.SOURCE_UPLOAD_ERROR);
@@ -1363,6 +1454,28 @@ public class ResearchServiceImpl implements ResearchService {
      * the counter instead of toggling, causing the "double-like then snaps back
      * to one" bug.
      */
+    @Override
+    @Transactional(readOnly = true)
+    public ak.dev.nibras.app.common.pagination.CursorSlice<ResearchSummaryResponse> getFeedCursor(
+            String cursor, Integer limit, UUID currentUserId) {
+        var after = ak.dev.nibras.app.common.pagination.Keyset.decode(cursor);
+        int size = ak.dev.nibras.app.common.pagination.Keyset.clamp(limit);
+        UUID[] blocked = ak.dev.nibras.app.common.jdbc.Sql.uuids(currentUserId == null
+                ? List.of() : socialGuard.findRelatedBlockedIds(currentUserId));
+        List<ak.dev.nibras.app.research.entity.Research> rows = researchRepo.findPublishedKeyset(
+                blocked, after == null ? null : after.time(), after == null ? null : after.id(), size + 1);
+        return ak.dev.nibras.app.common.pagination.CursorSlice.of(rows, size,
+                r -> new ak.dev.nibras.app.common.pagination.Keyset(r.getPublishedAt(), r.getId()),
+                page -> summarize(page, currentUserId));
+    }
+
+    @Override
+    public List<ResearchSummaryResponse> summarize(List<ak.dev.nibras.app.research.entity.Research> rows,
+                                                   UUID viewerId) {
+        if (rows.isEmpty()) return List.of();
+        return mapSummariesWithSaves(new org.springframework.data.domain.PageImpl<>(rows), viewerId).getContent();
+    }
+
     private Page<ResearchSummaryResponse> mapSummariesWithSaves(
             Page<ak.dev.nibras.app.research.entity.Research> page, UUID viewerId) {
         if (page.isEmpty()) {
@@ -1422,6 +1535,8 @@ public class ResearchServiceImpl implements ResearchService {
                     .reactionType(ReactionType.LIKE).build());
             researchRepo.adjustReactionCount(researchId, 1);
             researchEventPublisher.publishReacted(research, user, ReactionType.LIKE);
+            feedSignals.onEntity(userId, researchId, research.getResearcher() == null ? null : research.getResearcher().getId(),
+                    "RESEARCH", ak.dev.nibras.app.feed.core.ActionType.LIKE, null, false, null);
 
             broadcastCounters(researchId,
                     ak.dev.nibras.app.research.realtime.ResearchRealtimeEventType.REACTION_ADDED,
@@ -1617,6 +1732,9 @@ public class ResearchServiceImpl implements ResearchService {
         counterCache.set(ak.dev.nibras.app.common.cache.CounterCache.Kind.RESEARCH, researchId,
                 ak.dev.nibras.app.common.cache.CounterCache.F_COMMENTS, research.getCommentCount());
         researchEventPublisher.publishCommented(research, user, comment);
+        if (!comment.isHeldForModeration()) feedSignals.onEntity(user.getId(), research.getId(), research.getResearcher() == null ? null : research.getResearcher().getId(),
+                "RESEARCH", comment.getParentId() != null ? ak.dev.nibras.app.feed.core.ActionType.REPLY : ak.dev.nibras.app.feed.core.ActionType.COMMENT,
+                comment.getId(), false, null);
 
         // Realtime — broadcast on the research stream so every reader
         // sees the new comment + fresh comment count live.
@@ -1650,7 +1768,10 @@ public class ResearchServiceImpl implements ResearchService {
         evt.comment(mapper.toCommentResponse(comment, false, null));   // A1: patch row in place
         researchRealtime.broadcast(evt.build());
 
-        // @mentions in research comments — no @followers fan-out from comments.
+        // @mentions in research comments — no @followers fan-out from comments. The researcher has just been told
+        // through PUBLICATION_COMMENTED (publishCommented above), so a reply that starts with their "@name" must
+        // not tell them a second time as a mention.
+        UUID researcherId = research.getResearcher() == null ? null : research.getResearcher().getId();
         mentionService.scanAndPublish(
                 comment.getContent(),
                 MentionSource.RESEARCH_COMMENT,
@@ -1658,7 +1779,8 @@ public class ResearchServiceImpl implements ResearchService {
                 researchId,
                 user.getId(),
                 user.getUsername(),
-                /* allowFollowersToken */ false);
+                /* allowFollowersToken */ false,
+                researcherId == null ? java.util.Set.of() : java.util.Set.of(researcherId));
     }
 
     /**
@@ -1849,10 +1971,27 @@ public class ResearchServiceImpl implements ResearchService {
         // silently eat somebody else's comment from the total.
         boolean wasCounted = !comment.isHeldForModeration();
 
-        comment.setDeletedAt(LocalDateTime.now());
+        LocalDateTime deletedAt = LocalDateTime.now();
+        comment.setDeletedAt(deletedAt);
         comment.audit(AuditAction.DELETE, "Deleted comment");
         commentRepo.save(comment);
-        if (wasCounted) researchRepo.adjustCommentCount(researchId, -1);
+        // A top-level comment takes its replies with it. Threads list only live top-level rows and load the replies
+        // under them, so a reply whose parent is deleted can no longer be reached — but it was still in commentCount.
+        // Replies are flat (one level: addComment re-parents a reply-to-a-reply onto the top-level comment).
+        int repliesCounted = 0;
+        if (comment.getParentId() == null) {
+            List<ResearchComment> replies = commentRepo.findRepliesOf(new UUID[]{commentId}).stream()
+                    .filter(r -> r.getDeletedAt() == null).toList();
+            if (!replies.isEmpty()) {
+                UUID[] replyIds = replies.stream().map(ResearchComment::getId).toArray(UUID[]::new);
+                for (UUID replyId : replyIds) commentReactionRepo.deleteAllByCommentId(replyId);
+                commentRepo.softDeleteReplies(replyIds, deletedAt);
+                // Same rule as the parent: a reply still held by moderation was never counted.
+                repliesCounted = (int) replies.stream().filter(r -> !r.isHeldForModeration()).count();
+            }
+        }
+        int uncount = (wasCounted ? 1 : 0) + repliesCounted;
+        if (uncount > 0) researchRepo.adjustCommentCount(researchId, -uncount);
         // Refresh the research row + write through to Redis so the broadcast
         // and feed cards reflect the post-decrement commentCount.
         Research research = researchOf(comment);
@@ -1949,6 +2088,23 @@ public class ResearchServiceImpl implements ResearchService {
     @Override
     @Transactional(readOnly = true)
     public Page<CommentResponse> getComments(UUID researchId, Pageable pageable, UUID currentUserId) {
+        return getComments(researchId, pageable, currentUserId, null);
+    }
+
+    /** newest (default), oldest or relevant; null and blank mean newest. */
+    static String commentSort(String raw) {
+        String s = raw == null ? "" : raw.strip().toLowerCase(java.util.Locale.ROOT);
+        return switch (s) {
+            case "", "newest" -> "newest";
+            case "oldest", "relevant" -> s;
+            default -> throw new BadRequestException("sort must be relevant, newest or oldest.", "INVALID_PARAM");
+        };
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<CommentResponse> getComments(UUID researchId, Pageable pageable, UUID currentUserId, String sort) {
+        final String order = commentSort(sort);
         if (researchId == null) throw new BadRequestException(ResearchMessages.MISSING_RESEARCH_ID_MSG, ResearchMessages.MISSING_RESEARCH_ID);
 
         // Determine if the requester is the research owner — owners can view hidden comments
@@ -1962,9 +2118,17 @@ public class ResearchServiceImpl implements ResearchService {
         // The non-owner query carries the viewer so a held comment still renders
         // for whoever wrote it — hiding an author's own comment from them looks
         // like the platform ate it, which §5.1 explicitly rules out.
-        Page<ResearchComment> page = isResearchOwner
-                ? commentRepo.findByResearchIdAndParentIsNullAndDeletedAtIsNullOrderByCreatedAtDesc(researchId, pageable)
-                : commentRepo.findVisibleTopLevel(researchId, currentUserId, pageable);
+        Page<ResearchComment> page = switch (order) {
+            case "oldest" -> isResearchOwner
+                    ? commentRepo.findTopLevelOldest(researchId, pageable)
+                    : commentRepo.findVisibleTopLevelOldest(researchId, currentUserId, pageable);
+            case "relevant" -> isResearchOwner
+                    ? commentRepo.findTopLevelRelevant(researchId, pageable)
+                    : commentRepo.findVisibleTopLevelRelevant(researchId, currentUserId, pageable);
+            default -> isResearchOwner
+                    ? commentRepo.findByResearchIdAndParentIsNullAndDeletedAtIsNullOrderByCreatedAtDesc(researchId, pageable)
+                    : commentRepo.findVisibleTopLevel(researchId, currentUserId, pageable);
+        };
 
         final boolean canViewHidden = isResearchOwner;
 
@@ -2348,9 +2512,10 @@ public class ResearchServiceImpl implements ResearchService {
                 ResearchMessages.MISSING_MEDIA_ID_DOWNLOAD_MSG,
                 ResearchMessages.MISSING_MEDIA_ID);
 
-        Research research = findPublishedOrThrow(researchId);
-        if (!research.isDownloadsEnabled())
-            throw new BadRequestException(ResearchMessages.DOWNLOADS_DISABLED_MSG, ResearchMessages.DOWNLOADS_DISABLED);
+        /* Owner, 2026-12-27: "every pdf … must be read in the application, we don't have any restriction". Every file
+           of a published paper can be read and downloaded; the stored downloadsEnabled flag no longer refuses it (the
+           field stays on the wire, always true — see ResearchMapper). */
+        findPublishedOrThrow(researchId);
 
         ResearchMedia media = mediaRepo.findById(mediaId)
                 .orElseThrow(() -> new ResourceNotFoundException("Media", "id", mediaId));
@@ -2481,14 +2646,10 @@ public class ResearchServiceImpl implements ResearchService {
     //  PRIVATE HELPERS
     // ══════════════════════════════════════════════════════════════════════════
 
+    /** Research authoring: any member may publish research (no scholar / researcher account types). */
     private User findResearcherOrThrow(UUID userId) {
-        User user = userRepo.findById(userId)
+        return userRepo.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
-        if (user.getRole() != Role.SCHOLAR
-                && user.getRole() != Role.RESEARCHER
-                && user.getRole() != Role.ADMIN)
-            throw new ForbiddenException(ResearchMessages.ONLY_RESEARCHERS_MANAGE_MSG);
-        return user;
     }
 
     private User findUserOrThrow(UUID userId) {
@@ -2559,6 +2720,13 @@ public class ResearchServiceImpl implements ResearchService {
      * doesn't trip the {@code uq_research_tag (research_id, tag_name)} unique
      * constraint that wipe-and-reinsert kept colliding with.
      */
+    /** Replaces the paper's topics with already-validated ids and shows them on the object in hand. */
+    private void fileUnderTopics(Research research, List<Integer> topicIds) {
+        topicLinks.replace(ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.RESEARCH, research.getId(), topicIds);
+        research.setTopics(topicLinks.refsFor(ak.dev.nibras.app.knowledge.topics.TopicLinks.Kind.RESEARCH, List.of(research.getId()))
+                .getOrDefault(research.getId(), List.of()));
+    }
+
     private void syncTags(Research research, List<String> requestedTags) {
         java.util.LinkedHashSet<String> requested = requestedTags.stream()
                 .map(ResearchServiceImpl::normaliseTag)
@@ -2631,21 +2799,14 @@ public class ResearchServiceImpl implements ResearchService {
     }
 
     /**
-     * Loads a user and asserts they're eligible to appear as a contributor
-     * (RESEARCHER, SCHOLAR, or higher staff role). Throws otherwise.
+     * Loads a user and asserts they can appear as a contributor: any active member can (the OWNER chooses who
+     * to add; adding someone is the owner delegating, not a role privilege).
      */
     private User findContributorCandidateOrThrow(UUID userId) {
         User u = userRepo.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
         if (u.isDeleted())
             throw new BadRequestException(ResearchMessages.CONTRIBUTOR_DELETED_MSG, ResearchMessages.CONTRIBUTOR_DELETED);
-        Role r = u.getRole();
-        if (r != Role.RESEARCHER && r != Role.SCHOLAR
-                && r != Role.ADMIN) {
-            throw new BadRequestException(
-                    ResearchMessages.CONTRIBUTOR_NOT_ELIGIBLE_MSG.formatted(userId),
-                    ResearchMessages.CONTRIBUTOR_NOT_ELIGIBLE);
-        }
         return u;
     }
 

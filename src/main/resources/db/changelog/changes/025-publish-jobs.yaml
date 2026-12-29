@@ -1,0 +1,163 @@
+databaseChangeLog:
+  # Create flow: publish jobs, drafts, per-user create preferences, anonymous create analytics
+  # (docs/create/CREATE_FLOW.md). Additive only: new tables, nothing dropped or renamed. Each changeset has a rollback.
+  # Ids are UUID here (the spec's BIGINT user and target ids become uuid, like every other id in this codebase).
+
+  - changeSet:
+      id: 025-publish-jobs
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS publish_jobs (
+                id               uuid         PRIMARY KEY,
+                user_id          uuid         NOT NULL,
+                kind             varchar(24)  NOT NULL,
+                state            varchar(24)  NOT NULL,
+                resume_state     varchar(24),
+                idempotency_key  varchar(64)  NOT NULL,
+                progress_pct     smallint     NOT NULL DEFAULT 0,
+                phase_pct        smallint     NOT NULL DEFAULT 0,
+                phase            varchar(24),
+                paused_reason    varchar(24),
+                fail_code        varchar(48),
+                fail_hint        varchar(16),
+                reason_code      varchar(48),
+                target_kind      varchar(24),
+                target_id        uuid,
+                attempts         integer      NOT NULL DEFAULT 0,
+                next_attempt_at  timestamptz,
+                layout           jsonb,
+                payload          jsonb        NOT NULL DEFAULT '{}'::jsonb,
+                draft_id         uuid,
+                version          integer      NOT NULL DEFAULT 0,
+                created_at       timestamptz  NOT NULL DEFAULT now(),
+                updated_at       timestamptz  NOT NULL DEFAULT now(),
+                finished_at      timestamptz,
+                CONSTRAINT uq_publish_jobs_user_key UNIQUE (user_id, idempotency_key)
+              );
+              CREATE INDEX IF NOT EXISTS idx_publish_jobs_user_state ON publish_jobs (user_id, state);
+              CREATE INDEX IF NOT EXISTS idx_publish_jobs_user_created ON publish_jobs (user_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_publish_jobs_active ON publish_jobs (updated_at)
+                WHERE state NOT IN ('PUBLISHED','CANCELLED','REJECTED','FAILED_FINAL','DRAFT','PAUSED')
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS publish_jobs CASCADE
+
+  # The column that marks "this job's orphan uploads were deleted" came after 025-publish-jobs had already been applied in
+  # development, so it is its own changeset (an applied changeset is never edited).
+  - changeSet:
+      id: 025-publish-jobs-orphans-marker
+      author: nibras
+      changes:
+        - sql:
+            sql: ALTER TABLE publish_jobs ADD COLUMN IF NOT EXISTS orphans_cleaned_at timestamptz
+      rollback:
+        - sql:
+            sql: ALTER TABLE publish_jobs DROP COLUMN IF EXISTS orphans_cleaned_at
+
+  - changeSet:
+      id: 025-publish-job-items
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS publish_job_items (
+                id                 uuid         PRIMARY KEY,
+                job_id             uuid         NOT NULL REFERENCES publish_jobs(id) ON DELETE CASCADE,
+                position           smallint     NOT NULL,
+                media_kind         varchar(8)   NOT NULL,
+                bytes_total        bigint,
+                bytes_confirmed    bigint       NOT NULL DEFAULT 0,
+                state              varchar(24)  NOT NULL DEFAULT 'PENDING',
+                upload_id          varchar(64),
+                media_id           uuid,
+                image_id           uuid,
+                upload_session_id  uuid,
+                content_hash       varchar(64),
+                width              integer,
+                height             integer,
+                duration_ms        integer,
+                fit_mode           varchar(12)  NOT NULL DEFAULT 'FIT',
+                focal_x            numeric(4,3) NOT NULL DEFAULT 0.5,
+                focal_y            numeric(4,3) NOT NULL DEFAULT 0.5,
+                alt_text           varchar(1000),
+                compress_pct       smallint     NOT NULL DEFAULT 0,
+                fail_code          varchar(48),
+                CONSTRAINT uq_publish_job_items_pos UNIQUE (job_id, position)
+              );
+              CREATE INDEX IF NOT EXISTS idx_publish_job_items_job ON publish_job_items (job_id);
+              CREATE INDEX IF NOT EXISTS idx_publish_job_items_media ON publish_job_items (media_id) WHERE media_id IS NOT NULL
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS publish_job_items
+
+  - changeSet:
+      id: 025-post-drafts
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS post_drafts (
+                id          uuid         PRIMARY KEY,
+                user_id     uuid         NOT NULL,
+                kind        varchar(24)  NOT NULL,
+                data        jsonb        NOT NULL,
+                updated_at  timestamptz  NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_drafts_user ON post_drafts (user_id, updated_at DESC)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS post_drafts
+
+  - changeSet:
+      id: 025-create-preferences
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS user_create_preferences (
+                user_id                 uuid         PRIMARY KEY,
+                upload_wifi_only        boolean      NOT NULL DEFAULT false,
+                background_upload       boolean      NOT NULL DEFAULT true,
+                default_frame_mode      varchar(12)  NOT NULL DEFAULT 'FIRST',
+                allow_download_default  boolean      NOT NULL DEFAULT false,
+                updated_at              timestamptz  NOT NULL DEFAULT now()
+              )
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS user_create_preferences
+
+  # Anonymous aggregate of the client's create-flow events (spec section 10). No user id, no media content: just the
+  # event name and its small, validated properties, kept for a retention period (nibras.create.cleanup).
+  - changeSet:
+      id: 025-create-analytics
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: true
+            stripComments: true
+            endDelimiter: ;
+            sql: |
+              CREATE TABLE IF NOT EXISTS create_analytics_events (
+                id          bigserial    PRIMARY KEY,
+                name        varchar(40)  NOT NULL,
+                props       jsonb        NOT NULL DEFAULT '{}'::jsonb,
+                created_at  timestamptz  NOT NULL DEFAULT now()
+              );
+              CREATE INDEX IF NOT EXISTS idx_create_analytics_name_time ON create_analytics_events (name, created_at DESC)
+      rollback:
+        - sql:
+            sql: DROP TABLE IF EXISTS create_analytics_events

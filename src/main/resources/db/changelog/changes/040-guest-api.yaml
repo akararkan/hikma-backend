@@ -1,0 +1,36 @@
+databaseChangeLog:
+  # Guest mode Phase 3 (public API): the projected media rows also carry the poster frame and the adaptive (HLS) URL of a video,
+  # and the view guest_post_media exposes them. ADDITIVE ONLY: two nullable columns and the same view with two more columns at the END
+  # (CREATE OR REPLACE VIEW keeps the privileges of guest_reader). Safe to run twice.
+  - changeSet:
+      id: 040-guest-api
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              ALTER TABLE guest_post_media_rows
+                ADD COLUMN IF NOT EXISTS thumbnail_url text,
+                ADD COLUMN IF NOT EXISTS hls_url       text;
+
+              CREATE OR REPLACE VIEW guest_post_media WITH (security_barrier = true) AS
+              SELECT m.post_id, m.position, m.kind, m.url, m.width, m.height, m.duration_ms, m.thumbnail_url, m.hls_url
+                FROM guest_post_media_rows m JOIN guest_posts p ON p.id = m.post_id;
+
+              DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'guest_reader') THEN
+                  GRANT SELECT ON guest_post_media TO guest_reader;
+                END IF;
+              EXCEPTION WHEN insufficient_privilege THEN
+                RAISE NOTICE 'could not grant on guest_post_media: grant it to guest_reader by hand (docs/guest/ROLE.md)';
+              END $$;
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP VIEW IF EXISTS guest_post_media;
+              CREATE VIEW guest_post_media WITH (security_barrier = true) AS
+              SELECT m.post_id, m.position, m.kind, m.url, m.width, m.height, m.duration_ms
+                FROM guest_post_media_rows m JOIN guest_posts p ON p.id = m.post_id;
+              ALTER TABLE guest_post_media_rows DROP COLUMN IF EXISTS thumbnail_url, DROP COLUMN IF EXISTS hls_url;

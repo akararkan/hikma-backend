@@ -32,6 +32,8 @@ public class UserSocialServiceImpl implements UserSocialService {
     private final UserRepository            userRepository;
     private final UserFollowRepository      followRepository;
     private final UserBlockRepository       blockRepository;
+    /** CH1: ends live locations / removes chat files on account events (its own dependencies are lazy). */
+    private final ak.dev.nibras.app.chat.attachments.ChatMediaLifecycle chatMediaLifecycle;
     private final UserRestrictionRepository restrictionRepository;
     private final UserMapper                userMapper;
 
@@ -41,6 +43,8 @@ public class UserSocialServiceImpl implements UserSocialService {
     private final ak.dev.nibras.app.activity.service.UserActivityService userActivityService;
     private final ak.dev.nibras.app.user.search.service.UserSearchService userSearch;
     private final ak.dev.nibras.app.post.cassandra.service.FriendSuggestionService suggestionService;
+    /** Private accounts and follow requests (docs/privacy/PRIVATE_ACCOUNTS.md). */
+    private final ak.dev.nibras.app.user.privacy.AccountPrivacyService accountPrivacy;
 
     // ══════════════════════════════════════════════════════════════════════════
     //  FOLLOW
@@ -81,12 +85,22 @@ public class UserSocialServiceImpl implements UserSocialService {
                     avatarOf(target), buildStatus(me, targetId));
         }
 
+        // Private account: the follow becomes a pending request (idempotent). Nothing else happens until the
+        // owner approves — no follow row, no feed backfill, no follower notification.
+        if (accountPrivacy.isPrivate(targetId)) {
+            var outcome = accountPrivacy.request(me, targetId);
+            log.info("User [{}] requested to follow private account [{}] (new={})", me, targetId, outcome.created());
+            return SocialActionResponse.of("REQUESTED", target.getId(), target.getUsername(),
+                    avatarOf(target), buildStatus(me, targetId));
+        }
+
         User meUser = findActiveOrThrow(me);
         UserFollow follow = UserFollow.builder()
                 .id(fid)
                 .build();
         follow.audit(AuditAction.FOLLOW, "Followed user: " + target.getUsername());
         followRepository.insert(follow);
+        accountPrivacy.cancel(me, targetId);   // a stale request (account went public without auto-approve) is now moot
 
         userEventPublisher.publishFollowed(meUser, target);
 
@@ -126,6 +140,14 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         UserFollowId fid = new UserFollowId(me, targetId);
         if (!followRepository.existsById(fid)) {
+            // Not following, but a pending request to a private account is cancelled by the same button.
+            if (accountPrivacy.cancel(me, targetId)) {
+                User t = userRepository.findById(targetId).orElse(null);
+                log.info("User [{}] cancelled their follow request to [{}]", me, targetId);
+                return SocialActionResponse.of("REQUEST_CANCELLED", targetId,
+                        t != null ? t.getUsername() : null, t != null ? avatarOf(t) : null,
+                        buildStatus(me, targetId));
+            }
             log.warn("Unfollow failed — user [{}] is not following [{}]", me, targetId);
             throw new ResourceNotFoundException(UserMessages.NOT_FOLLOWING_MSG);
         }
@@ -171,6 +193,7 @@ public class UserSocialServiceImpl implements UserSocialService {
 
         // Remove all follow relationships between both users
         followRepository.deleteAllBetween(me, targetId);
+        accountPrivacy.onBlocked(me, targetId);   // and any pending follow request either way
         log.debug("Removed follow relationships between [{}] and [{}]", me, targetId);
 
         // Block supersedes restrict
@@ -187,6 +210,7 @@ public class UserSocialServiceImpl implements UserSocialService {
         blockRepository.insert(block);
 
         userEventPublisher.publishBlocked(me, targetId);
+        chatMediaLifecycle.onBlocked(me, targetId);   // CH1: live locations between the two end now
 
         log.info("User [{}] ({}) blocked user [{}] ({})",
                 me, meUser.getUsername(), targetId, target.getUsername());
@@ -292,6 +316,7 @@ public class UserSocialServiceImpl implements UserSocialService {
                 userId, pageable.getPageNumber(), pageable.getPageSize());
 
         findActiveOrThrow(userId);
+        guardPrivateLists(userId);
 
         Page<UserResponse> result = mapUsers(followRepository.findFollowers(userId, pageable),
                 uf -> uf.getId().getFollowerId());
@@ -306,6 +331,7 @@ public class UserSocialServiceImpl implements UserSocialService {
         log.debug("Fetching following list for user [{}]", userId);
 
         findActiveOrThrow(userId);
+        guardPrivateLists(userId);
 
         return mapUsers(followRepository.findFollowing(userId, pageable),
                 uf -> uf.getId().getFollowingId());
@@ -331,14 +357,7 @@ public class UserSocialServiceImpl implements UserSocialService {
     @Transactional(readOnly = true)
     public SocialStatusResponse getSocialStatus(UUID targetId) {
         UUID me = authenticatedUserId();
-        return new SocialStatusResponse(
-                followRepository.isFollowing(me, targetId),
-                blockRepository.isBlocking(me, targetId),
-                restrictionRepository.isRestricting(me, targetId),
-                blockRepository.isBlocking(targetId, me),
-                followRepository.countByFollowingId(targetId),
-                followRepository.countByFollowerId(targetId)
-        );
+        return buildStatus(me, targetId);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -375,16 +394,34 @@ public class UserSocialServiceImpl implements UserSocialService {
         return user.getProfile() != null ? user.getProfile().getAvatarUrl() : null;
     }
 
-    /** Builds the current SocialStatusResponse for (me → targetId) snapshot. */
+    /** Builds the current SocialStatusResponse for (me → targetId) snapshot, incl. the private-account fields. */
     private SocialStatusResponse buildStatus(UUID me, UUID targetId) {
+        boolean following = followRepository.isFollowing(me, targetId);
+        boolean blocking = blockRepository.isBlocking(me, targetId);
+        boolean blockedByThem = blockRepository.isBlocking(targetId, me);
+        var state = accountPrivacy.followState(me, targetId);
+        boolean priv = accountPrivacy.isPrivate(targetId);
+        boolean canView = !blocking && !blockedByThem && accountPrivacy.canSee(me, targetId);
         return new SocialStatusResponse(
-                followRepository.isFollowing(me, targetId),
-                blockRepository.isBlocking(me, targetId),
+                following,
+                blocking,
                 restrictionRepository.isRestricting(me, targetId),
-                blockRepository.isBlocking(targetId, me),
+                blockedByThem,
                 followRepository.countByFollowingId(targetId),
-                followRepository.countByFollowerId(targetId)
+                followRepository.countByFollowerId(targetId),
+                state == ak.dev.nibras.app.user.privacy.FollowState.REQUESTED,
+                state.name(),
+                priv,
+                canView
         );
+    }
+
+    /** Follower / following lists of a private account are for its owner and approved followers only. */
+    private void guardPrivateLists(UUID ownerId) {
+        UUID viewer = SecurityUtils.getCurrentUserId().orElse(null);
+        if (!accountPrivacy.canSee(viewer, ownerId)) {
+            throw ak.dev.nibras.app.user.privacy.PrivacyErrors.accountPrivate();
+        }
     }
 
     /**

@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS posts_by_id (
     media_urls      list<text>,    -- denormalized media S3 URLs (small list)
     media_types     list<text>,
     thumbnail_url   text,          -- server-generated poster frame for the first VIDEO media
+    layout_json     text,          -- create flow: layout + per-item fit/focal/alt (docs/create/CREATE_FLOW.md)
     created_at      timestamp,
     updated_at      timestamp
 );
@@ -224,6 +225,10 @@ CREATE TABLE IF NOT EXISTS stories_by_author (
     -- Automated text moderation (docs/moderation/). NULL = predates moderation
     -- or cleared; anything else hides the row from everyone but its author.
     moderation_status text,
+    fit_mode    text,              -- create flow display choices (docs/create/CREATE_FLOW.md section 7.2)
+    focal_x     double,
+    focal_y     double,
+    alt_text    text,
     PRIMARY KEY (author_id, created_at, story_id)
 ) WITH CLUSTERING ORDER BY (created_at DESC, story_id ASC)
   AND default_time_to_live = 86400;  -- 24h

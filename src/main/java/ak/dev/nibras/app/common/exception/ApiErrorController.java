@@ -32,12 +32,26 @@ import java.util.UUID;
 public class ApiErrorController implements ErrorController {
 
     @RequestMapping("/error")
-    public ResponseEntity<ApiErrorResponse> handleError(HttpServletRequest request) {
+    public ResponseEntity<?> handleError(HttpServletRequest request) {
         HttpStatus status = resolveStatus(request);
         String traceId = UUID.randomUUID().toString();
 
         Object originalPath = request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI);
         String path = originalPath != null ? originalPath.toString() : request.getRequestURI();
+
+        // Guest mode: a malformed public path (empty or encoded segment, rejected by the firewall or the container) answers the SAME 404 as a
+        // missing item, never a distinct 400, and the raw path is not logged.
+        if (path.startsWith(ak.dev.nibras.app.guest.web.GuestPublicFilter.PREFIX)
+                && (status == HttpStatus.BAD_REQUEST || status == HttpStatus.NOT_FOUND)) {
+            log.debug("[GUEST] container-level error on a public route: status={}", status.value());
+            org.springframework.http.HttpHeaders h = ak.dev.nibras.app.guest.web.GuestCachePolicy.notFoundHeaders(
+                    ak.dev.nibras.app.guest.web.GuestCachePolicy.hasCredentials(request));
+            // The CORS filter never ran for a path the firewall rejected: add the Vary tokens it writes, so the headers match a missing item's 404.
+            h.add(org.springframework.http.HttpHeaders.VARY, "Origin");
+            h.add(org.springframework.http.HttpHeaders.VARY, "Access-Control-Request-Method");
+            h.add(org.springframework.http.HttpHeaders.VARY, "Access-Control-Request-Headers");
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).headers(h).body(ak.dev.nibras.app.guest.web.GuestCachePolicy.NOT_FOUND_BODY);
+        }
 
         log.warn("[{}] Container-level error dispatch — status={} path={}",
                 traceId, status.value(), path);

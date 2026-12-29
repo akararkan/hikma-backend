@@ -54,5 +54,7 @@ public record ResearchSummaryResponse(
      * every other endpoint. Distinct from {@code publishedAt} (the paper's
      * own publish time).
      */
-    LocalDateTime savedAt
+    LocalDateTime savedAt,
+    /** Topics the paper is filed under (at most five). */
+    java.util.List<ak.dev.nibras.app.knowledge.topics.TopicRef> topics
 ) {}

@@ -33,6 +33,11 @@ import java.util.UUID;
 public class MediaImageModerationApplier implements ModerationApplier {
 
     private final MediaEventPublisher eventPublisher;
+    /** Keeps the second-opinion hold (media_moderation) in step with the human verdict. */
+    private final ak.dev.nibras.app.moderation.safety.SafetyReviewService safetyReview;
+    /** Quarantine workflow: a person's verdict on a workflow asset goes through its state machine (restrict, not delete). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.workflow.WorkflowDecisionService workflowDecisions;
 
     @Override
     public ModeratedEntityType supports() {
@@ -41,7 +46,13 @@ public class MediaImageModerationApplier implements ModerationApplier {
 
     @Override
     public void onApproved(ModerationCase moderationCase) {
-        // Already public — nothing to flip.
+        // Already public — nothing to flip. A second-opinion HOLD, if any, is lifted by this human decision.
+        UUID assetId = parseAssetId(moderationCase.getEntityRef());
+        if (assetId != null && workflowDecisions != null && workflowDecisions.handles(assetId)) {
+            workflowDecisions.onCaseDecision(assetId, true, moderationCase.getDecidedBy());
+            return;
+        }
+        if (assetId != null) safetyReview.onHumanDecision(assetId, true, moderationCase.getDecidedBy());
     }
 
     @Override
@@ -52,6 +63,12 @@ public class MediaImageModerationApplier implements ModerationApplier {
                     moderationCase.getId(), moderationCase.getEntityRef());
             return;
         }
+        if (workflowDecisions != null && workflowDecisions.handles(assetId)) {
+            // Restricted, not deleted: it stays private and appealable until the retention sweep purges it.
+            workflowDecisions.onCaseDecision(assetId, false, moderationCase.getDecidedBy());
+            return;
+        }
+        safetyReview.onHumanDecision(assetId, false, moderationCase.getDecidedBy());
         eventPublisher.publishDeleteAsset(assetId);
         log.info("[MODERATION-IMG] rejected image asset {} queued for deletion (case {})",
                 assetId, moderationCase.getId());

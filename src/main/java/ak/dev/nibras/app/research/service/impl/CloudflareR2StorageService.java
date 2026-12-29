@@ -185,6 +185,15 @@ public class CloudflareR2StorageService implements S3StorageService {
             if (e.statusCode() == 304) {
                 throw new NotModifiedException(ifNoneMatch);
             }
+            if (e.statusCode() == 404
+                    && ak.dev.nibras.app.moderation.workflow.QuarantineKeys.sealable(s3Key)) {
+                // The asset's objects may have been sealed under quarantine/ (moderation vault). The PROXY never reaches
+                // here for a held asset — MediaHoldService answers 404 first — so this only serves internal readers
+                // (the scanners) and an asset whose release is still in flight.
+                try {
+                    return getObject(ak.dev.nibras.app.moderation.workflow.QuarantineKeys.toSealed(s3Key), rangeHeader, ifNoneMatch);
+                } catch (AppException sealedMissing) { /* genuinely absent: fall through to the original 404 */ }
+            }
             log.error("Failed to get object from R2: {} ({})", s3Key, e.statusCode());
             throw new AppException(ResearchMessages.MEDIA_NOT_FOUND_MSG,
                     HttpStatus.NOT_FOUND, ResearchMessages.MEDIA_NOT_FOUND);
@@ -249,6 +258,17 @@ public class CloudflareR2StorageService implements S3StorageService {
         return s3Presigner.presignPutObject(presign).url().toString();
     }
 
+    @Override
+    public String presignPutExact(String s3Key, String contentType, long contentLength, int expiryMinutes) {
+        PutObjectRequest.Builder put = PutObjectRequest.builder().bucket(bucketName).key(s3Key).contentLength(contentLength);
+        if (contentType != null && !contentType.isBlank()) put.contentType(contentType);
+        var presign = software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofMinutes(expiryMinutes))
+                .putObjectRequest(put.build())
+                .build();
+        return s3Presigner.presignPutObject(presign).url().toString();
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     //  PUT BYTES  (worker-produced renditions — spec §20.4)
     // ══════════════════════════════════════════════════════════════════════════
@@ -298,6 +318,23 @@ public class CloudflareR2StorageService implements S3StorageService {
             log.error("putFile could not read local file '{}': {}", file, e.getMessage());
             throw new AppException(ResearchMessages.FILE_UPLOAD_ERROR_MSG,
                     HttpStatus.INTERNAL_SERVER_ERROR, ResearchMessages.FILE_UPLOAD_ERROR);
+        }
+    }
+
+    @Override
+    public boolean supportsObjectMove() { return true; }
+
+    @Override
+    public void copyObject(String srcKey, String dstKey) {
+        try {
+            s3Client.copyObject(software.amazon.awssdk.services.s3.model.CopyObjectRequest.builder()
+                    .sourceBucket(bucketName).sourceKey(srcKey)
+                    .destinationBucket(bucketName).destinationKey(dstKey)
+                    .metadataDirective(software.amazon.awssdk.services.s3.model.MetadataDirective.COPY)
+                    .build());
+        } catch (SdkClientException e) {
+            throw new AppException(ResearchMessages.STORAGE_UNAVAILABLE_MSG,
+                    HttpStatus.SERVICE_UNAVAILABLE, ResearchMessages.STORAGE_UNAVAILABLE);
         }
     }
 

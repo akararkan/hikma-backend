@@ -46,6 +46,34 @@ public class ReelViewController {
         return ResponseEntity.ok(reelViewService.listMyWatched(user.getId(), pageable));
     }
 
+    /**
+     * My watched reels by cursor, newest first. {@code since} / {@code until} are ISO-8601 instants (e.g.
+     * 2026-12-29T00:00:00Z) bounding the watch time: since inclusive, until exclusive. {@code cursor} is the previous
+     * page's {@code nextCursor}. Each row carries the reel's caption, still, video and author when the viewer may
+     * still see the reel; otherwise {@code available} is false and only the id is sent.
+     */
+    @GetMapping("/api/v1/users/me/reels/watched/page")
+    public ResponseEntity<ReelViewResponse.CursorPage> pageMyWatched(
+            @RequestParam(required = false) String since,
+            @RequestParam(required = false) String until,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "20") int limit,
+            @AuthenticationPrincipal User user) {
+        if (user == null) throw new UnauthorizedException(UserMessages.AUTHENTICATION_REQUIRED_MSG);
+        return ResponseEntity.ok(reelViewService.pageMyWatched(
+                user.getId(), instant("since", since), instant("until", until), cursor, limit));
+    }
+
+    private static java.time.Instant instant(String name, String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return java.time.Instant.parse(raw.strip());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new ak.dev.nibras.app.common.exception.AppException(name + " must be an ISO-8601 instant.",
+                    HttpStatus.BAD_REQUEST, "INVALID_PARAM");
+        }
+    }
+
     // Delete one watch entry
     @DeleteMapping("/api/v1/users/me/reels/watched/{reelViewId}")
     public ResponseEntity<Void> deleteOne(

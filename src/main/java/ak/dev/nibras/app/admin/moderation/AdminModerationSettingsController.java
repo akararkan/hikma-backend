@@ -54,7 +54,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin/moderation/settings")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN','MODERATOR')")   // §12.6: Content Admin may edit thresholds
+@PreAuthorize("hasRole('ADMIN')")   // §12.6: Content Admin may edit thresholds
 public class AdminModerationSettingsController {
 
     private final ModerationSettingsService settings;

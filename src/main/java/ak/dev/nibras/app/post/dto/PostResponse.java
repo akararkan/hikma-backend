@@ -50,5 +50,52 @@ public record PostResponse(
         /** When the viewer bookmarked this post. */
         Instant savedAt,
         /** Collection / folder name on the save row ({@code "Default"} when none was set). */
-        String  savedCollectionName
-) {}
+        String  savedCollectionName,
+        // ── Taxonomy ─────────────────────────────────────────────────────
+        /** Topic the post is filed under; {@code topic} carries its names (null if the topic is hidden). */
+        Integer topicId,
+        ak.dev.nibras.app.knowledge.topics.TopicRef topic,
+        // ── Create flow (docs/create/CREATE_FLOW.md section 7.1); null on posts created before it ─────
+        /** How the media is framed in the feed. */
+        PostLayoutDto layout,
+        // ── Creator's per-post choices (docs/create/CREATE_FLOW.md section 6.1) ─────────────────────────────────────────
+        /** Comments are turned off: existing ones stay readable, new ones are refused with COMMENTS_DISABLED. */
+        Boolean commentsOff,
+        /** The like count is hidden from everyone but the author ({@code reactionCount} is then 0; likes still work). */
+        Boolean likeCountHidden,
+        /** The creator allows downloads of this post's video. */
+        Boolean allowDownload,
+        // RBAC (docs/security/RBAC.md): what the VIEWER may do with this post
+        /** edit/delete = the author only; canModerate = a platform ADMIN (take down / restore, never an edit). */
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities
+) {
+    /** The shape before the capabilities were added (creator settings included). */
+    public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
+                        String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
+                        Double locationLng, UUID sharedPostId, String shareLink, List<String> mediaUrls, List<String> mediaTypes,
+                        String thumbnailUrl, List<PostMediaDto> media, long reactionCount, long commentCount, long viewCount,
+                        long saveCount, long shareCount, boolean likedByMe, boolean savedByMe, Instant createdAt, Instant updatedAt,
+                        Instant savedAt, String savedCollectionName, Integer topicId,
+                        ak.dev.nibras.app.knowledge.topics.TopicRef topic, PostLayoutDto layout, Boolean commentsOff,
+                        Boolean likeCountHidden, Boolean allowDownload) {
+        this(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, null);
+    }
+
+
+    /** The shape before the creator's settings were added. Keeps older construction sites source-compatible. */
+    public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
+                        String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
+                        Double locationLng, UUID sharedPostId, String shareLink, List<String> mediaUrls, List<String> mediaTypes,
+                        String thumbnailUrl, List<PostMediaDto> media, long reactionCount, long commentCount, long viewCount,
+                        long saveCount, long shareCount, boolean likedByMe, boolean savedByMe, Instant createdAt, Instant updatedAt,
+                        Instant savedAt, String savedCollectionName, Integer topicId,
+                        ak.dev.nibras.app.knowledge.topics.TopicRef topic, PostLayoutDto layout) {
+        this(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, null, null, null, null);
+    }
+}

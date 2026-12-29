@@ -13,6 +13,15 @@ import java.util.UUID;
 @Repository
 public interface StoryViewRepository extends CassandraRepository<StoryViewEntity, MapId> {
 
+    @Query("SELECT COUNT(*) FROM story_views_by_story WHERE story_id = :storyId")
+    long countFor(@Param("storyId") UUID storyId);
+
+    /** Next page of the viewer log: viewers before {@code before}, newest first. */
+    @Query("SELECT * FROM story_views_by_story WHERE story_id = :storyId AND viewed_at < :before LIMIT :pageSize")
+    List<StoryViewEntity> before(@Param("storyId") UUID storyId,
+                                 @Param("before") java.time.Instant before,
+                                 @Param("pageSize") int pageSize);
+
     @Query("SELECT * FROM story_views_by_story WHERE story_id = :storyId LIMIT :pageSize")
     List<StoryViewEntity> recent(@Param("storyId") UUID storyId,
                                  @Param("pageSize") int pageSize);

@@ -46,11 +46,13 @@ public class FlexApiDispatcher {
     private final Mediator mediator;
     private final ObjectMapper objectMapper;
     private final FlexRouteTable routes;
+    private final ak.dev.nibras.app.security.stepup.StepUpService stepUpService;
 
     public ResponseEntity<Object> dispatch(HttpServletRequest request) throws IOException {
         String pattern = (String) request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
         FlexRouteTable.Route route = routes.find(request.getMethod(), pattern);
         if (route == null) throw new IllegalStateException("No FlexAPI route for " + request.getMethod() + " " + pattern);
+        if (route.stepUp()) stepUpService.requireRecentStepUp(currentUserId());
 
         Object payload = objectMapper.convertValue(assemble(request, route), route.type());
 
@@ -87,11 +89,18 @@ public class FlexApiDispatcher {
         if (pathVars != null) pathVars.forEach(node::put);
 
         for (RecordComponent rc : route.type().getRecordComponents()) {
-            if (rc.isAnnotationPresent(CurrentUser.class)) {
-                node.put(rc.getName(), currentUserId().toString());
-            }
+            CurrentUser marker = rc.getAnnotation(CurrentUser.class);
+            if (marker == null) continue;
+            UUID id = marker.required() ? currentUserId() : optionalCurrentUserId();
+            if (id == null) node.putNull(rc.getName());
+            else node.put(rc.getName(), id.toString());
         }
         return node;
+    }
+
+    private static UUID optionalCurrentUserId() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof User user ? user.getId() : null;
     }
 
     private static UUID currentUserId() {

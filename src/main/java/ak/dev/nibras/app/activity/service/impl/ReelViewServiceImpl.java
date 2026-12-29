@@ -46,19 +46,49 @@ public class ReelViewServiceImpl implements ReelViewService {
     private final CassandraViewService        viewService;
     private final ak.dev.nibras.app.post.cassandra.service.AuthorAffinityService affinityService;
 
+    /*
+     * Your Activity v2 (docs/activity/ACTIVITY_API.md). Optional (setters) so the constructor shape stays; absent in
+     * slim contexts, where nothing is paused and nothing is teed.
+     */
+    private ak.dev.nibras.app.activity.v2.ActivitySettingsService historySettings;
+    private ak.dev.nibras.app.activity.v2.ActivityViewRecorder    viewRecorder;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHistorySettings(ak.dev.nibras.app.activity.v2.ActivitySettingsService historySettings) {
+        this.historySettings = historySettings;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setViewRecorder(ak.dev.nibras.app.activity.v2.ActivityViewRecorder viewRecorder) {
+        this.viewRecorder = viewRecorder;
+    }
+
+    /* Reel summaries for the history list. Optional for the same reason; absent = rows carry only the reel id. */
+    private ak.dev.nibras.app.activity.v2.ActivityContentResolver contentResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setContentResolver(ak.dev.nibras.app.activity.v2.ActivityContentResolver contentResolver) {
+        this.contentResolver = contentResolver;
+    }
+
     @Override
     public ReelViewResponse recordWatch(UUID userId, UUID postId, Integer watchedSeconds) {
+        // History paused: no watch-history row anywhere (this table, the activity log, the v2 view table). The
+        // public view counter and the affinity signal below still run: they are not the user's history.
+        boolean paused = historySettings != null && historySettings.isHistoryPaused(userId);
         ReelViewEntity row = ReelViewEntity.builder()
                 .userId(userId).createdAt(Instant.now())
                 .reelViewId(UUID.randomUUID())
                 .postId(postId).watchedSeconds(watchedSeconds)
                 .build();
-        reelRepo.save(row);
+        if (!paused) reelRepo.save(row);
 
         // Bump the post's unique-viewer counter (idempotent per (post,user)
         // within the dedupe window), then log the watch in activity history.
         viewService.recordView(postId, userId);
-        userActivityService.recordReelWatch(userId, postId, watchedSeconds);
+        userActivityService.recordReelWatch(userId, postId, watchedSeconds);   // pause-gated inside the log's write
+        // Tee into the de-duplicated v2 watch history (skips the viewer's own reel; best-effort).
+        if (!paused && viewRecorder != null) viewRecorder.recordReelWatch(userId, postId, watchedSeconds);
 
         // Watch-quality signal into the interest graph — the strongest
         // implicit signal short-form feeds train on. Best-effort: affinity
@@ -84,9 +114,53 @@ public class ReelViewServiceImpl implements ReelViewService {
 
     @Override
     public Page<ReelViewResponse> listMyWatched(UUID userId, Pageable pageable) {
-        List<ReelViewResponse> content = reelRepo.firstPage(userId, pageable.getPageSize())
-                .stream().map(mapper::toResponse).toList();
+        List<ReelViewResponse> content = withSummaries(userId, reelRepo.firstPage(userId, pageable.getPageSize()));
         return new PageImpl<>(content, pageable, content.size());
+    }
+
+    static final int MAX_PAGE = 50;
+    /** Upper bound when the caller gives none: Cassandra needs a value, and no watch is stamped in the future. */
+    private static final java.time.Duration AHEAD = java.time.Duration.ofDays(1);
+
+    @Override
+    public ReelViewResponse.CursorPage pageMyWatched(UUID userId, Instant since, Instant until, String cursor, int limit) {
+        int size = Math.max(1, Math.min(limit, MAX_PAGE));
+        Instant from = since == null ? Instant.EPOCH : since;
+        Instant before = until == null ? Instant.now().plus(AHEAD) : until;
+        Instant after = decodeCursor(cursor);
+        if (after != null && after.isBefore(before)) before = after;
+        if (!from.isBefore(before)) return new ReelViewResponse.CursorPage(List.of(), null);
+
+        List<ReelViewEntity> rows = reelRepo.range(userId, from, before, size + 1);
+        boolean more = rows.size() > size;
+        if (more) rows = rows.subList(0, size);
+        // created_at is the clustering key; the next page starts strictly below the last row shown.
+        String next = more ? String.valueOf(rows.get(rows.size() - 1).getCreatedAt().toEpochMilli()) : null;
+        return new ReelViewResponse.CursorPage(withSummaries(userId, rows), next);
+    }
+
+    static Instant decodeCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) return null;
+        try {
+            return Instant.ofEpochMilli(Long.parseLong(cursor.strip()));
+        } catch (RuntimeException e) {
+            throw new ak.dev.nibras.app.common.exception.AppException("cursor is not valid.",
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_PARAM");
+        }
+    }
+
+    /** Rows with the reel's summary where the viewer may still see it; a failed lookup leaves ids only (fail closed). */
+    private List<ReelViewResponse> withSummaries(UUID userId, List<ReelViewEntity> rows) {
+        java.util.Map<UUID, ReelViewResponse.ReelSummary> summaries = java.util.Map.of();
+        if (contentResolver != null && !rows.isEmpty()) {
+            try {
+                summaries = contentResolver.reelSummaries(userId, rows.stream().map(ReelViewEntity::getPostId).toList());
+            } catch (RuntimeException e) {
+                log.warn("[REEL] watch-history summaries failed for {} rows: {}", rows.size(), e.getClass().getSimpleName());
+            }
+        }
+        final java.util.Map<UUID, ReelViewResponse.ReelSummary> found = summaries;
+        return rows.stream().map(r -> mapper.toResponse(r, r.getPostId() == null ? null : found.get(r.getPostId()))).toList();
     }
 
     @Override

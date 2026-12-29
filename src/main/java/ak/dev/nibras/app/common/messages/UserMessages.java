@@ -136,12 +136,12 @@ public final class UserMessages {
     public static final String NOTIF_STRIKE_BODY            =
             "A moderation strike was recorded on your account: %s. Strikes expire automatically after 90 days.";
 
-    public static final String NOTIF_INVITE_SUBJECT             = "You have been invited to IRC";
-    public static final String NOTIF_INVITE_RESEND_SUBJECT      = "Your IRC invitation (reminder)";
+    public static final String NOTIF_INVITE_SUBJECT             = "You have been invited to Nibras";
+    public static final String NOTIF_INVITE_RESEND_SUBJECT      = "Your Nibras invitation (reminder)";
     public static final String NOTIF_INVITE_ADMIN_CREATED_INTRO =
             "An administrator created an account for you. Set your password to get started: ";
     public static final String NOTIF_INVITE_JOIN_INTRO          =
-            "You have been invited to join IRC. Create your account here: ";
+            "You have been invited to join Nibras. Create your account here: ";
 
     public static final String NOTIF_RESEARCH_PUBLISHED_TITLE = "New research published";
     public static final String NOTIF_RESEARCH_PUBLISHED_BODY  = "%s (@%s) published: \"%s\"";
@@ -152,8 +152,6 @@ public final class UserMessages {
     public static final String NOTIF_PUBLICATION_COMMENT_REACTED_TITLE = "Someone reacted to your comment";
     public static final String NOTIF_PUBLICATION_COMMENT_REACTED_BODY  =
             "%s (@%s) reacted to your comment on: \"%s\"";
-
-    public static final String NOTIF_QUESTION_NEW_SCHOLAR_TITLE  = "New question to answer";
     public static final String NOTIF_QUESTION_NEW_FOLLOWER_TITLE = "New question from %s";
     public static final String NOTIF_QUESTION_NEW_BODY           = "%s (@%s) asked: \"%s\"";
     public static final String NOTIF_QUESTION_ANSWERED_TITLE     = "Your question has an answer";
