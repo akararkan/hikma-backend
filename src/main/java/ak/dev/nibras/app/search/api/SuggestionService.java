@@ -44,8 +44,13 @@ public class SuggestionService {
         this.redis = redis; this.mapper = mapper;
     }
 
+    /** Text moderation v2: autocomplete for a LIMITED query is empty. Optional; absent = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.TextSearchGate textGate;
+
     public SearchDtos.SuggestResponse suggest(UUID viewer, String raw, Set<String> types, int limitIn) {
         long t0 = System.nanoTime();
+        if (textGate != null && textGate.limited(viewer, raw)) return new SearchDtos.SuggestResponse(raw == null ? "" : raw.strip(), List.of(), millis(t0));
         int limit = Math.max(1, Math.min(limitIn <= 0 ? props.getSuggest().getLimit() : limitIn, 20));
         String q = raw == null ? "" : raw.strip();
         if (q.length() > props.getLimits().getMaxQueryLength()) q = q.substring(0, props.getLimits().getMaxQueryLength());

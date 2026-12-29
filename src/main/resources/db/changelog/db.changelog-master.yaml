@@ -88,3 +88,11 @@ databaseChangeLog:
       file: db/changelog/changes/042-guest-popular-search-hidden.yaml
   - include:
       file: db/changelog/changes/043-app-version-policy.yaml
+  - include:
+      file: db/changelog/changes/044-text-moderation.yaml
+  - include:
+      file: db/changelog/changes/045-text-moderation-wave-a.yaml
+  - include:
+      file: db/changelog/changes/046-text-moderation-wave-b.yaml
+  - include:
+      file: db/changelog/changes/047-text-moderation-review-fixes.yaml

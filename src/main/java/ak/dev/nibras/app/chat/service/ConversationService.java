@@ -673,8 +673,7 @@ public class ConversationService {
                         .field("title", title)
                         .field("description", description));
         if (moderation.rejected()) {
-            throw new BadRequestException(ModerationMessages.CONTENT_REJECTED_MSG,
-                    ModerationMessages.CONTENT_REJECTED);
+            throw contentModeration.rejection(moderation);
         }
         if (moderation.held()) {
             throw new BadRequestException(ModerationMessages.CONTENT_UNDER_REVIEW_MSG,

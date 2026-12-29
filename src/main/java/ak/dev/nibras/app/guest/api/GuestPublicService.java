@@ -208,6 +208,7 @@ public class GuestPublicService {
                 if (Boolean.TRUE.equals(r.getDeleted()) || r.getDeleted() == null) continue;   // fail closed on an unknown flag
                 String m = r.getModerationStatus();
                 if (m != null && !m.isBlank() && !"APPROVED".equalsIgnoreCase(m)) continue;
+                if (Boolean.TRUE.equals(r.getLimited())) continue;                // text moderation v2: a limited comment is hidden from guests
                 String body = GuestText.body(r.getTextContent(), 2000);
                 if (body == null || body.isBlank()) continue;
                 out.add(new Comment(r.getCommentId().toString(), body, iso(r.getCreatedAt()), authorCard(a)));

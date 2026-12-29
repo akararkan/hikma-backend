@@ -98,6 +98,28 @@ public class ModerationNotifier {
                 ModerationMessages.NOTIF_CONTENT_APPROVED_BODY.formatted(label));
     }
 
+    /** The answer to an appeal of a text decision (generic wording, keys {@code mod.appealOverturned} / {@code mod.appealUpheld}). Never throws. */
+    public void notifyAppealAnswer(java.util.UUID userId, boolean overturned) {
+        if (userId == null) return;
+        try {
+            notificationService.sendSystemNotification(userId,
+                    overturned ? ModerationMessages.NOTIF_APPEAL_OVERTURNED_TITLE : ModerationMessages.NOTIF_APPEAL_UPHELD_TITLE,
+                    overturned ? ModerationMessages.NOTIF_APPEAL_OVERTURNED_BODY : ModerationMessages.NOTIF_APPEAL_UPHELD_BODY);
+        } catch (Exception ex) {
+            log.debug("[MODERATION] appeal notice skipped: {}", ex.getClass().getSimpleName());
+        }
+    }
+
+    /** A reviewer overturned a decision without an appeal (the author is told it is allowed). Never throws. */
+    public void notifyDecisionOverturned(java.util.UUID userId) {
+        if (userId == null) return;
+        try {
+            notificationService.sendSystemNotification(userId, ModerationMessages.NOTIF_DECISION_OVERTURNED_TITLE, ModerationMessages.NOTIF_DECISION_OVERTURNED_BODY);
+        } catch (Exception ex) {
+            log.debug("[MODERATION] overturn notice skipped: {}", ex.getClass().getSimpleName());
+        }
+    }
+
     /** Human-readable entity label, reused by the admin queue DTOs. */
     public static String label(ModeratedEntityType type) {
         return LABELS.getOrDefault(type, "content");

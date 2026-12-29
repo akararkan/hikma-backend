@@ -186,7 +186,8 @@ public class ChatMapper {
                 redacted ? null : parseLocation(e.getLocation()),
                 redacted ? null : parseContact(e.getContact()),
                 e.getSystemParams(),
-                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId));
+                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId))
+                .withLimited(!redacted && Boolean.TRUE.equals(e.getLimited()), viewerId != null && viewerId.equals(e.getSenderId()));
     }
 
     public MessageResponse toMessage(MessageByIdEntity e,
@@ -249,7 +250,8 @@ public class ChatMapper {
                 redacted ? null : parseLocation(e.getLocation()),
                 redacted ? null : parseContact(e.getContact()),
                 e.getSystemParams(),
-                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId));
+                redacted ? null : shareCard(e.getType(), e.getShare(), viewerId))
+                .withLimited(!redacted && Boolean.TRUE.equals(e.getLimited()), viewerId != null && viewerId.equals(e.getSenderId()));
     }
 
     /**
@@ -261,7 +263,8 @@ public class ChatMapper {
     public ReplyPreview toReplyPreview(MessageByIdEntity e) {
         if (e == null) return null;
         boolean deleted = Boolean.TRUE.equals(e.getDeleted());
-        boolean redacted = deleted || ChatModeration.held(e.getModerationStatus());
+        // a limited source message is quoted blank, like a held one: the snippet would carry its text into somebody else's timeline
+        boolean redacted = deleted || ChatModeration.held(e.getModerationStatus()) || Boolean.TRUE.equals(e.getLimited());
         return new ReplyPreview(
                 e.getMessageId(),
                 e.getSenderId(),

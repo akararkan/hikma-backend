@@ -11,6 +11,8 @@ public enum ChatRealtimeEventType {
     MESSAGE_NEW("message.new"),
     MESSAGE_EDITED("message.edited"),
     MESSAGE_DELETED("message.deleted"),
+    /** Text moderation v2: a late check limited a delivered message. Payload {conversationId, messageId, limited:true}, never any text. */
+    MESSAGE_UPDATED("message.updated"),
     MESSAGE_REACTION("message.reaction"),
     RECEIPT_READ("receipt.read"),
     RECEIPT_DELIVERED("receipt.delivered"),

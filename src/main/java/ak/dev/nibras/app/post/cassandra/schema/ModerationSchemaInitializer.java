@@ -51,6 +51,13 @@ public class ModerationSchemaInitializer {
         // Stories: no status column existed; visibility was the only gate.
         ensureColumn("stories_by_author", "moderation_status", "text");
         ensureColumn("story_lookup", "moderation_status", "text");
+
+        // Text moderation v2 (docs/moderation/PHASE3_BACKEND.md): the "limited" flag. Nullable boolean; NULL = not limited, which is every older row,
+        // so nothing is backfilled and old readers that do not know the column are unaffected.
+        ensureColumn("posts_by_id", "limited", "boolean");
+        ensureColumn("comments_by_post", "limited", "boolean");
+        ensureColumn("replies_by_comment", "limited", "boolean");
+        ensureColumn("comment_lookup", "limited", "boolean");
     }
 
     private void ensureColumn(String table, String column, String cqlType) {

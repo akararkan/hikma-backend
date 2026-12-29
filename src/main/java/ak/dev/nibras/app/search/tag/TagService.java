@@ -49,6 +49,9 @@ public class TagService {
     private final org.springframework.context.ApplicationEventPublisher events;
 
     private record BannedSnapshot(Set<String> keys, long loadedAt) { }
+    /** Text moderation v2 (optional): drops a tag that is on the word list. Absent or mode off = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.TextModerationService textMod;
     private final AtomicReference<BannedSnapshot> banned = new AtomicReference<>(new BannedSnapshot(Set.of(), 0));
 
     public TagService(NamedParameterJdbcTemplate jdbc, SearchProperties props,
@@ -141,6 +144,12 @@ public class TagService {
      */
     @Transactional
     public List<Assigned> assign(String contentType, UUID contentId, String caption) {
+        return assign(contentType, contentId, caption, null);
+    }
+
+    /** Text moderation v2: {@code authorId} (may be null) lets the tag surface's mode and rollout apply; a tag that is on the word list is dropped. */
+    @Transactional
+    public List<Assigned> assign(String contentType, UUID contentId, String caption, UUID authorId) {
         List<TagExtractor.ExtractedTag> extracted = TagExtractor.extract(caption, props.getTags().getMaxPerItem());
         jdbc.update("DELETE FROM content_tags WHERE content_type = :t AND content_id = :id", Map.of("t", contentType, "id", contentId));
         List<Assigned> out = new ArrayList<>();
@@ -149,6 +158,7 @@ public class TagService {
         for (TagExtractor.ExtractedTag e : extracted) {
             TextNormalizer.TagKeys k = new TextNormalizer.TagKeys(e.canonical(), e.loose(), e.display());
             if (isBanned(k)) { log.debug("[TAGS] banned tag dropped from {} {}", contentType, contentId); continue; }
+            if (textMod != null && !textMod.tagAllowed(authorId, "TAG_ASSIGN:" + contentType, contentId.toString(), e.display())) { continue; }
             TagRow t = resolveOrCreate(k);
             if (t.status() == Status.BANNED || !seen.add(t.id())) continue;
             position++;

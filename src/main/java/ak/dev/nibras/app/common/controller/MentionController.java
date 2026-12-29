@@ -40,6 +40,13 @@ public class MentionController {
     private final ak.dev.nibras.app.post.cassandra.repository.MentionByUserRepository mentionByUserRepo;
     private final ak.dev.nibras.app.user.repository.UserRepository userRepository;
 
+    /** Text moderation v2: a LIMITED mention query is answered empty and never stored. Optional; absent = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.TextSearchGate textGate;
+
+    /** For hand-wired tests. */
+    public void setTextGate(ak.dev.nibras.app.moderation.text.service.TextSearchGate gate) { this.textGate = gate; }
+
     /** A composer helper for signed-in people: 401 without a token (it is not part of the guest surface and applies no guest visibility rules). */
     @GetMapping("/suggest")
     public ResponseEntity<List<Suggestion>> suggest(
@@ -48,6 +55,8 @@ public class MentionController {
             @AuthenticationPrincipal User user) {
         if (user == null) return ResponseEntity.status(401).build();
         UUID viewerId = user.getId();
+        // text moderation v2 (search surface): a LIMITED query gets no suggestions and is not kept in the lookup history, like any other search box
+        if (textGate != null && textGate.limited(viewerId, q)) return ResponseEntity.ok(List.of());
         List<Suggestion> hits = suggestions.suggest(q, limit, viewerId);
         activityService.recordMentionLookup(viewerId, q, null, hits.size());
         return ResponseEntity.ok(hits);

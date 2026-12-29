@@ -1,0 +1,7 @@
+# Runtime of the text moderation model service. TO-PIN: exact versions after the first real run (Phase 2);
+# transformers must be 4.51 or newer (the guard model needs it).
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2.7,<3
+transformers>=4.51.0,<6
+torch>=2.4,<3

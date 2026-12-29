@@ -165,6 +165,9 @@ public class ChatCassandraSchemaInitializer {
             // carry the held/rejected flag so the read path and the applier agree.
             ensureColumn("messages_by_conversation", "moderation_status", "text");
             ensureColumn("message_by_id", "moderation_status", "text");
+            // Text moderation v2: the "limited" flag (nullable; NULL = not limited).
+            ensureColumn("messages_by_conversation", "limited", "boolean");
+            ensureColumn("message_by_id", "limited", "boolean");
             // NULL = predates moderation, and those rows were all delivered.
             ensureColumn("messages_by_conversation", "delivered", "boolean");
             ensureColumn("message_by_id", "delivered", "boolean");

@@ -19,6 +19,8 @@ import java.util.UUID;
 public class StrikeService {
 
     private final UserStrikeRepository repo;
+    /** Strikes of text moderation v2 (docs/moderation/): a read-through, so one count covers both kinds. */
+    private final ak.dev.nibras.app.moderation.text.store.StrikeStore textStrikes;
 
     /** Only the non-expired strikes a user currently carries. */
     @Transactional(readOnly = true)
@@ -30,7 +32,8 @@ public class StrikeService {
 
     @Transactional(readOnly = true)
     public long activeCount(UUID userId) {
-        return repo.countActive(userId, LocalDateTime.now());
+        // the report-based strikes plus the active strikes of text moderation v2 (pending and cancelled ones do not count)
+        return repo.countActive(userId, LocalDateTime.now()) + textStrikes.activeCount(userId, java.time.Instant.now());
     }
 
     /**

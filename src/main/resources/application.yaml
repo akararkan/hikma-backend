@@ -373,6 +373,34 @@ app:
     # immediately. Never in production. (Same spirit as app.security.permit-all.)
     enabled: ${MODERATION_ENABLED:true}
 
+    # ── Text moderation v2 (docs/moderation/DESIGN.md; bound by TextModProperties) ──────────────────────────────────────────────────────
+    # The mode of each surface (off | shadow | lexicon_only | enforce), the roll-out percent, the thresholds and the strike period are NOT here:
+    # they live in the table mod_text_config (migration 044) with an audit trail. Everything starts at mode off, so nothing changes for any
+    # user until a lead sets shadow. This block only says where the private model service is, how long to wait, and who may use the screens.
+    text:
+      enabled: ${MODERATION_TEXT_ENABLED:true}                    # master switch: false = v2 is off everywhere, the older pipeline runs as before
+      model-url: ${MODERATION_TEXT_MODEL_URL:http://localhost:8090}
+      internal-key: ${MODERATION_TEXT_INTERNAL_KEY:}              # X-Internal-Key; at least 32 random characters in production; never logged
+      connect-timeout-ms: 200
+      preflight-budget-ms: ${MODERATION_TEXT_PREFLIGHT_MS:700}    # check before posting, then fail open
+      chat-budget-ms: ${MODERATION_TEXT_CHAT_MS:400}              # chat send, then deliver and rescan
+      guard-budget-ms: ${MODERATION_TEXT_GUARD_MS:600}            # second opinion, once, no retry
+      support-card-enabled: ${MODERATION_TEXT_SUPPORT_CARD:false} # care card stays off until the owner supplies the support page
+      # Named allow-lists on top of ADMIN (usernames, emails or user ids, comma separated). Empty = every ADMIN. Never add a role for this.
+      leads: ${MODERATION_TEXT_LEADS:}
+      child-safety-reviewers: ${MODERATION_TEXT_CHILD_SAFETY_REVIEWERS:}
+      # reviewers: per language (ckb, kmr, ar, en, other, or * for all): a map here, or APP_MODERATION_TEXT_REVIEWERS_CKB=name1,name2 in the environment.
+      purge:
+        reviews: ${MODERATION_TEXT_PURGE_REVIEWS:true}            # delete expired text copies (at most 30 days, never a legal hold)
+        legacy-case-text: ${MODERATION_TEXT_PURGE_LEGACY:false}   # old moderation_case_fields.text: OFF until the owner and the lawyer decide
+      purge-legacy-case-text: ${MODERATION_TEXT_PURGE_LEGACY:false} # same switch as purge.legacy-case-text (either one turns it on)
+      legacy-case-text-retention-days: ${MODERATION_TEXT_LEGACY_DAYS:30}   # only used when the legacy purge is on
+      hash-key: ${MODERATION_TEXT_HASH_KEY:}                      # HMAC key of the 16-byte text hash; REQUIRED in prod (the server refuses to start without it); never logged
+      review-retention-days: 30                                   # text copies for reviewers: at most 30 days (the database refuses more), a legal hold is the only exception
+      decision-retention-days: ${MODERATION_TEXT_DECISION_DAYS:365} # decision rows carry no text; 0 keeps them for ever
+      rescan-enabled: ${MODERATION_TEXT_RESCAN:true}              # the lane that asks again for a score that was lost (model down or slow)
+
+
     # Fields with fewer words than this skip the model — the blocklist alone
     # screens them. Below ~4 words the v4 classifier emits noise, not signal
     # (unseen English words collapse to one constant score vector; short benign

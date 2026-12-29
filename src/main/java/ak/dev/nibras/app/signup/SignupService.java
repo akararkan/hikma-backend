@@ -55,6 +55,9 @@ public class SignupService {
     private final ApplicationEventPublisher events;
     private final MeterRegistry metrics;
     private final ak.dev.nibras.app.signup.rules.ContactRules.NumberParser numberParser;
+    /** Text moderation v2 (optional): checks the typed names before they are kept. Absent or mode off = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.ProfileTextGate textGate;
 
     // ── results ──────────────────────────────────────────────────────────────────────────────────────────────────
     public record Started(long resendAfterMs, String devCode) {}
@@ -175,6 +178,10 @@ public class SignupService {
         Result<SignupRules.Names> r = SignupRules.validateNames(first, last);
         if (!r.ok()) throw bad("SIGNUP_NAME_INVALID", "Please check your name.", Map.of("code", r.code()));
         SignupRules.Names n = r.value();
+        if (textGate != null) {
+            textGate.checkAnonymousName("display_name", id.toString(), n.first());
+            textGate.checkAnonymousName("display_name", id.toString(), n.last());
+        }
         List<Map<String, Object>> rows = jdbc.queryForList(SignupQueries.S2_SAVE_NAME, new MapSqlParameterSource()
                 .addValue("sid", id.toString()).addValue("first", n.first()).addValue("last", n.last() == null || n.last().isEmpty() ? null : n.last())
                 .addValue("idle", props.getSessionIdleMinutes()));
@@ -255,6 +262,7 @@ public class SignupService {
         String u = SignupRules.normalizeUsername(raw);
         Result<String> v = SignupRules.validateUsername(u);
         if (!v.ok()) throw bad("SIGNUP_USERNAME_INVALID", "That username can't be used.", Map.of("code", v.code()));
+        if (textGate != null) textGate.checkAnonymousName("username", id.toString(), u);
         jdbc.update(SignupQueries.C3A_RELEASE, Map.of("sid", id.toString(), "username", u));
         List<Map<String, Object>> held = jdbc.queryForList(SignupQueries.C3B_RESERVE, Map.of("sid", id.toString(), "username", u));
         if (held.isEmpty()) throw new AppException("That username isn't available.", HttpStatus.CONFLICT, "SIGNUP_USERNAME_UNAVAILABLE");

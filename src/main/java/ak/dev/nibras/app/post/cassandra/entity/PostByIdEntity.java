@@ -43,6 +43,8 @@ public class PostByIdEntity {
     @Column("topic_id")      private Integer topicId;
     /** Create-flow layout (docs/create/CREATE_FLOW.md section 7): JSON {layout{mode,frameMode,frameRatio,version}, items[{fitMode,focalX,focalY,altText}]}; null for posts created before it. */
     @Column("layout_json")   private String  layoutJson;
+    /** Text moderation v2 (docs/moderation/): the caption is "limited" (shown, but kept out of previews, search and guests). NULL = not limited (also every older row). */
+    @Column("limited")       private Boolean limited;
     @Column("created_at")    private Instant createdAt;
     @Column("updated_at")    private Instant updatedAt;
 }

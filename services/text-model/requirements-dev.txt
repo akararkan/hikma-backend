@@ -1,0 +1,4 @@
+# Tests of the service (stand-in models: no torch, no network). Versions the brief was tested with.
+fastapi==0.170.*
+httpx==0.29.*
+pytest==9.1.*

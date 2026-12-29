@@ -531,7 +531,8 @@ public class PostHydrator {
                 viewerId != null && commentReactionRepo.find(c.getCommentId(), viewerId).isPresent(),
                 c.getDeleted(),
                 c.getEdited(),
-                c.getCreatedAt());
+                c.getCreatedAt())
+                .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId()));
     }
 
     @Transactional(readOnly = true)
@@ -560,7 +561,8 @@ public class PostHydrator {
                     likedCommentSet.contains(c.getCommentId()),
                     c.getDeleted(),
                     c.getEdited(),
-                    c.getCreatedAt()));
+                    c.getCreatedAt())
+                    .withLimited(Boolean.TRUE.equals(c.getLimited()), viewerId != null && viewerId.equals(c.getAuthorId())));
         }
         return out;
     }
@@ -583,7 +585,8 @@ public class PostHydrator {
                 viewerId != null && commentReactionRepo.find(r.getReplyId(), viewerId).isPresent(),
                 r.getDeleted(),
                 r.getEdited(),
-                r.getCreatedAt());
+                r.getCreatedAt())
+                .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId()));
     }
 
     @Transactional(readOnly = true)
@@ -611,7 +614,8 @@ public class PostHydrator {
                     likedReplySet.contains(r.getReplyId()),
                     r.getDeleted(),
                     r.getEdited(),
-                    r.getCreatedAt()));
+                    r.getCreatedAt())
+                    .withLimited(Boolean.TRUE.equals(r.getLimited()), viewerId != null && viewerId.equals(r.getAuthorId())));
         }
         return out;
     }
@@ -677,7 +681,8 @@ public class PostHydrator {
                 layoutOf(p),
                 settings.commentsOff(), hideLikes, settings.allowDownload(),
                 ak.dev.nibras.app.common.security.ContentAccessPolicy.capabilities(
-                        ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), p.getAuthorId()));
+                        ak.dev.nibras.app.security.SecurityUtils.getCurrentUser().orElse(null), p.getAuthorId()))
+                .withLimited(Boolean.TRUE.equals(p.getLimited()), viewerId != null && viewerId.equals(p.getAuthorId()));
     }
 
     /** Create-flow layout (docs/create/CREATE_FLOW.md section 7.1); null for posts created before it. */
@@ -829,6 +834,8 @@ public class PostHydrator {
 
     /** Truncated preview of the freshest text; falls back when text is absent. */
     private static String livePreview(PostByIdEntity live, String snapshot) {
+        // text moderation v2: a limited caption never rides in a card preview (the full post answer carries it, marked limited)
+        if (live != null && Boolean.TRUE.equals(live.getLimited())) return null;
         if (live == null || live.getTextContent() == null) return snapshot;
         String t = live.getTextContent();
         return t.length() > 280 ? t.substring(0, 280) : t;

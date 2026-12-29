@@ -66,6 +66,11 @@ public class ApiErrorResponse {
     /** Correlation ID for log tracing */
     private String traceId;
 
+    /** Text moderation v2 (only on a refused text): the locale key of the message, the decision to appeal and whether it can be appealed. */
+    private String messageKey;
+    private String decisionId;
+    private Boolean appealable;
+
     /** v1 contract name of {@link #errorCode}; both are sent so existing clients keep working. */
     public String getCode() {
         return errorCode;

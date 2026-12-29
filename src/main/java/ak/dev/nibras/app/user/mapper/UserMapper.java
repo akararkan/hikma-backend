@@ -145,7 +145,8 @@ public class UserMapper {
             p.getAvatarUrl(),
             p.getAvatarThumbUrl(),
             p.getCoverImageUrl(),
-            p.getProfileBio(),
+            // text moderation v2: a LIMITED bio is shown to its owner only
+            Boolean.TRUE.equals(p.getBioLimited()) && !includePrivateFields ? null : p.getProfileBio(),
             p.getSelfDescriber(),
             p.getLocation(),
             p.getAcademicTitle(),
@@ -175,7 +176,8 @@ public class UserMapper {
                 .toList(),
             p.getAvatarMediaId() == null ? null : media.get(p.getAvatarMediaId()),
             p.getCoverMediaId() == null ? null : media.get(p.getCoverMediaId()),
-            accountPrivate(p.getUserId())
+            accountPrivate(p.getUserId()),
+            Boolean.TRUE.equals(p.getBioLimited()) && includePrivateFields ? Boolean.TRUE : null
         );
     }
 

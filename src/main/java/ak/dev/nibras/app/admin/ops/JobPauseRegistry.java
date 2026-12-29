@@ -42,6 +42,8 @@ public class JobPauseRegistry {
             // useful while the inference container is being rolled — but it also
             // means nothing leaves PENDING until it resumes.
             "moderation-sla-sweep", "moderation-training-poll",
+            // Text moderation v2 (docs/moderation/PHASE2_BACKEND.md): purge of expired text copies, nightly name recheck, nightly rescan sweep.
+            "modtext-purge", "modtext-name-recheck", "modtext-rescan-sweep",
             // Media pipeline: pausing stops stuck-PROCESSING republishes — useful
             // while ffmpeg or the broker is being serviced; assets just wait.
             "media-stuck-sweep");

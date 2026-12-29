@@ -74,6 +74,9 @@ public class AuthServiceImpl implements AuthService {
     private final ak.dev.nibras.app.security.twofa.TwoFaProperties twoFaProperties;
     private final ak.dev.nibras.app.security.email.EmailVerificationService emailVerificationService;
     private final ak.dev.nibras.app.signup.PhoneLoginResolver phoneLoginResolver;
+    /** Text moderation v2 (optional): checks the names of an old-style registration before the account exists. Absent or mode off = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.ProfileTextGate textGate;
 
     // ══════════════════════════════════════════════════════════════════════════
     //  REGISTER
@@ -84,6 +87,12 @@ public class AuthServiceImpl implements AuthService {
                                   HttpServletResponse response) {
         log.info("Registration attempt — email='{}', username='{}'",
                 request.email(), request.username());
+
+        if (textGate != null) {
+            textGate.checkAnonymousName("display_name", "register", request.fname());
+            textGate.checkAnonymousName("display_name", "register", request.lname());
+            textGate.checkAnonymousName("username", "register", request.username());
+        }
 
         // Shared provisioning path — identical mechanics for self-signup and
         // admin-create. Self-signup grants USER; ADMIN is only ever granted

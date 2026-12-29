@@ -36,6 +36,8 @@ public class ChatRealtimeEvent {
 
     // message.edited / message.deleted / message.reaction / receipt.delivered
     private Long messageId;
+    /** Text moderation v2 ({@code message.updated}): the message is now limited. Null otherwise. */
+    private Boolean limited;
     private String body;
     private Instant editedAt;
 

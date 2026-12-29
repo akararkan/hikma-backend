@@ -186,6 +186,8 @@ public class CassandraPostService {
                 // "PENDING_REVIEW" — already hidden by PostHydrator.isServable,
                 // the single-post 404 gate, and GlobalSearchService.DEAD_STATUSES.
                 .status(mediaHeld && !moderation.held() ? "PENDING_REVIEW" : moderation.postStatus())
+                // text moderation v2: a limited caption is shown as usual but kept out of previews, search and guests (null = not limited)
+                .limited(moderation.limited() ? Boolean.TRUE : null)
                 .visibility(cmd.visibility())
                 .textContent(cmd.textContent())
                 .audioTrackUrl(cmd.audioTrackUrl())
@@ -254,14 +256,15 @@ public class CassandraPostService {
             return canonical;
         }
 
-        publishSideEffects(canonical, preview, coverMedia);
+        // a limited caption is stored in no denormalised preview (feed rows, tag pages, profile grid)
+        publishSideEffects(canonical, moderation.limited() ? null : preview, coverMedia);
         return canonical;
     }
 
     /** The per-author and reel rows of a post, as idempotent upserts keyed on the post's own stored time. */
     private void repairFeedRows(PostByIdEntity c) {
         try {
-            String preview = preview(c.getTextContent());
+            String preview = Boolean.TRUE.equals(c.getLimited()) ? null : preview(c.getTextContent());
             String coverMedia = "REEL".equals(c.getPostType())
                     ? firstVideoUrl(c.getMediaUrls(), c.getMediaTypes())
                     : (c.getMediaUrls() == null || c.getMediaUrls().isEmpty() ? null : c.getMediaUrls().get(0));
@@ -311,8 +314,10 @@ public class CassandraPostService {
         //    in their /mentions inbox before realtime delivery completes.
         //    The postType is threaded through so the unified content_by_tag
         //    fan-out picks ContentType.REEL vs POST correctly.
+        //    Text moderation v2: a LIMITED caption puts nothing in tag pages and pings no mention (its text is
+        //    never quoted outside the post itself).
         hashtagService.indexEntitiesForPost(id, authorId, post.getPostType(),
-                                            post.getTextContent(), createdAt, coverMedia);
+                                            Boolean.TRUE.equals(post.getLimited()) ? null : post.getTextContent(), createdAt, coverMedia);
 
         // 7. a repost is a share of the ORIGINAL post: friends of the reposter see "X shared this"
         if (post.getSharedPostId() != null) {
@@ -457,6 +462,10 @@ public class CassandraPostService {
                             .field("body", existing.getTextContent())
                             .field("location", existing.getLocationName())
                             .field("audio_track", existing.getAudioTrackName()));
+            // an edit is checked again: the flag follows the new text (set when it is limited now, cleared when it no longer is)
+            boolean wasLimited = Boolean.TRUE.equals(existing.getLimited());
+            existing.setLimited(moderation.limited() ? Boolean.TRUE : null);
+            if (wasLimited != moderation.limited()) ak.dev.nibras.app.guest.events.GuestPurge.post(guestPurge, postId);
             if (moderation.held()) {
                 heldByEdit = true;
                 existing.setStatus(moderation.postStatus());
@@ -502,7 +511,7 @@ public class CassandraPostService {
                     .postId(postId)
                     .postType(existing.getPostType())
                     .visibility(existing.getVisibility())
-                    .textPreview(preview(existing.getTextContent()))
+                    .textPreview(Boolean.TRUE.equals(existing.getLimited()) ? null : preview(existing.getTextContent()))
                     .mediaUrl(existing.getMediaUrls() == null || existing.getMediaUrls().isEmpty()
                               ? null : existing.getMediaUrls().get(0))
                     .build());

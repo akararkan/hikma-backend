@@ -46,6 +46,14 @@ public interface ReplyByCommentRepository extends CassandraRepository<ReplyByCom
                              @Param("replyId") UUID replyId,
                              @Param("status") String status);
 
+    /** Text moderation v2: set or clear (null) the "limited" flag. */
+    @Query("UPDATE replies_by_comment SET limited = :limited " +
+           "WHERE parent_id = :parentId AND created_at = :createdAt AND reply_id = :replyId")
+    void setLimited(@Param("parentId") UUID parentId,
+                    @Param("createdAt") Instant createdAt,
+                    @Param("replyId") UUID replyId,
+                    @Param("limited") Boolean limited);
+
     /**
      * Hard delete the reply row. Same rationale as
      * {@link CommentByPostRepository#hardDelete}: a single row tombstone

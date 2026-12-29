@@ -56,6 +56,13 @@ public class UserServiceImpl implements UserService {
     void setHandleGuard(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.reels.viewer.HandleGuard g) {
         this.handleGuard = g;
     }
+    /** Text moderation v2 (optional): checks names and link labels BEFORE anything is saved. Absent or mode off = nothing changes. */
+    private ak.dev.nibras.app.moderation.text.service.ProfileTextGate textGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTextGate(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.moderation.text.service.ProfileTextGate g) {
+        this.textGate = g;
+    }
     private final ak.dev.nibras.app.user.search.service.UserSearchService userSearch;
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -122,6 +129,13 @@ public class UserServiceImpl implements UserService {
         UUID myId = authenticatedUserId();
         User user = findActiveOrThrow(myId);
 
+        // Text moderation v2: every changed name is checked BEFORE any is applied, so a refusal never half-saves (no-op while the surfaces are off).
+        if (textGate != null) {
+            if (req.fname() != null && !req.fname().equals(user.getFname())) textGate.check(myId, "display_name", "fname", req.fname());
+            if (req.lname() != null && !req.lname().equals(user.getLname())) textGate.check(myId, "display_name", "lname", req.lname());
+            if (req.username() != null && !req.username().equalsIgnoreCase(user.getUsername())) textGate.check(myId, "username", "username", req.username());
+        }
+
         int changes = 0;
         if (req.fname() != null) { user.setFname(req.fname()); changes++; }
         if (req.lname() != null) { user.setLname(req.lname()); changes++; }
@@ -155,6 +169,8 @@ public class UserServiceImpl implements UserService {
         UUID myId = authenticatedUserId();
         UserProfile profile = findProfileOrThrow(myId);
 
+        if (textGate != null) textGate.check(myId, "bio", "link_label", req.description());
+
         boolean urlExists = profile.getLinks().stream()
             .anyMatch(l -> l.getUrl().equalsIgnoreCase(req.url()));
         if (urlExists) throw new DuplicateResourceException("Link", "url", req.url());
@@ -187,7 +203,10 @@ public class UserServiceImpl implements UserService {
             .orElseThrow(() -> new ResourceNotFoundException("Link", "id", linkId));
 
         if (req.platform() != null)     link.setPlatform(req.platform());
-        if (req.description() != null)  link.setDescription(req.description());
+        if (req.description() != null)  {
+            if (textGate != null && !req.description().equals(link.getDescription())) textGate.check(authenticatedUserId(), "bio", "link_label", req.description());
+            link.setDescription(req.description());
+        }
         if (req.url() != null)          link.setUrl(req.url());
         if (req.isPublic() != null)     link.setPublic(req.isPublic());
         if (req.displayOrder() != null) link.setDisplayOrder(req.displayOrder());

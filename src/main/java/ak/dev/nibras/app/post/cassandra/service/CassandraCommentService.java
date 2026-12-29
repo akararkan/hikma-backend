@@ -135,6 +135,7 @@ public class CassandraCommentService {
                 .mediaUrl(mediaUrl).mediaType(mediaType)
                 .deleted(false).edited(false)
                 .moderationStatus(heldMarker(moderation))
+                .limited(limitedFlag(moderation))
                 .build();
         commentRepo.save(row);
 
@@ -142,6 +143,7 @@ public class CassandraCommentService {
                 .commentId(commentId).postId(postId).parentId(null)
                 .authorId(authorId).createdAt(now).reply(false)
                 .moderationStatus(heldMarker(moderation))
+                .limited(limitedFlag(moderation))
                 .build());
 
         // The counter is bumped even while held. It is a thread-size hint the
@@ -158,7 +160,7 @@ public class CassandraCommentService {
             log.debug("[COMMENT] {} held for moderation ({})", commentId, moderation.status());
             return row;
         }
-        publishComment(postId, commentId, null, authorId, text, mediaUrl, mediaType);
+        publishComment(postId, commentId, null, authorId, text, mediaUrl, mediaType, null, moderation.limited());
         return row;
     }
 
@@ -182,16 +184,25 @@ public class CassandraCommentService {
      */
     public void publishComment(UUID postId, UUID commentId, UUID parentId, UUID authorId,
                                String text, String mediaUrl, String mediaType, UUID replyToUserId) {
+        publishComment(postId, commentId, parentId, authorId, text, mediaUrl, mediaType, replyToUserId, false);
+    }
+
+    /**
+     * {@code limited}: text moderation v2 limited the text. It is delivered as usual, but the notification and push carry generic wording (never the
+     * text) and the realtime event is marked so a live client folds it.
+     */
+    public void publishComment(UUID postId, UUID commentId, UUID parentId, UUID authorId,
+                               String text, String mediaUrl, String mediaType, UUID replyToUserId, boolean limited) {
         Set<UUID> notified = Set.of();
         if (parentId == null) {
             broadcast(postId, commentId, null, authorId, text, mediaUrl, mediaType,
-                      PostRealtimeEventType.COMMENT_CREATED);
-            notifyPostCommented(postId, commentId, authorId, text);
+                      PostRealtimeEventType.COMMENT_CREATED, limited);
+            notifyPostCommented(postId, commentId, authorId, limited ? null : text);
         } else {
             broadcast(postId, commentId, parentId, authorId, text, mediaUrl, null,
-                      PostRealtimeEventType.REPLY_CREATED);
+                      PostRealtimeEventType.REPLY_CREATED, limited);
             notified = replyRecipients(parentId, authorId, replyToUserId);
-            for (UUID recipient : notified) notifyReply(recipient, parentId, commentId, authorId, text);
+            for (UUID recipient : notified) notifyReply(recipient, parentId, commentId, authorId, limited ? null : text);
         }
         scanMentions(text, commentId, postId, authorId, notified);
         // Held comments never reach here until a moderator clears them — so a comment that is still
@@ -206,6 +217,11 @@ public class CassandraCommentService {
      */
     private static String heldMarker(ModerationOutcome moderation) {
         return moderation.held() ? moderation.status().name() : null;
+    }
+
+    /** Text moderation v2: TRUE when the text was limited, else null (a null cell is not written, and an old row reads the same). */
+    private static Boolean limitedFlag(ModerationOutcome moderation) {
+        return moderation.limited() ? Boolean.TRUE : null;
     }
 
     // ── Create reply (flat-at-1 enforcement) ────────────────────────────────
@@ -242,6 +258,7 @@ public class CassandraCommentService {
         ModerationOutcome moderation = contentModeration.submitOrThrow(
                 ModerationSubmission.of(ModeratedEntityType.POST_COMMENT, replyId.toString(), authorId)
                         .parent(truParentId.toString())
+                        .asReply()
                         .field("body", text));
 
         ReplyByCommentEntity row = ReplyByCommentEntity.builder()
@@ -249,6 +266,7 @@ public class CassandraCommentService {
                 .authorId(authorId).postId(postId).textContent(text)
                 .mediaUrl(mediaUrl).deleted(false).edited(false)
                 .moderationStatus(heldMarker(moderation))
+                .limited(limitedFlag(moderation))
                 .build();
         replyRepo.save(row);
 
@@ -256,6 +274,7 @@ public class CassandraCommentService {
                 .commentId(replyId).postId(postId).parentId(truParentId)
                 .authorId(authorId).createdAt(now).reply(true)
                 .moderationStatus(heldMarker(moderation))
+                .limited(limitedFlag(moderation))
                 .build());
 
         counterService.incrementCommentReplies(truParentId);
@@ -307,13 +326,16 @@ public class CassandraCommentService {
                     .map(ReplyByCommentEntity::getTextContent).orElse(null);
             replyRepo.editText(meta.getParentId(), meta.getCreatedAt(), commentId, newText);
             replyRepo.setModerationStatus(meta.getParentId(), meta.getCreatedAt(), commentId, marker);
+            replyRepo.setLimited(meta.getParentId(), meta.getCreatedAt(), commentId, limitedFlag(moderation));
         } else {
             oldText = commentRepo.findRow(meta.getPostId(), meta.getCreatedAt(), commentId)
                     .map(CommentByPostEntity::getTextContent).orElse(null);
             commentRepo.editText(meta.getPostId(), meta.getCreatedAt(), commentId, newText);
             commentRepo.setModerationStatus(meta.getPostId(), meta.getCreatedAt(), commentId, marker);
+            commentRepo.setLimited(meta.getPostId(), meta.getCreatedAt(), commentId, limitedFlag(moderation));
         }
         meta.setModerationStatus(marker);
+        meta.setLimited(limitedFlag(moderation));
         lookupRepo.save(meta);
 
         if (moderation.held()) {
@@ -321,7 +343,7 @@ public class CassandraCommentService {
             return;
         }
         broadcast(meta.getPostId(), commentId, meta.getParentId(), authorId, newText, null, null,
-                  PostRealtimeEventType.COMMENT_EDITED);
+                  PostRealtimeEventType.COMMENT_EDITED, moderation.limited());
         scanMentions(oldText, newText, commentId, meta.getPostId(), authorId);
     }
 
@@ -477,7 +499,8 @@ public class CassandraCommentService {
     // they execute on the background thread, not the request thread.
 
     private void notifyPostCommented(UUID postId, UUID commentId, UUID actorId, String text) {
-        String previewSnap = preview(text);
+        boolean generic = text == null;           // limited by text moderation v2: the wording never carries the text
+        String previewSnap = generic ? "" : preview(text);
         notificationService.deliverAsync(() -> {
             PostByIdEntity post = postRepo.findById(postId).orElse(null);
             if (post == null || post.getAuthorId() == null) return null;
@@ -486,7 +509,7 @@ public class CassandraCommentService {
                     post.getAuthorId(),
                     NotificationKind.POST_COMMENTED,
                     PostMessages.NOTIF_POST_COMMENTED_TITLE,
-                    PostMessages.NOTIF_POST_COMMENTED_BODY.formatted(actor, previewSnap),
+                    generic ? PostMessages.NOTIF_POST_COMMENTED_BODY_GENERIC.formatted(actor) : PostMessages.NOTIF_POST_COMMENTED_BODY.formatted(actor, previewSnap),
                     actorId,
                     "Post", postId,
                     "POST_COMMENTED:" + postId
@@ -509,14 +532,15 @@ public class CassandraCommentService {
 
     private void notifyReply(UUID recipientId, UUID parentCommentId, UUID replyId,
                              UUID actorId, String text) {
-        String previewSnap = preview(text);
+        boolean generic = text == null;           // limited by text moderation v2: the wording never carries the text
+        String previewSnap = generic ? "" : preview(text);
         notificationService.deliverAsync(() -> {
             String actor = actorLabel(actorId);
             return new CassandraNotificationService.DeliverRequest(
                     recipientId,
                     NotificationKind.POST_COMMENT_REPLIED,
                     PostMessages.NOTIF_POST_COMMENT_REPLIED_TITLE,
-                    PostMessages.NOTIF_POST_COMMENT_REPLIED_BODY.formatted(actor, previewSnap),
+                    generic ? PostMessages.NOTIF_POST_COMMENT_REPLIED_BODY_GENERIC.formatted(actor) : PostMessages.NOTIF_POST_COMMENT_REPLIED_BODY.formatted(actor, previewSnap),
                     actorId,
                     "Comment", replyId,
                     "POST_COMMENT_REPLIED:" + parentCommentId
@@ -545,6 +569,12 @@ public class CassandraCommentService {
     private void broadcast(UUID postId, UUID commentId, UUID parentId, UUID actorId,
                            String text, String mediaUrl, String mediaType,
                            PostRealtimeEventType type) {
+        broadcast(postId, commentId, parentId, actorId, text, mediaUrl, mediaType, type, false);
+    }
+
+    private void broadcast(UUID postId, UUID commentId, UUID parentId, UUID actorId,
+                           String text, String mediaUrl, String mediaType,
+                           PostRealtimeEventType type, boolean limited) {
         try {
             realtimePublisher.publish(postId, PostRealtimeEvent.builder()
                     .eventType(type)
@@ -555,6 +585,7 @@ public class CassandraCommentService {
                     .textContent(text)
                     .mediaUrl(mediaUrl)
                     .mediaType(mediaType)
+                    .limited(limited ? Boolean.TRUE : null)
                     .build());
         } catch (Exception e) {
             log.debug("[COMMENT] realtime broadcast skipped: {}", e.getMessage());

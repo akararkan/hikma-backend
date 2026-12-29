@@ -1,0 +1,45 @@
+databaseChangeLog:
+  # Text moderation v2, Wave A (docs/moderation/PHASE2_BACKEND.md). ADDITIVE ONLY, on top of 044 (which is already applied on the dev database, so it is
+  # never edited): one new table for word-list PROPOSALS and two new columns. Nothing existing is touched.
+  #   - mod_lexicon_proposal: mod_lexicon has no "pending" state (added_by and approved_by are NOT NULL, two different people). A new entry, or an edit
+  #     (replaces_id), is first a proposal; a second lead approves it and the app copies it into mod_lexicon in one transaction. Disabling a live entry
+  #     is mod_lexicon.active = false (disabled_by, disabled_at say who and when).
+  #   - mod_text_decision.top_category: the category of the worst word-list hit (or the guard's), so the reviewer queue can show it. A category is a
+  #     fixed word of the list (threat, hate, ...), never user text.
+  - changeSet:
+      id: 045-text-moderation-wave-a
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE TABLE mod_lexicon_proposal (
+                id          bigserial   PRIMARY KEY,
+                term        text        NOT NULL CHECK (char_length(term) BETWEEN 1 AND 80),
+                lang        text        NOT NULL CHECK (lang IN ('any', 'ckb', 'kmr', 'ar', 'en', 'other', 'unknown')),
+                category    text        NOT NULL CHECK (category IN ('threat', 'hate', 'harassment', 'sexual', 'profanity', 'self_harm', 'minor_sexual')),
+                severity    smallint    NOT NULL CHECK (severity BETWEEN 1 AND 3),
+                match_kind  text        NOT NULL CHECK (match_kind IN ('word', 'prefix', 'phrase')),
+                replaces_id bigint,                      -- mod_lexicon.id that this entry replaces (an edit); that entry is disabled when this one is approved
+                state       text        NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'rejected')),
+                added_by    uuid        NOT NULL,        -- admin id
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                decided_by  uuid,                        -- the second person
+                decided_at  timestamptz,
+                CONSTRAINT prop_decided    CHECK ((state = 'pending' AND decided_by IS NULL AND decided_at IS NULL) OR (state <> 'pending' AND decided_by IS NOT NULL AND decided_at IS NOT NULL)),
+                CONSTRAINT prop_two_people CHECK (decided_by IS NULL OR decided_by <> added_by)
+              );
+              CREATE INDEX prop_state_time ON mod_lexicon_proposal (state, created_at DESC);
+
+              ALTER TABLE mod_lexicon ADD COLUMN disabled_by uuid;
+              ALTER TABLE mod_lexicon ADD COLUMN disabled_at timestamptz;
+              ALTER TABLE mod_text_decision ADD COLUMN top_category text CHECK (top_category IS NULL OR top_category IN ('threat', 'hate', 'harassment', 'sexual', 'profanity', 'self_harm', 'minor_sexual'));
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              ALTER TABLE mod_text_decision DROP COLUMN IF EXISTS top_category;
+              ALTER TABLE mod_lexicon DROP COLUMN IF EXISTS disabled_at;
+              ALTER TABLE mod_lexicon DROP COLUMN IF EXISTS disabled_by;
+              DROP TABLE IF EXISTS mod_lexicon_proposal;

@@ -58,6 +58,9 @@ public final class PostMessages {
             "New comment on your post";
     public static final String NOTIF_POST_COMMENTED_BODY =
             "%s commented: \"%s\"";
+    /** Text moderation v2: the wording of a notification about a limited text. It never carries the text. */
+    public static final String NOTIF_POST_COMMENTED_BODY_GENERIC = "%s commented on your post";
+    public static final String NOTIF_POST_COMMENT_REPLIED_BODY_GENERIC = "%s replied to your comment";
     public static final String NOTIF_POST_COMMENT_REPLIED_TITLE =
             "Someone replied to your comment";
     public static final String NOTIF_POST_COMMENT_REPLIED_BODY =

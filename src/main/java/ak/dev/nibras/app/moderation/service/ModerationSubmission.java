@@ -29,6 +29,7 @@ public final class ModerationSubmission {
     private final String entityRef;
     private final UUID authorId;
     private String parentRef;
+    private boolean reply;
     private final List<ModerationTextField> fields = new ArrayList<>();
 
     private ModerationSubmission(ModeratedEntityType entityType, String entityRef, UUID authorId) {
@@ -45,6 +46,16 @@ public final class ModerationSubmission {
     public ModerationSubmission parent(String ref) {
         this.parentRef = ref;
         return this;
+    }
+
+    /** This unit is a reply (a comment with a parent comment): text moderation v2 reads it on the {@code reply} surface and treats it as aimed at a person. */
+    public ModerationSubmission asReply() {
+        this.reply = true;
+        return this;
+    }
+
+    public boolean reply() {
+        return reply;
     }
 
     public ModerationSubmission field(String name, String text) {

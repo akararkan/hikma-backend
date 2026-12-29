@@ -3,6 +3,7 @@ package ak.dev.nibras.app.moderation.service;
 import ak.dev.nibras.app.admin.moderation.ModerationRecorder;
 import ak.dev.nibras.app.admin.moderation.PlatformKeywordService;
 import ak.dev.nibras.app.common.exception.BadRequestException;
+import ak.dev.nibras.app.common.exception.ContentRejectedException;
 import ak.dev.nibras.app.common.messages.ModerationMessages;
 import ak.dev.nibras.app.moderation.ModerationProperties;
 import ak.dev.nibras.app.moderation.client.InferenceUnavailableException;
@@ -20,6 +21,8 @@ import ak.dev.nibras.app.moderation.enums.ModerationLabel;
 import ak.dev.nibras.app.moderation.enums.ModerationStatus;
 import ak.dev.nibras.app.moderation.enums.ModerationVerdict;
 import ak.dev.nibras.app.moderation.repository.ModerationCaseRepository;
+import ak.dev.nibras.app.moderation.text.rules.TextMod;
+import ak.dev.nibras.app.moderation.text.service.TextModerationService;
 import ak.dev.nibras.app.moderation.worker.ModerationEventPublisher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -92,6 +96,8 @@ public class ContentModerationService {
     private final ModerationEventPublisher eventPublisher;
     private final ModerationProperties properties;
     private final ObjectMapper objectMapper;
+    /** Text moderation v2 (docs/moderation/): per-surface mode off, shadow, lexicon_only, enforce; everything starts off. */
+    private final TextModerationService textModeration;
 
     /**
      * Own proxy, so {@link #submitOrThrow} enters {@link #submit} through Spring's
@@ -134,41 +140,105 @@ public class ContentModerationService {
 
         ModerationCase moderationCase = openCase(submission, type);
 
-        // 1. Deny-list pass — instant, in-process, no model call (§8.2).
+        // 1. Deny-list pass — instant, in-process, no model call (§8.2). It always runs first, before anything of text moderation v2.
         Map<String, FieldDecision> blocklist = screenBlocklist(submission);
         FieldDecision hardHit = blocklist.values().stream()
                 .filter(decision -> decision.verdict() == ModerationVerdict.REJECT)
                 .findFirst().orElse(null);
         if (hardHit != null) {
+            // v2 never writes the text of a field it reads (X13): fields of an enforced surface are kept out of moderation_case_fields.
             settle(moderationCase, ModerationStatus.REJECTED, ModerationOutcome.REASON_BLOCKLIST,
-                    "system", null, submission, blocklist);
+                    "system", null, submission, blocklist, textModeration.enforcedFields(submission, submission.reply()));
             platformKeywords.recordHit(type.name(), submission.entityRef(),
                     submission.authorId(), hardHit.blocklistHit());
             return toOutcome(moderationCase);
         }
 
-        // 2. Inline model pass, bounded by this entity type's latency budget.
+        // 2. Text moderation v2 (a no-op unless a surface of this submission is not "off"). Never throws.
+        TextModerationService.SubmissionResult v2 = textModeration.evaluate(submission, submission.reply());
+        if (v2.worst() == null && v2.handled().isEmpty()) {
+            return scoreWithLegacyPipeline(moderationCase, submission, type, blocklist, Set.of(), null);
+        }
+
+        // v2 acts on this submission: its decision for the enforced fields REPLACES the old scorer for them (the deny-list above already ran).
+        TextModerationService.Verdict worst = v2.worst();
+        boolean v2Final = worst != null && worst.rank() >= TextMod.ACTIONS.indexOf("hold");      // hold, block, escalate: nothing left for the old scorer to add
+        ModerationOutcome out = scoreWithLegacyPipeline(moderationCase, submission, type, blocklist, v2.handled(), worst, v2Final);
+        textModeration.attachCase(v2.decisionIds(), moderationCase.getId());
+        ak.dev.nibras.app.moderation.text.api.TextResponseExtras.remember(out);
+        return out;
+    }
+
+    private ModerationOutcome scoreWithLegacyPipeline(ModerationCase moderationCase, ModerationSubmission submission, ModeratedEntityType type,
+                                                      Map<String, FieldDecision> blocklist, Set<String> handled, TextModerationService.Verdict v2) {
+        return scoreWithLegacyPipeline(moderationCase, submission, type, blocklist, handled, v2, false);
+    }
+
+    /**
+     * Steps 2 and 3 of the old pipeline (inline scoring, deferral), for the fields v2 did not replace; and, when v2 decided, its action merged in as the
+     * worst of the two. With every field handled by v2 and no old scoring needed, a model outage can never reach the old fail-closed path.
+     */
+    private ModerationOutcome scoreWithLegacyPipeline(ModerationCase moderationCase, ModerationSubmission submission, ModeratedEntityType type,
+                                                      Map<String, FieldDecision> blocklist, Set<String> handled, TextModerationService.Verdict v2,
+                                                      boolean v2Final) {
+        ModerationVerdict v2Verdict = v2 == null ? ModerationVerdict.APPROVE : v2Verdict(v2);
+        ModerationOutcome.TextExtras extras = v2 == null ? null : extras(v2);
         try {
-            Map<String, FieldDecision> decisions = scoreInline(submission, type, blocklist);
-            ModerationVerdict verdict = aggregate(decisions);
-            settle(moderationCase, verdict.toStatus(), ModerationOutcome.REASON_MODEL,
-                    "system", inferenceClient.currentModelVersion(), submission, decisions);
+            Map<String, FieldDecision> decisions;
+            String modelVersion;
+            if (v2Final || allHandled(submission, handled)) {
+                // nothing for the old scorer: only the deny-list's soft flags speak for the fields v2 replaced
+                decisions = new LinkedHashMap<>();
+                for (ModerationTextField field : submission.textFields()) {
+                    decisions.put(field.name(), decisionEngine.merge(FieldDecision.approved(), blocklist.get(field.name())));
+                }
+                modelVersion = "text-v2";
+            } else {
+                decisions = scoreInline(submission, type, blocklist, handled);
+                modelVersion = inferenceClient.currentModelVersion();
+            }
+            ModerationVerdict verdict = aggregate(decisions).worstOf(v2Verdict);
+            String reason = v2Final || (v2 != null && v2Verdict != ModerationVerdict.APPROVE) ? ModerationOutcome.REASON_TEXT_V2 : ModerationOutcome.REASON_MODEL;
+            settle(moderationCase, verdict.toStatus(), reason, "system", modelVersion, submission, decisions, handled);
             recordSoftFlags(submission, blocklist);
-            return toOutcome(moderationCase);
+            ModerationOutcome outcome = toOutcome(moderationCase);
+            // the extras ride along only when the verdict is v2's (a refusal by the old scorer keeps today's plain envelope)
+            return extras != null && (reason.equals(ModerationOutcome.REASON_TEXT_V2) || verdict == ModerationVerdict.APPROVE) ? outcome.withText(extras) : outcome;
 
         } catch (InferenceUnavailableException unavailable) {
-            // 3. No verdict. Do NOT silently approve (§7.4) — leave it PENDING,
-            //    hand it to the queue, and let the sweeper apply the fallback
-            //    policy if the retry never lands.
+            // 3. No verdict from the OLD scorer (only reachable when some field is still on the old pipeline). Do NOT silently approve (§7.4) — leave
+            //    it PENDING, hand it to the queue, and let the sweeper apply the fallback policy if the retry never lands.
             log.debug("[MODERATION] inline scoring unavailable for {} {}: {}",
                     type, submission.entityRef(), unavailable.getMessage());
-            persistFields(moderationCase, submission, blocklist);
+            persistFields(moderationCase, submission, blocklist, handled);
             caseStore.save(moderationCase);
 
             eventPublisher.publishModerationRequested(moderationCase.getId(), type,
                     submission.entityRef());
-            return toOutcome(moderationCase);
+            ModerationOutcome pending = toOutcome(moderationCase);
+            return extras != null ? pending.withText(extras) : pending;
         }
+    }
+
+    private static boolean allHandled(ModerationSubmission submission, Set<String> handled) {
+        return !handled.isEmpty() && submission.textFields().stream().allMatch(f -> handled.contains(f.name()));
+    }
+
+    /** allow, nudge and limit publish; hold waits for a person; block and escalate refuse. */
+    private static ModerationVerdict v2Verdict(TextModerationService.Verdict v) {
+        return switch (v.action()) {
+            case "hold" -> ModerationVerdict.REVIEW;
+            case "block", "escalate" -> ModerationVerdict.REJECT;
+            default -> ModerationVerdict.APPROVE;
+        };
+    }
+
+    /** What v2 adds to the outcome, or null when it has nothing to say (an allow without a care card or a hint). */
+    private static ModerationOutcome.TextExtras extras(TextModerationService.Verdict v) {
+        boolean limited = v.action().equals("limit");
+        if (v.action().equals("allow") && !v.supportCard() && v.hint() == null) return null;
+        return new ModerationOutcome.TextExtras(v.decisionId(), v.messageKey(), v.appealable() && !v.escalated(), limited, v.supportCard(), v.hint(),
+                v.escalated(), v.surface());
     }
 
     /**
@@ -185,8 +255,7 @@ public class ContentModerationService {
     public ModerationOutcome submitOrThrow(ModerationSubmission submission) {
         ModerationOutcome outcome = self.submit(submission);
         if (outcome.rejected()) {
-            throw new BadRequestException(ModerationMessages.CONTENT_REJECTED_MSG,
-                    ModerationMessages.CONTENT_REJECTED);
+            throw rejection(outcome);
         }
         return outcome;
     }
@@ -213,10 +282,23 @@ public class ContentModerationService {
     public ModerationOutcome submitOrRefuse(ModerationSubmission submission) {
         ModerationOutcome outcome = self.submit(submission);
         if (!outcome.approved()) {
-            throw new BadRequestException(ModerationMessages.CONTENT_REJECTED_MSG,
-                    ModerationMessages.CONTENT_REJECTED);
+            throw rejection(outcome);
         }
         return outcome;
+    }
+
+    /**
+     * The refusal for a verdict that is not a publish: today's {@code 400 CONTENT_REJECTED}, and when text moderation v2 decided it also
+     * {@code messageKey}, {@code decisionId} and {@code appealable} (names get {@code mod.blockName}). A v2 hold on a surface that has no held
+     * representation is refused as a block (the decision stays a hold and can be appealed). Callers that build their own exception use this too.
+     */
+    public BadRequestException rejection(ModerationOutcome outcome) {
+        if (outcome != null && outcome.decisionId() != null) {
+            String key = outcome.messageKey() != null && outcome.messageKey().startsWith("mod.block") ? outcome.messageKey() : ModerationMessages.KEY_BLOCK;
+            String message = key.equals(ModerationMessages.KEY_BLOCK_NAME) ? ModerationMessages.TEXT_BLOCK_NAME_MSG : ModerationMessages.CONTENT_REJECTED_MSG;
+            return new ContentRejectedException(message, ModerationMessages.CONTENT_REJECTED, key, outcome.decisionId(), outcome.appealable());
+        }
+        return new BadRequestException(ModerationMessages.CONTENT_REJECTED_MSG, ModerationMessages.CONTENT_REJECTED);
     }
 
     // ── deferred paths (queue worker, SLA sweeper, admin) ───────────────
@@ -565,8 +647,10 @@ public class ContentModerationService {
 
     private Map<String, FieldDecision> scoreInline(ModerationSubmission submission,
                                                    ModeratedEntityType type,
-                                                   Map<String, FieldDecision> blocklist) {
-        List<ModerationTextField> fields = submission.textFields();
+                                                   Map<String, FieldDecision> blocklist,
+                                                   Set<String> handled) {
+        // fields that text moderation v2 replaced the scorer for are left out; they keep only the deny-list's soft flag
+        List<ModerationTextField> fields = submission.textFields().stream().filter(f -> !handled.contains(f.name())).toList();
         List<ModerationInferenceClient.BatchItem> items = new ArrayList<>(fields.size());
         for (ModerationTextField field : fields) {
             // Sub-floor fields are never sent: the model emits noise below the
@@ -594,6 +678,11 @@ public class ContentModerationService {
                     : decisionEngine.decide(result.scores(), thresholds);
             decisions.put(field.name(), decisionEngine.merge(decision, blocklist.get(field.name())));
         }
+        for (ModerationTextField field : submission.textFields()) {
+            if (handled.contains(field.name())) {
+                decisions.put(field.name(), decisionEngine.merge(FieldDecision.approved(), blocklist.get(field.name())));
+            }
+        }
         return decisions;
     }
 
@@ -612,8 +701,8 @@ public class ContentModerationService {
      */
     private void settle(ModerationCase moderationCase, ModerationStatus status, String reasonCode,
                         String decidedBy, String modelVersion,
-                        ModerationSubmission submission, Map<String, FieldDecision> decisions) {
-        persistFieldDecisions(moderationCase, submission, decisions);
+                        ModerationSubmission submission, Map<String, FieldDecision> decisions, Set<String> skipText) {
+        persistFieldDecisions(moderationCase, submission, decisions, skipText);
         moderationCase.setModelVersion(modelVersion);
         settleCase(moderationCase, status, reasonCode, decidedBy);
 
@@ -702,9 +791,10 @@ public class ContentModerationService {
     }
 
     private void persistFields(ModerationCase moderationCase, ModerationSubmission submission,
-                               Map<String, FieldDecision> blocklist) {
+                               Map<String, FieldDecision> blocklist, Set<String> skipText) {
         if (!moderationCase.getFields().isEmpty()) return;
         for (ModerationTextField field : submission.textFields()) {
+            if (skipText.contains(field.name())) continue;                    // v2 never writes moderation_case_fields.text
             FieldDecision decision = blocklist.get(field.name());
             moderationCase.addField(ModerationCaseField.builder()
                     .fieldName(truncate(field.name(), 60))
@@ -724,9 +814,11 @@ public class ContentModerationService {
      */
     private void persistFieldDecisions(ModerationCase moderationCase,
                                        ModerationSubmission submission,
-                                       Map<String, FieldDecision> decisions) {
+                                       Map<String, FieldDecision> decisions,
+                                       Set<String> skipText) {
         if (!moderationCase.getFields().isEmpty()) return;
         for (ModerationTextField submitted : submission.textFields()) {
+            if (skipText.contains(submitted.name())) continue;                // v2 never writes moderation_case_fields.text
             ModerationCaseField field = ModerationCaseField.builder()
                     .fieldName(truncate(submitted.name(), 60))
                     .text(submitted.text())

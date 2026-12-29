@@ -90,7 +90,9 @@ public class ShareableContentService {
         User author = users.findActiveById(post.getAuthorId()).orElse(null);
         if (author == null) return ShareableContent.unavailable(type, id, Unavailable.REMOVED);
 
-        boolean approved = status.equals("PUBLISHED") && !mediaHeld(post);
+        // text moderation v2: a LIMITED caption is treated like a held post by every share card, OG tag and server-rendered page
+        boolean limited = Boolean.TRUE.equals(post.getLimited());
+        boolean approved = status.equals("PUBLISHED") && !mediaHeld(post) && !limited;
         Visibility vis = visibility(post.getVisibility());
         boolean owner = viewer != null && viewer.equals(post.getAuthorId());
         boolean authorPrivate = isPrivate(post.getAuthorId());
@@ -127,7 +129,7 @@ public class ShareableContentService {
         Integer carousel = post.getMediaUrls() != null && post.getMediaUrls().size() > 1 ? post.getMediaUrls().size() : null;
 
         return new ShareableContent(type, id, null, true, approved, vis, author.getId(), author.getUsername(),
-                author.getFullName(), author.getProfileImage(), clip(post.getTextContent()), thumb, w, h, aspect, null,
+                author.getFullName(), author.getProfileImage(), limited ? null : clip(post.getTextContent()), thumb, w, h, aspect, null,
                 carousel, sharingAllowed, storyReshare, owner, canSee, publicSafe, null);
     }
 

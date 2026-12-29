@@ -253,7 +253,8 @@ public class MessageService {
 
             // Redact the notification/inbox preview for disappearing conversations so
             // the body doesn't linger in a push notification either.
-            String preview = convo.getDisappearingSeconds() > 0
+            // a limited text never rides in an inbox row, a notification or a push: the generic wording is used (text moderation v2)
+            String preview = convo.getDisappearingSeconds() > 0 || moderation.limited()
                     ? disappearingPreview(type, media)
                     : previewOf(req.getBody(), type, media);
             dispatch(convo, senderId, directPeer, decision, request, requestJustCreated,
@@ -372,7 +373,7 @@ public class MessageService {
 
             response = response.withSeq(seqStore.assign(targetConversationId, messageId));
 
-            String preview = target.getDisappearingSeconds() > 0
+            String preview = target.getDisappearingSeconds() > 0 || moderation.limited()
                     ? disappearingPreview(src.getType(), src.getMedia())
                     : previewOf(src.getBody(), src.getType(), src.getMedia());
             dispatch(target, senderId, directPeer, decision, request, requestJustCreated,
@@ -435,6 +436,9 @@ public class MessageService {
         }
         m.setBody(body);
         m.setEditedAt(now);
+        // Text moderation v2: the flag follows the edited text (set when limited now, cleared when it no longer is). A disappearing message is
+        // written USING TTL so the cell expires with the row.
+        applyLimited(m, moderation.limited(), ttl);
         // Cassandra keeps exactly one revision of the body, so a borderline edit
         // cannot keep serving the previously approved wording — the roadmap's
         // "strict" option has nothing to serve. The edit is applied and the message
@@ -448,7 +452,8 @@ public class MessageService {
             m.setModerationStatus(marker);
         }
 
-        if (ttl <= 0 && !held) chatSearch.indexAsync(m); // never index a disappearing or held body
+        if (ttl <= 0 && !held && !moderation.limited()) chatSearch.indexAsync(m); // never index a disappearing, held or limited body
+        if (moderation.limited() && !held) chatSearch.deleteAsync(messageId);
         if (held) {
             // The edited body must not be pushed to anyone yet, but live clients are
             // still holding the previous text that no longer exists anywhere — so
@@ -476,7 +481,7 @@ public class MessageService {
         // conversation keeps its placeholder: the body never goes to Postgres.
         if (ttl <= 0) {
             conversationRepo.refreshLastMessagePreview(m.getConversationId(), messageId,
-                    previewOf(body, m.getType(), m.getMedia()));
+                    moderation.limited() ? disappearingPreview(m.getType(), m.getMedia()) : previewOf(body, m.getType(), m.getMedia()));
         }
         broadcastEdit(m.getConversationId(), messageId, body, now);
         return mapById(messageId, userId);
@@ -736,6 +741,7 @@ public class MessageService {
                                     String locationJson, String contactJson, String shareJson,
                                     ModerationOutcome moderation) {
         boolean held = moderation != null && moderation.held();
+        boolean limited = moderation != null && moderation.limited();      // text moderation v2
         String moderationMarker = ChatModeration.marker(moderation);
         int bucket = ChatBuckets.bucketOf(messageId);
         Instant now = Instant.now();
@@ -751,6 +757,7 @@ public class MessageService {
                 .poll(pollJson)
                 .location(locationJson).contact(contactJson).share(shareJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
+                .limited(limited ? Boolean.TRUE : null)
                 // A held row has not been fanned out; the applier flips this when it is.
                 .delivered(!held)
                 .build();
@@ -763,6 +770,7 @@ public class MessageService {
                 .poll(pollJson)
                 .location(locationJson).contact(contactJson).share(shareJson)
                 .deleted(false).createdAt(now).moderationStatus(moderationMarker)
+                .limited(limited ? Boolean.TRUE : null)
                 // A held row has not been fanned out; the applier flips this when it is.
                 .delivered(!held)
                 .build();
@@ -789,7 +797,7 @@ public class MessageService {
         // message uses the same placeholder for the same reason: the pointer still
         // has to advance (it drives ordering, gap sync and hasUnread) but the text
         // is not cleared to leave Cassandra yet.
-        String inboxPreview = (ttl > 0 || held)
+        String inboxPreview = (ttl > 0 || held || limited)
                 ? disappearingPreview(type, media) : previewOf(body, type, media);
         // A held message names no sender in the list yet: the other members cannot see it until it is released.
         conversationRepo.advanceLastMessage(convo.getId(), messageId,
@@ -804,12 +812,12 @@ public class MessageService {
         // Index for full-text search (async, best-effort — never blocks the send).
         // Never index a disappearing message: Elasticsearch has no TTL, so its body
         // would outlive the Cassandra row it "disappears" with.
-        if (ttl <= 0 && !held) chatSearch.indexAsync(byId);
+        if (ttl <= 0 && !held && !limited) chatSearch.indexAsync(byId);
 
         // Shared-media gallery index (one row per attachment + a LINK row for
         // bodies carrying a URL). Skipped for disappearing conversations: the
         // gallery table has no TTL, so its rows must not outlive the message.
-        if (ttl <= 0 && !held) writeGalleryRows(convo.getId(), messageId, body, media, now);
+        if (ttl <= 0 && !held) writeGalleryRows(convo.getId(), messageId, limited ? null : body, media, now);
 
         ReplyPreview replyPreview = replyToId == null ? null
                 : mapper.toReplyPreview(messageByIdRepo.findById(replyToId).orElse(null));
@@ -891,12 +899,13 @@ public class MessageService {
         // Elasticsearch has no TTL, so a disappearing message is never indexed and
         // never gets gallery rows — clearing moderation does not change that.
         boolean disappearing = convo.getDisappearingSeconds() > 0;
-        if (!disappearing) chatSearch.indexAsync(m);
+        boolean limitedText = Boolean.TRUE.equals(m.getLimited());          // text moderation v2: never in search, previews or the gallery
+        if (!disappearing && !limitedText) chatSearch.indexAsync(m);
 
         if (edited) {
             // A held edit swapped the inbox preview for the placeholder; the released text takes its place again
             // (a no-op once a newer message owns the pointer).
-            conversationRepo.refreshLastMessagePreview(convo.getId(), messageId, disappearing
+            conversationRepo.refreshLastMessagePreview(convo.getId(), messageId, disappearing || limitedText
                     ? disappearingPreview(m.getType(), m.getMedia()) : previewOf(m.getBody(), m.getType(), m.getMedia()));
             broadcastEdit(m.getConversationId(), messageId, m.getBody(),
                     m.getEditedAt() != null ? m.getEditedAt() : Instant.now());
@@ -905,10 +914,10 @@ public class MessageService {
 
         Instant createdAt = m.getCreatedAt() != null ? m.getCreatedAt() : Instant.now();
         if (!disappearing) {
-            writeGalleryRows(convo.getId(), messageId, m.getBody(), m.getMedia(), createdAt);
+            writeGalleryRows(convo.getId(), messageId, limitedText ? null : m.getBody(), m.getMedia(), createdAt);
         }
 
-        String preview = disappearing
+        String preview = disappearing || limitedText
                 ? disappearingPreview(m.getType(), m.getMedia())
                 : previewOf(m.getBody(), m.getType(), m.getMedia());
         // advanceLastMessage cannot be reused here: the pointer already moved to
@@ -1343,6 +1352,86 @@ public class MessageService {
 
     /** Remaining seconds of a disappearing message's TTL (0 if the conversation is not
      *  disappearing) — keeps an edited body expiring with the original row. */
+    /**
+     * Writes the "limited" flag of a delivered message into both tables (text moderation v2). {@code ttl > 0} = a disappearing message: the cell
+     * is written USING TTL so it expires with the row (a plain UPDATE would leave a never-expiring cell and resurrect it). Clearing is a null write.
+     */
+    void applyLimited(MessageByIdEntity m, boolean limited, int ttl) {
+        if (limited) {
+            if (ttl > 0) {
+                messageRepo.setLimitedWithTtl(m.getConversationId(), m.getBucket(), m.getMessageId(), ttl);
+                messageByIdRepo.setLimitedWithTtl(m.getMessageId(), ttl);
+            } else {
+                messageRepo.setLimited(m.getConversationId(), m.getBucket(), m.getMessageId(), Boolean.TRUE);
+                messageByIdRepo.setLimited(m.getMessageId(), Boolean.TRUE);
+            }
+            m.setLimited(Boolean.TRUE);
+        } else if (Boolean.TRUE.equals(m.getLimited())) {
+            messageRepo.setLimited(m.getConversationId(), m.getBucket(), m.getMessageId(), null);
+            messageByIdRepo.setLimited(m.getMessageId(), null);
+            m.setLimited(null);
+        }
+    }
+
+    /**
+     * A LATE check limited a message that was already delivered (the rescan lane): the flag is written, it leaves search and the inbox preview, and
+     * every member is told with {@code message.updated {conversationId, messageId, limited:true}}, never with any text. Never clears or lowers.
+     * Returns false when there is nothing to do.
+     */
+    public boolean limitDelivered(long messageId) {
+        MessageByIdEntity m = messageByIdRepo.findById(messageId).orElse(null);
+        if (m == null || Boolean.TRUE.equals(m.getDeleted()) || Boolean.TRUE.equals(m.getLimited())) return false;
+        int ttl = remainingDisappearingTtl(m.getConversationId(), m.getCreatedAt(), Instant.now());
+        applyLimited(m, true, ttl);
+        chatSearch.deleteAsync(messageId);
+        if (ttl <= 0) {
+            conversationRepo.refreshLastMessagePreview(m.getConversationId(), messageId, disappearingPreview(m.getType(), m.getMedia()));
+        }
+        broadcaster.broadcast(memberRepo.findReadableMemberIds(m.getConversationId()),
+                ChatRealtimeEvent.builder()
+                        .eventType(ChatRealtimeEventType.MESSAGE_UPDATED)
+                        .conversationId(m.getConversationId())
+                        .messageId(messageId).limited(Boolean.TRUE)
+                        .build());
+        return true;
+    }
+
+    /**
+     * Child-safety takedown of a delivered message (the rescan lane found it after delivery): the same tombstone the chat applier writes for a
+     * rejection, the text leaves search, and the members get {@code message.deleted}. Returns false when there is nothing to do.
+     */
+    public boolean tombstoneDelivered(long messageId) {
+        MessageByIdEntity m = messageByIdRepo.findById(messageId).orElse(null);
+        if (m == null || Boolean.TRUE.equals(m.getDeleted())) return false;
+        messageRepo.tombstone(m.getConversationId(), m.getBucket(), messageId);
+        messageByIdRepo.tombstone(messageId);
+        messageRepo.setModerationStatus(m.getConversationId(), m.getBucket(), messageId, "REJECTED");
+        messageByIdRepo.setModerationStatus(messageId, "REJECTED");
+        chatSearch.deleteAsync(messageId);
+        conversationRepo.markLastMessageDeleted(m.getConversationId(), messageId, DELETED_PREVIEW);
+        broadcaster.broadcast(memberRepo.findReadableMemberIds(m.getConversationId()),
+                ChatRealtimeEvent.builder()
+                        .eventType(ChatRealtimeEventType.MESSAGE_DELETED)
+                        .conversationId(m.getConversationId())
+                        .messageId(messageId)
+                        .build());
+        return true;
+    }
+
+    /** The reverse, for an overturned limit (appeal or review): clears the flag and tells the members with {@code limited:false}. */
+    public boolean unlimit(long messageId) {
+        MessageByIdEntity m = messageByIdRepo.findById(messageId).orElse(null);
+        if (m == null || Boolean.TRUE.equals(m.getDeleted()) || !Boolean.TRUE.equals(m.getLimited())) return false;
+        applyLimited(m, false, 0);
+        broadcaster.broadcast(memberRepo.findReadableMemberIds(m.getConversationId()),
+                ChatRealtimeEvent.builder()
+                        .eventType(ChatRealtimeEventType.MESSAGE_UPDATED)
+                        .conversationId(m.getConversationId())
+                        .messageId(messageId).limited(Boolean.FALSE)
+                        .build());
+        return true;
+    }
+
     private int remainingDisappearingTtl(UUID conversationId, Instant createdAt, Instant now) {
         Conversation convo = conversationRepo.findById(conversationId).orElse(null);
         if (convo == null || convo.getDisappearingSeconds() <= 0) return 0;

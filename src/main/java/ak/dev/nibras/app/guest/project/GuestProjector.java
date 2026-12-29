@@ -105,7 +105,9 @@ public class GuestProjector {
 
         String status = p.getStatus() == null ? null : p.getStatus().toLowerCase(Locale.ROOT);
         boolean deleted = status != null && (status.equals("deleted") || status.equals("removed"));
-        String moderation = mediaClean && !waits && !archived && shapeOk ? "clean" : "unknown";
+        // text moderation v2: a LIMITED caption is hidden from guests exactly like a held one (the owner and signed-in viewers still see it)
+        boolean limited = Boolean.TRUE.equals(p.getLimited());
+        String moderation = mediaClean && !waits && !archived && shapeOk && !limited ? "clean" : "unknown";
         String vis = p.getVisibility() == null ? "" : p.getVisibility().toUpperCase(Locale.ROOT);
         String audience = switch (vis) {
             case "PUBLIC" -> "everyone";

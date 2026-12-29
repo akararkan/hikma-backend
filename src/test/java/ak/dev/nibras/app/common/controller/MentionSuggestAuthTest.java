@@ -37,4 +37,24 @@ class MentionSuggestAuthTest {
         when(u.getId()).thenReturn(id);
         assertEquals(200, c.suggest("a", 10, u).getStatusCode().value());
     }
+
+    /** Review fix LOW 9: a LIMITED query (text moderation, search surface) gets no suggestions and is not kept in the lookup history. */
+    @Test
+    void aLimitedMentionQueryIsAnsweredEmptyAndNeverStored() {
+        MentionSuggestionService svc = mock(MentionSuggestionService.class);
+        UserActivityService activity = mock(UserActivityService.class);
+        UUID id = UUID.randomUUID();
+        MentionController c = new MentionController(svc, activity, mock(ak.dev.nibras.app.post.cassandra.repository.MentionByUserRepository.class),
+                mock(ak.dev.nibras.app.user.repository.UserRepository.class));
+        ak.dev.nibras.app.moderation.text.service.TextSearchGate gate = mock(ak.dev.nibras.app.moderation.text.service.TextSearchGate.class);
+        when(gate.limited(id, "placeholder")).thenReturn(true);
+        c.setTextGate(gate);
+        User u = mock(User.class);
+        when(u.getId()).thenReturn(id);
+        ResponseEntity<List<ak.dev.nibras.app.common.service.MentionSuggestionService.Suggestion>> r = c.suggest("placeholder", 10, u);
+        assertEquals(200, r.getStatusCode().value());
+        assertEquals(List.of(), r.getBody());
+        verifyNoInteractions(svc);
+        verifyNoInteractions(activity);
+    }
 }

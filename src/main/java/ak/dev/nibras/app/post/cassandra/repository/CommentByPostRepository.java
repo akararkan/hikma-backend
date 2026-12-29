@@ -76,6 +76,14 @@ public interface CommentByPostRepository extends CassandraRepository<CommentByPo
                              @Param("commentId") UUID commentId,
                              @Param("status") String status);
 
+    /** Text moderation v2: set or clear (null) the "limited" flag. A null write is a cell delete, so clearing never leaves a live cell. */
+    @Query("UPDATE comments_by_post SET limited = :limited " +
+           "WHERE post_id = :postId AND created_at = :createdAt AND comment_id = :commentId")
+    void setLimited(@Param("postId") UUID postId,
+                    @Param("createdAt") Instant createdAt,
+                    @Param("commentId") UUID commentId,
+                    @Param("limited") Boolean limited);
+
     /**
      * Hard delete the comment row. Replaces the legacy {@code softDelete}
      * pattern (UPDATE … SET is_deleted=true), which left the row in place

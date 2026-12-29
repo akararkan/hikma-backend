@@ -121,4 +121,32 @@ public final class ModerationMessages {
     /** %s = entity label. */
     public static final String NOTIF_CONTENT_APPROVED_BODY =
             "Your %s cleared review and is now visible to everyone.";
+
+    // ── text moderation v2 (docs/moderation/DESIGN.md sections 3, 5 and 9) ─────
+    // Keys the apps translate; the English text below is the fallback an old app shows. Never a word, a score or a reason.
+
+    public static final String KEY_NUDGE_SENT = "mod.nudgeSent";
+    public static final String KEY_HOLD = "mod.hold";
+    public static final String KEY_BLOCK = "mod.block";
+    public static final String KEY_BLOCK_NAME = "mod.blockName";
+    public static final String KEY_APPEAL_OVERTURNED = "mod.appealOverturned";
+    public static final String KEY_APPEAL_UPHELD = "mod.appealUpheld";
+
+    /** The body of a block, as the {@code message} field next to {@code messageKey} (fixed text, never the author's words). */
+    public static final String TEXT_BLOCK_MSG =
+            "This text can't be posted here. If you think this is a mistake, you can appeal from your account settings.";
+    public static final String TEXT_BLOCK_NAME_MSG =
+            "This name isn't available. Please choose another one.";
+    public static final String TEXT_HOLD_MSG =
+            "Your text is being checked and is only visible to you for now.";
+
+    public static final String NOTIF_APPEAL_OVERTURNED_TITLE = "Your appeal was accepted";
+    public static final String NOTIF_APPEAL_OVERTURNED_BODY =
+            "We looked again and changed the decision. Your text is allowed, and you can post it again.";
+    public static final String NOTIF_APPEAL_UPHELD_TITLE = "Your appeal was answered";
+    public static final String NOTIF_APPEAL_UPHELD_BODY =
+            "We looked again and the first decision stands.";
+    public static final String NOTIF_DECISION_OVERTURNED_TITLE = "We changed a decision";
+    public static final String NOTIF_DECISION_OVERTURNED_BODY =
+            "After a second look, your text is allowed. You can post it again.";
 }

@@ -159,7 +159,7 @@ public class GuestQueries {
     // ───────────── G4/G5: profiles ─────────────
 
     public ProfileRow profile(String lowerUsername) {
-        List<ProfileRow> r = jdbc.query("SELECT u.id, u.username, u.display_name, u.avatar_url, u.bio, u.verified, u.followers_count, u.following_count, u.search_indexable FROM guest_users u WHERE u.username = :u",
+        List<ProfileRow> r = jdbc.query("SELECT u.id, u.username, u.display_name, u.avatar_url, CASE WHEN COALESCE((SELECT pl.bio_limited FROM user_profiles pl WHERE pl.user_id = u.id), false) THEN '' ELSE u.bio END AS bio, u.verified, u.followers_count, u.following_count, u.search_indexable FROM guest_users u WHERE u.username = :u",
                 new MapSqlParameterSource("u", lowerUsername), (rs, i) -> new ProfileRow(rs.getObject("id", UUID.class), rs.getString("username"), rs.getString("display_name"),
                         rs.getString("avatar_url"), rs.getString("bio"), rs.getBoolean("verified"), rs.getLong("followers_count"), rs.getLong("following_count"), rs.getBoolean("search_indexable")));
         return r.isEmpty() ? null : r.get(0);

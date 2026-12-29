@@ -67,8 +67,40 @@ public record PostResponse(
         Boolean allowDownload,
         // RBAC (docs/security/RBAC.md): what the VIEWER may do with this post
         /** edit/delete = the author only; canModerate = a platform ADMIN (take down / restore, never an edit). */
-        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities
+        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities,
+        // Text moderation v2 (docs/moderation/PHASE3_BACKEND.md): omitted from the JSON unless true, so older clients never see a new field by default
+        /** The caption was limited: shown as usual, kept out of previews, search and guests. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean limited,
+        /** Author only: readers get a folded version. */
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean limitedNote
 ) {
+    /** The shape before text moderation v2 (capabilities last): not limited. */
+    public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
+                        String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,
+                        Double locationLng, UUID sharedPostId, String shareLink, List<String> mediaUrls, List<String> mediaTypes,
+                        String thumbnailUrl, List<PostMediaDto> media, long reactionCount, long commentCount, long viewCount,
+                        long saveCount, long shareCount, boolean likedByMe, boolean savedByMe, Instant createdAt, Instant updatedAt,
+                        Instant savedAt, String savedCollectionName, Integer topicId,
+                        ak.dev.nibras.app.knowledge.topics.TopicRef topic, PostLayoutDto layout, Boolean commentsOff,
+                        Boolean likeCountHidden, Boolean allowDownload,
+                        ak.dev.nibras.app.common.security.ContentAccessPolicy.Capabilities capabilities) {
+        this(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities, null, null);
+    }
+
+    /** The same post marked limited ({@code limitedNote} only for its author). Not limited: this object. */
+    public PostResponse withLimited(boolean isLimited, boolean toAuthor) {
+        if (!isLimited) return this;
+        return new PostResponse(id, authorId, author, postType, status, visibility, textContent, audioTrackUrl, audioTrackName, locationName,
+                locationLat, locationLng, sharedPostId, shareLink, mediaUrls, mediaTypes, thumbnailUrl, media, reactionCount,
+                commentCount, viewCount, saveCount, shareCount, likedByMe, savedByMe, createdAt, updatedAt, savedAt,
+                savedCollectionName, topicId, topic, layout, commentsOff, likeCountHidden, allowDownload, capabilities, Boolean.TRUE, toAuthor ? Boolean.TRUE : null);
+    }
+
     /** The shape before the capabilities were added (creator settings included). */
     public PostResponse(UUID id, UUID authorId, AuthorSummary author, String postType, String status, String visibility,
                         String textContent, String audioTrackUrl, String audioTrackName, String locationName, Double locationLat,

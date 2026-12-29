@@ -317,7 +317,31 @@ services:
       retries: 3
     profiles: ["video-worker"]
 
+  # Text moderation v2 model service (classifier + guard). Internal only: NO published port. Off unless `--profile text-model`.
+  # Weights are NOT in the image: run the `init` target once (needs a yes from the owner) to fill the text-model-weights volume.
+  text-model:
+    profiles: ["text-model"]
+    build:
+      context: ./services/text-model
+      target: runtime
+    environment:
+      INTERNAL_KEY: ${TEXT_MODEL_INTERNAL_KEY:?set TEXT_MODEL_INTERNAL_KEY (32+ random characters)}
+      MODEL_REVISION: ${TEXT_MODEL_REVISION:?40-character commit hash}
+      GUARD_REVISION: ${TEXT_GUARD_REVISION:?40-character commit hash}
+      TOXIC_INDEX: ${TEXT_MODEL_TOXIC_INDEX:-1}
+    expose:
+      - "8090"
+    volumes:
+      - text-model-weights:/models:ro
+    mem_limit: ${TEXT_MODEL_MEM_LIMIT:-8g}
+    cpus: ${TEXT_MODEL_CPUS:-4}
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+
 volumes:
+  text-model-weights:
   db-data:
   minio-data:
   cassandra-data:

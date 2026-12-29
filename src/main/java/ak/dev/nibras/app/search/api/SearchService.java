@@ -77,6 +77,9 @@ public class SearchService {
     private final TrendingService trending;
     private final NamedParameterJdbcTemplate jdbc;
     private final MeterRegistry meters;
+    /** Text moderation v2: a LIMITED query is searched as usual but never stored and gets no suggestions. Optional; absent = nothing changes. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.service.TextSearchGate textGate;
 
     public SearchService(SearchProperties props, SearchEngine engine, TagService tags, VisibilityGate gate, PostCounterRepository counters,
                          PostHydrator hydrator, ProfileLookup profiles, EligibilityService eligibility, RelationshipService relationships,
@@ -109,6 +112,7 @@ public class SearchService {
         TypeFilter tf = parseType(req.type());
         int limit = Math.max(1, Math.min(req.limit() == null ? props.getLimits().getDefaultPageSize() : req.limit(), props.getLimits().getMaxPageSize()));
         QueryLogService.Settings st = viewer == null ? new QueryLogService.Settings(false, false, false) : logs.settingsOf(viewer);
+        boolean limitedQuery = textGate != null && textGate.limited(viewer, req.q());
         List<String> degraded = new ArrayList<>();
         Optional<String> support = sensitive.supportKeyFor(a);
         SupportCard card = support.map(k -> sensitive.wordingFor(k, a.language())
@@ -123,7 +127,7 @@ public class SearchService {
         if (tf == TypeFilter.PEOPLE || tf == TypeFilter.TAGS) {
             List<Section> sections = tf == TypeFilter.PEOPLE ? List.of(Section.people(peopleSection(viewer, a, limit))) : List.of(Section.tags(tagSection(a, limit)));
             int n = sections.get(0).people() != null ? sections.get(0).people().size() : sections.get(0).tags().size();
-            Long qid = cur == null ? logs.log(viewer, a, n, n == 0) : null;
+            Long qid = cur == null && !limitedQuery ? logs.log(viewer, a, n, n == 0) : null;
             return new SearchResponse(info(a, a.strict(), null, a.intent()), sections, List.of(), List.of(), card, null,
                     new Meta(ms(t0), props.getRanking().getActiveVersion(), null, qid == null ? null : qid.toString(), false, List.of(), n));
         }
@@ -136,10 +140,10 @@ public class SearchService {
             comp = compute(viewer, a, tf, req, st, degraded, card != null);
             List<SnapshotStore.Entry> entries = new ArrayList<>();
             for (Ranker.Scored s : comp.ordered()) entries.add(new SnapshotStore.Entry(s.c().contentType(), s.id(), s.score(), String.join(",", s.matchedOn())));
-            Long qid = firstPage ? logs.log(viewer, a, entries.size(), entries.isEmpty()) : null;
+            Long qid = firstPage && !limitedQuery ? logs.log(viewer, a, entries.size(), entries.isEmpty()) : null;
             String snapId = snapshots.save(viewer, entries, qid == null ? null : qid.toString(), comp.correctedFrom(), comp.normalized(), comp.intent().name());
             snap = new SnapshotStore.Snapshot(snapId, entries, qid == null ? null : qid.toString(), comp.correctedFrom(), comp.normalized(), comp.intent().name());
-            if (firstPage && viewer != null && st.historyEnabled() && !entries.isEmpty()) logs.remember(viewer, a.raw());
+            if (firstPage && viewer != null && st.historyEnabled() && !entries.isEmpty() && !limitedQuery) logs.remember(viewer, a.raw());
         }
 
         int offset = cur == null ? 0 : cur.offset();
@@ -164,7 +168,7 @@ public class SearchService {
             }
             related = relatedTags(comp, page.items());
             if (page.items().isEmpty()) { related = zeroResultTags(a); }
-            relatedSearches = card != null ? List.of() : suggestions.related(a.strictTokens(), a.strict(), 5);
+            relatedSearches = card != null || limitedQuery ? List.of() : suggestions.related(a.strictTokens(), a.strict(), 5);
             if (tf == TypeFilter.ALL && intent != Intent.TAG && !related.isEmpty() && sections.stream().noneMatch(s -> "TAGS".equals(s.type()))) {
                 sections.add(Section.tags(related.stream().limit(3).toList()));
             }

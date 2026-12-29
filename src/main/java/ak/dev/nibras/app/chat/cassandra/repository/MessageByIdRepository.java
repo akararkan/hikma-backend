@@ -51,6 +51,14 @@ public interface MessageByIdRepository extends CassandraRepository<MessageByIdEn
     @Query("UPDATE message_by_id SET delivered = :delivered WHERE message_id = :messageId")
     void setDelivered(@Param("messageId") long messageId, @Param("delivered") boolean delivered);
 
+    /** Text moderation v2: twin of {@code MessageByConversationRepository.setLimitedWithTtl}. */
+    @Query("UPDATE message_by_id USING TTL :ttl SET limited = true WHERE message_id = :messageId")
+    void setLimitedWithTtl(@Param("messageId") long messageId, @Param("ttl") int ttl);
+
+    /** Text moderation v2: set the "limited" flag (no TTL), or clear it with null (a cell delete). */
+    @Query("UPDATE message_by_id SET limited = :limited WHERE message_id = :messageId")
+    void setLimited(@Param("messageId") long messageId, @Param("limited") Boolean limited);
+
     @Query("UPDATE message_by_id SET deleted = true, body = null, media = null WHERE message_id = :messageId")
     void tombstone(@Param("messageId") long messageId);
 

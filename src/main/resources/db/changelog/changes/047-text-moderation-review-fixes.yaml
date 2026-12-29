@@ -1,0 +1,19 @@
+databaseChangeLog:
+  # Text moderation v2, backend review fixes (docs/moderation/PHASE3_BACKEND.md, "Review fixes"). ADDITIVE ONLY, on top of 044-046 (never edited).
+  #   - mod_text_decision.raised: the decision was made by the rescan lane and changed an item that already existed (a late hold or block). Only such
+  #     a decision can be undone by an appeal; a blocked edit never changed the item, so appealing it must not publish anything (review M10).
+  #     NOT NULL with a default: a metadata-only change on PostgreSQL 11 and later; every old row means "not raised".
+  - changeSet:
+      id: 047-text-moderation-review-fixes
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              ALTER TABLE mod_text_decision ADD COLUMN IF NOT EXISTS raised boolean NOT NULL DEFAULT false;
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              ALTER TABLE mod_text_decision DROP COLUMN IF EXISTS raised;

@@ -53,6 +53,8 @@ public class PostRealtimeEvent {
 
     /** Comment text snapshot for COMMENT_CREATED / COMMENT_EDITED / REPLY_CREATED. */
     private String textContent;
+    /** Text moderation v2: the text was limited; a live client folds it. Null otherwise (omitted from the JSON). */
+    private Boolean limited;
     private String mediaUrl;
     private String mediaType;
     private String mediaThumbnailUrl;

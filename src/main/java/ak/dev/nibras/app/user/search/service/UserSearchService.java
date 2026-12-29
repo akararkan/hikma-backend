@@ -202,7 +202,7 @@ public class UserSearchService {
                 .fname(user.getFname())
                 .lname(user.getLname())
                 .displayName(p == null ? null : p.getDisplayName())
-                .bio(p == null ? null : p.getProfileBio())
+                .bio(p == null || Boolean.TRUE.equals(p.getBioLimited()) ? null : p.getProfileBio())   // a limited bio is not searchable
                 .academicTitle(p == null ? null : p.getAcademicTitle())
                 .institutionName(p == null ? null : p.getInstitutionName())
                 .role(user.getRole() == null ? null : user.getRole().name())

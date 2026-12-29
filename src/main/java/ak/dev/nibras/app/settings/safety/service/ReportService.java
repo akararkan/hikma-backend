@@ -40,6 +40,9 @@ public class ReportService {
     /** A report on a post / story / user re-checks the media it shows (ShieldGemma brief §5.2). Optional + inert when the layer is off. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ak.dev.nibras.app.moderation.safety.ReportedMediaRescanner mediaRescanner;
+    /** Text moderation v2: a report on a message, comment, post or profile keeps a text copy for the reviewer and asks for a rescan. Optional; inert while the surfaces are off. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.moderation.text.effect.ReportedTextRescanner textRescanner;
 
     @Transactional
     public Report submit(UUID reporterId, ReportTargetType targetType, UUID targetId,
@@ -85,6 +88,7 @@ public class ReportService {
         // profiles are editable. One snapshot per group (first report wins).
         evidenceService.snapshotIfAbsent(report);
         if (fresh[0] && targetId != null && mediaRescanner != null) rescanAfterCommit(targetType, targetId);
+        if (fresh[0] && textRescanner != null) textRescanAfterCommit(targetType, targetId, targetId == null ? ref : null);
         return report;
     }
 
@@ -92,6 +96,22 @@ public class ReportService {
     private void rescanAfterCommit(ReportTargetType type, UUID targetId) {
         Runnable job = () -> {
             try { mediaRescanner.onReport(type.name(), targetId); }
+            catch (Exception ignored) { /* the report itself has already succeeded */ }
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { job.run(); }
+                    });
+        } else {
+            job.run();
+        }
+    }
+
+    /** Same shape as {@link #rescanAfterCommit}: the reporter's request never waits for it and never fails because of it. */
+    private void textRescanAfterCommit(ReportTargetType type, UUID targetId, String targetRef) {
+        Runnable job = () -> {
+            try { textRescanner.onReport(type.name(), targetId, targetRef); }
             catch (Exception ignored) { /* the report itself has already succeeded */ }
         };
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {

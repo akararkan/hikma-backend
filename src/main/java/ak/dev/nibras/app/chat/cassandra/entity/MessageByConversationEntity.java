@@ -76,6 +76,8 @@ public class MessageByConversationEntity {
      * visible to its sender only until a verdict lands.
      */
     @Column("moderation_status") private String moderationStatus;
+    /** Text moderation v2: the text is "limited" (delivered, but kept out of previews, search and guests). NULL = not limited, also for every older row. */
+    @Column("limited") private Boolean limited;
 
     /**
      * True once the message has actually been fanned out — broadcast, bells,

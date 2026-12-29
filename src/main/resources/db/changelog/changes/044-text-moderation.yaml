@@ -1,0 +1,169 @@
+databaseChangeLog:
+  # Text moderation v2 (docs/moderation/BRIEF.md Appendix D, mapped to the real schema; docs/moderation/DESIGN.md sections 7 and 8, PHASE0_REPORT.md X2, X9, X12).
+  # ADDITIVE ONLY: seven new tables, nothing existing is touched. The change set is NOT idempotent by design (CREATE TABLE without IF NOT EXISTS,
+  # exactly as the tested Appendix D text, so the SQL harness src/test/sql/mod_text_test.py and its deliberate breaks run on this very text).
+  #
+  # Adapted from Appendix D (the rules and their constraints are kept, the types follow this schema):
+  #   - Every person id is a uuid (users.id and the admin ids are uuid here, Appendix D wrote bigint / text). The decision, appeal and strike tables
+  #     have NO foreign key to users on purpose: accounts are soft-deleted and anonymised (the tombstone policy), and sign-up names are checked
+  #     before the user row exists (user_id NULL). The erasure step modtext.erase deletes the rows by hand.
+  #   - mod_lexicon: added_by and approved_by are admin uuids; the two-person rule is "a different uuid" (lex_two_people).
+  #   - mod_text_decision: the extra columns entity_type, entity_ref (the same shapes as moderation_cases: 30 and 64 characters), revision and
+  #     case_id (uuid, no foreign key: a case may be purged) so a rescan, an appeal or an overturn can find the item. They are ids, never text.
+  #     No text column and no exact score exist here on purpose (privacy, BRIEF 5.8). "limited" is NOT stored here and is never a status.
+  #   - mod_text_review is the ONLY place a copy of the text lives; it expires in at most 30 days unless legal_hold.
+  #   - mod_text_config (new): one row per surface (mode off | shadow | lexicon_only | enforce, rollout percent) and one global row '*' (thresholds
+  #     JSON, guard settings, strike days, default 90). Everything starts at mode off (nothing changes for any user until a lead sets shadow).
+  #     Thresholds are only checked for SHAPE here (a JSON object); Java validateThresholds checks the MEANING before the admin endpoint saves.
+  #     mod_text_config_audit keeps every change (who, when, before, after), like app_version_policy_audit (043).
+  - changeSet:
+      id: 044-text-moderation
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE TABLE mod_lexicon (
+                id          bigserial   PRIMARY KEY,
+                term        text        NOT NULL,   -- as the reviewer typed it
+                skeleton    text        NOT NULL,   -- normalizeForMatch(term).text, written by the app, so the database never has to know the folding rules
+                lang        text        NOT NULL CHECK (lang IN ('any', 'ckb', 'kmr', 'ar', 'en', 'other', 'unknown')),
+                category    text        NOT NULL CHECK (category IN ('threat', 'hate', 'harassment', 'sexual', 'profanity', 'self_harm', 'minor_sexual')),
+                severity    smallint    NOT NULL CHECK (severity BETWEEN 1 AND 3),
+                match_kind  text        NOT NULL CHECK (match_kind IN ('word', 'prefix', 'phrase')),
+                active      boolean     NOT NULL DEFAULT true,
+                added_by    uuid        NOT NULL,   -- admin id
+                approved_by uuid        NOT NULL,   -- a second person: nothing goes live on the word of one person
+                added_at    timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT lex_two_people CHECK (added_by <> approved_by),
+                CONSTRAINT lex_skeleton   CHECK (skeleton ~ '^[^ ]+( [^ ]+)*$' AND skeleton !~ '[[:cntrl:]]' AND char_length(skeleton) <= 80),
+                CONSTRAINT lex_word       CHECK (match_kind <> 'word'   OR (position(' ' IN skeleton) = 0 AND char_length(skeleton) >= 2)),
+                CONSTRAINT lex_prefix     CHECK (match_kind <> 'prefix' OR (position(' ' IN skeleton) = 0 AND char_length(skeleton) >= 3)),
+                CONSTRAINT lex_phrase     CHECK (match_kind <> 'phrase' OR position(' ' IN skeleton) > 0),
+                CONSTRAINT lex_unique     UNIQUE (match_kind, lang, skeleton)
+              );
+
+              -- One row per decision. No text. The exact score is not kept, only a bucket (floor(score x 10)), the hash is keyed so it cannot be reversed.
+              CREATE TABLE mod_text_decision (
+                id             uuid        PRIMARY KEY,
+                created_at     timestamptz NOT NULL DEFAULT now(),
+                user_id        uuid,                        -- NULL for a guest or a sign-up name (no user row yet); no foreign key (tombstone policy)
+                surface        text        NOT NULL CHECK (surface IN ('username', 'display_name', 'tag', 'bio', 'caption', 'comment', 'reply', 'chat', 'search')),
+                lang           text        NOT NULL CHECK (lang IN ('ckb', 'kmr', 'ar', 'en', 'other', 'unknown')),
+                action         text        NOT NULL CHECK (action IN ('allow', 'nudge', 'limit', 'hold', 'block', 'escalate')),
+                reasons        text[]      NOT NULL CHECK (reasons <@ ARRAY['invalid_input', 'bad_score', 'no_score', 'lexicon', 'score', 'targeted', 'strikes', 'identity_strict', 'guard_unsafe', 'guard_controversial', 'guard_safe_lowered', 'profile_cap', 'minor_safety', 'self_harm']::text[]),
+                score_bucket   smallint    CHECK (score_bucket BETWEEN 0 AND 10),
+                guard_verdict  text        CHECK (guard_verdict IN ('safe', 'controversial', 'unsafe')),
+                lexicon_hits   smallint    NOT NULL DEFAULT 0 CHECK (lexicon_hits BETWEEN 0 AND 50),
+                review         boolean     NOT NULL,
+                appealable     boolean     NOT NULL,
+                strike         text        NOT NULL CHECK (strike IN ('none', 'after_review', 'now')),
+                support_card   boolean     NOT NULL DEFAULT false,
+                rescan         boolean     NOT NULL DEFAULT false,
+                model_version  text        NOT NULL CHECK (char_length(model_version) BETWEEN 1 AND 80),
+                config_version text        NOT NULL CHECK (char_length(config_version) BETWEEN 1 AND 80),
+                text_hash      bytea       CHECK (octet_length(text_hash) = 16),
+                entity_type    text,                        -- the item this decision is about (ids only, never text); NULL for an advisory check before posting
+                entity_ref     text,
+                revision       integer,
+                case_id        uuid,                        -- moderation_cases.id when the existing review queue and appliers are used; no foreign key
+                CONSTRAINT dec_appeal   CHECK (appealable = (action IN ('limit', 'hold', 'block'))),
+                CONSTRAINT dec_escalate CHECK (action <> 'escalate' OR (review AND strike = 'now')),
+                CONSTRAINT dec_review   CHECK (action NOT IN ('hold', 'block') OR review),
+                CONSTRAINT dec_strike_now    CHECK (strike <> 'now' OR action IN ('block', 'escalate')),
+                CONSTRAINT dec_strike_after  CHECK (strike <> 'after_review' OR action IN ('hold', 'block')),
+                CONSTRAINT dec_entity_pair   CHECK ((entity_type IS NULL) = (entity_ref IS NULL)),
+                CONSTRAINT dec_entity_len    CHECK (entity_type IS NULL OR (char_length(entity_type) BETWEEN 1 AND 30 AND char_length(entity_ref) BETWEEN 1 AND 64)),
+                CONSTRAINT dec_revision      CHECK (revision IS NULL OR (entity_type IS NOT NULL AND revision >= 0))
+              );
+              CREATE INDEX mod_dec_user_time ON mod_text_decision (user_id, created_at DESC) WHERE user_id IS NOT NULL;
+              CREATE INDEX mod_dec_entity ON mod_text_decision (entity_type, entity_ref) WHERE entity_type IS NOT NULL;
+              CREATE INDEX mod_dec_case ON mod_text_decision (case_id) WHERE case_id IS NOT NULL;
+
+              -- The human review queue. The only place a copy of the text lives, and it is deleted when it expires (purge job: see rev_purge below).
+              CREATE TABLE mod_text_review (
+                id            bigserial   PRIMARY KEY,
+                decision_id   uuid        NOT NULL UNIQUE REFERENCES mod_text_decision (id) ON DELETE CASCADE,
+                priority      smallint    NOT NULL DEFAULT 2 CHECK (priority IN (1, 2, 3)),   -- 1 = child safety, 2 = hold and block, 3 = limit
+                text_snapshot text        NOT NULL CHECK (char_length(text_snapshot) BETWEEN 1 AND 6000),
+                created_at    timestamptz NOT NULL DEFAULT now(),
+                expires_at    timestamptz NOT NULL,
+                legal_hold    boolean     NOT NULL DEFAULT false,                              -- only when your lawyer says a report must be kept (decision D10)
+                status        text        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'upheld', 'overturned', 'escalated')),
+                reviewer      uuid,                                                            -- admin id
+                resolved_at   timestamptz,
+                CONSTRAINT rev_expiry   CHECK (expires_at > created_at AND (legal_hold OR expires_at <= created_at + interval '30 days')),
+                CONSTRAINT rev_resolved CHECK ((status = 'open' AND reviewer IS NULL AND resolved_at IS NULL) OR (status <> 'open' AND reviewer IS NOT NULL AND resolved_at IS NOT NULL))
+              );
+              CREATE INDEX rev_queue ON mod_text_review (priority, created_at) WHERE status = 'open';
+              CREATE INDEX rev_purge ON mod_text_review (expires_at) WHERE NOT legal_hold;   -- DELETE FROM mod_text_review WHERE expires_at < now() AND NOT legal_hold;
+
+              -- One appeal per decision. The service makes sure the appeal is read by a different person than the first reviewer.
+              CREATE TABLE mod_text_appeal (
+                id          bigserial   PRIMARY KEY,
+                decision_id uuid        NOT NULL UNIQUE REFERENCES mod_text_decision (id) ON DELETE CASCADE,
+                user_id     uuid        NOT NULL,                                        -- the author; no foreign key (tombstone policy)
+                note        text        CHECK (note IS NULL OR char_length(note) <= 500),
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                status      text        NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'upheld', 'overturned')),
+                reviewer    uuid,                                                        -- admin id
+                resolved_at timestamptz,
+                CONSTRAINT app_resolved CHECK ((status = 'open' AND reviewer IS NULL AND resolved_at IS NULL) OR (status <> 'open' AND reviewer IS NOT NULL AND resolved_at IS NOT NULL))
+              );
+
+              -- Strikes count only when active. A strike that was overturned on appeal is cancelled, never deleted.
+              CREATE TABLE mod_text_strike (
+                id          bigserial   PRIMARY KEY,
+                user_id     uuid        NOT NULL,                                        -- no foreign key (tombstone policy)
+                decision_id uuid        NOT NULL UNIQUE REFERENCES mod_text_decision (id) ON DELETE CASCADE,
+                state       text        NOT NULL CHECK (state IN ('pending', 'active', 'cancelled')),
+                created_at  timestamptz NOT NULL DEFAULT now(),
+                active_from timestamptz,
+                expires_at  timestamptz,
+                CONSTRAINT strike_pending CHECK (state <> 'pending' OR (active_from IS NULL AND expires_at IS NULL)),
+                CONSTRAINT strike_active  CHECK (state <> 'active' OR (active_from IS NOT NULL AND expires_at IS NOT NULL AND expires_at > active_from))
+              );
+              CREATE INDEX strike_user_active ON mod_text_strike (user_id, expires_at) WHERE state = 'active';
+
+              -- The roll-out switches and the numbers a lead may change at run time. One row per surface, plus the global row '*' that holds the
+              -- thresholds JSON, the guard settings and the strike period. A surface row leaves a column NULL to follow the global row.
+              -- Every surface starts at mode 'off': the old pipeline keeps running for a surface until a lead sets it to 'enforce' (PHASE0 X2).
+              CREATE TABLE mod_text_config (
+                scope               text        PRIMARY KEY CHECK (scope IN ('*', 'username', 'display_name', 'tag', 'bio', 'caption', 'comment', 'reply', 'chat', 'search')),
+                mode                text        NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'shadow', 'lexicon_only', 'enforce')),
+                rollout_percent     integer     NOT NULL DEFAULT 0 CHECK (rollout_percent BETWEEN 0 AND 100),
+                thresholds          jsonb       CHECK (thresholds IS NULL OR (jsonb_typeof(thresholds) = 'object' AND pg_column_size(thresholds) <= 8192)),
+                guard_enabled       boolean,
+                guard_all_uncovered boolean,
+                guard_from          double precision CHECK (guard_from IS NULL OR guard_from BETWEEN 0 AND 1),
+                strike_days         integer     CHECK (strike_days IS NULL OR strike_days BETWEEN 1 AND 365),
+                config_version      bigint      NOT NULL DEFAULT 1 CHECK (config_version >= 1),
+                updated_by          uuid,                                                -- admin id; NULL for the first rows written by this migration
+                updated_at          timestamptz NOT NULL DEFAULT now(),
+                CONSTRAINT cfg_global CHECK (scope <> '*' OR (mode = 'off' AND rollout_percent = 0 AND guard_enabled IS NOT NULL AND guard_all_uncovered IS NOT NULL AND guard_from IS NOT NULL AND strike_days IS NOT NULL))
+              );
+              INSERT INTO mod_text_config (scope, guard_enabled, guard_all_uncovered, guard_from, strike_days) VALUES ('*', true, true, 0.5, 90);
+              INSERT INTO mod_text_config (scope) SELECT s FROM unnest(ARRAY['username', 'display_name', 'tag', 'bio', 'caption', 'comment', 'reply', 'chat', 'search']) AS s;
+
+              -- Every change is kept: who, when, before and after. Nobody edits the roll-out without a trace.
+              CREATE TABLE mod_text_config_audit (
+                id         bigserial   PRIMARY KEY,
+                scope      text        NOT NULL,
+                changed_at timestamptz NOT NULL DEFAULT now(),
+                changed_by uuid,
+                before     jsonb,
+                after      jsonb       NOT NULL
+              );
+              CREATE INDEX mod_cfg_audit_scope_time ON mod_text_config_audit (scope, changed_at DESC);
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP TABLE IF EXISTS mod_text_config_audit;
+              DROP TABLE IF EXISTS mod_text_config;
+              DROP TABLE IF EXISTS mod_text_strike;
+              DROP TABLE IF EXISTS mod_text_appeal;
+              DROP TABLE IF EXISTS mod_text_review;
+              DROP TABLE IF EXISTS mod_text_decision;
+              DROP TABLE IF EXISTS mod_lexicon;

@@ -51,6 +51,13 @@ public class UserProfileServiceImpl implements UserProfileService {
     void setHandleGuard(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.reels.viewer.HandleGuard g) {
         this.handleGuard = g;
     }
+    /** Text moderation v2 (optional): checks every changed text field BEFORE any is applied. Absent or mode off = nothing changes. */
+    private ak.dev.nibras.app.moderation.text.service.ProfileTextGate textGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTextGate(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.moderation.text.service.ProfileTextGate g) {
+        this.textGate = g;
+    }
     private final UserMapper            userMapper;
     private final PublicProfileReader   publicProfiles;
     private final S3StorageService      s3;
@@ -99,13 +106,31 @@ public class UserProfileServiceImpl implements UserProfileService {
         UserProfile profile = findProfileOrThrow(myId);
 
         int changes = 0;
-        if (req.displayName()     != null) {
-            // spec §3.2: no hidden direction controls, zero-width tricks, invisible-only names or fake badges
-            profile.setDisplayName(handleGuard != null ? handleGuard.sanitizeDisplayName(req.displayName())
-                    : ak.dev.nibras.app.feed.reels.viewer.DisplayNames.sanitize(req.displayName(), 50, true));
+        String newDisplayName = req.displayName() == null ? null : (handleGuard != null ? handleGuard.sanitizeDisplayName(req.displayName())
+                // spec §3.2: no hidden direction controls, zero-width tricks, invisible-only names or fake badges
+                : ak.dev.nibras.app.feed.reels.viewer.DisplayNames.sanitize(req.displayName(), 50, true));
+
+        // Text moderation v2: EVERY changed text field is checked before any is applied or saved, so a refusal never leaves a half-saved
+        // profile (the old two-request flow could save the first and refuse the second). A field that did not change is not checked again.
+        // Mode off (the default for every surface) answers CLEAN without reading anything.
+        Boolean bioLimited = null;                       // null = the bio did not change
+        if (textGate != null) {
+            if (newDisplayName != null && !newDisplayName.equals(profile.getDisplayName())) textGate.check(myId, "display_name", "display_name", newDisplayName);
+            if (req.profileBio() != null && !req.profileBio().equals(profile.getProfileBio())) {
+                bioLimited = textGate.check(myId, "bio", "bio", req.profileBio()) == ak.dev.nibras.app.moderation.text.service.ProfileTextGate.Verdict.LIMITED;
+            }
+            if (req.selfDescriber() != null && !req.selfDescriber().equals(profile.getSelfDescriber())) textGate.check(myId, "bio", "self_describer", req.selfDescriber());
+            if (req.location() != null && !req.location().equals(profile.getLocation())) textGate.check(myId, "bio", "location", req.location());
+            if (req.academicTitle() != null && !req.academicTitle().equals(profile.getAcademicTitle())) textGate.check(myId, "bio", "academic_title", req.academicTitle());
+            if (req.institutionName() != null && !req.institutionName().equals(profile.getInstitutionName())) textGate.check(myId, "bio", "institution", req.institutionName());
+        }
+
+        if (newDisplayName != null) { profile.setDisplayName(newDisplayName); changes++; }
+        if (req.profileBio()      != null) {
+            profile.setProfileBio(req.profileBio());
+            if (bioLimited != null) profile.setBioLimited(bioLimited ? Boolean.TRUE : Boolean.FALSE);   // the flag follows the NEW text
             changes++;
         }
-        if (req.profileBio()      != null) { profile.setProfileBio(req.profileBio());           changes++; }
         if (req.selfDescriber()   != null) { profile.setSelfDescriber(req.selfDescriber());     changes++; }
         if (req.location()        != null) { profile.setLocation(req.location());               changes++; }
         if (req.academicTitle()   != null) { profile.setAcademicTitle(req.academicTitle());     changes++; }

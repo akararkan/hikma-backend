@@ -97,6 +97,9 @@ public class GlobalExceptionHandler {
                 .errorCode(ex.getErrorCode())
                 .details(ex.getDetails().isEmpty() ? null : ex.getDetails())
                 .traceId(traceId)
+                .messageKey(ex instanceof ContentRejectedException r ? r.getMessageKey() : null)
+                .decisionId(ex instanceof ContentRejectedException r && r.getDecisionId() != null ? r.getDecisionId().toString() : null)
+                .appealable(ex instanceof ContentRejectedException r ? r.isAppealable() : null)
                 .build();
 
         return ResponseEntity.status(status).body(body);

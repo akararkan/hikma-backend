@@ -53,6 +53,10 @@ public class UserProfile extends BaseAuditEntity implements ak.dev.nibras.app.co
     @Column("profile_bio")
     private String profileBio;
 
+    /** Text moderation v2: the bio was limited by the text check. Shown to its owner only. Null/false = not limited. */
+    @Column("bio_limited")
+    private Boolean bioLimited;
+
     /** Short tagline shown under the name. */
     @Column("self_describer")
     private String selfDescriber;

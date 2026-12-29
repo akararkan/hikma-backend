@@ -55,6 +55,7 @@ public class ChatSearchService {
         if (m == null || MessageType.SYSTEM.name().equals(m.getType()) || !StringUtils.hasText(m.getBody())) {
             return;
         }
+        if (Boolean.TRUE.equals(m.getLimited())) return;   // text moderation v2: a limited text is never searchable
         ChatMessageDocument doc = ChatMessageDocument.builder()
                 .id(ChatMessageDocument.idOf(m.getMessageId()))
                 .messageId(m.getMessageId())

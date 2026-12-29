@@ -73,7 +73,7 @@ public class SearchIndexer {
         }
 
         String text = p.getTextContent() == null ? "" : p.getTextContent();
-        List<TagService.Assigned> assigned = tags.assign(contentType, postId, text);
+        List<TagService.Assigned> assigned = tags.assign(contentType, postId, text, p.getAuthorId());
         String caption = TagExtractor.withoutTags(text);
 
         // enrichment layers (OCR / ASR) that passed their quality gate
@@ -132,6 +132,7 @@ public class SearchIndexer {
     public String notIndexableReason(PostByIdEntity p) {
         String status = p.getStatus();
         if (status != null && !"PUBLISHED".equalsIgnoreCase(status)) return "STATUS_" + status.toUpperCase(Locale.ROOT);
+        if (Boolean.TRUE.equals(p.getLimited())) return "LIMITED";      // text moderation v2: a limited caption is never searchable
         String vis = p.getVisibility() == null ? "PUBLIC" : p.getVisibility().toUpperCase(Locale.ROOT);
         boolean publicVis = "PUBLIC".equals(vis);
         boolean followers = "FOLLOWERS_ONLY".equals(vis) || "FOLLOWERS".equals(vis);

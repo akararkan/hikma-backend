@@ -69,7 +69,8 @@ public class PostSearchService {
         return PostSearchDocument.builder()
                 .id(PostSearchDocument.idOf(post.getId()))
                 .authorId(post.getAuthorId() == null ? null : post.getAuthorId().toString())
-                .textContent(post.getTextContent())
+                // text moderation v2: a limited caption is not searchable (the post stays findable by author and type)
+                .textContent(Boolean.TRUE.equals(post.getLimited()) ? null : post.getTextContent())
                 .postType(post.getPostType())
                 .visibility(post.getVisibility())
                 .status(post.getStatus())
@@ -78,7 +79,7 @@ public class PostSearchService {
                 .locationLng(post.getLocationLng())
                 // The tag engine's grammar and canonical keys: every script, so #Türkiye is `türkiye`, not `t`.
                 .hashtags(new java.util.ArrayList<>(ak.dev.nibras.app.post.cassandra.service.CassandraHashtagService
-                        .extractHashtags(post.getTextContent())))
+                        .extractHashtags(Boolean.TRUE.equals(post.getLimited()) ? null : post.getTextContent())))
                 .mentionedUserIds(List.of())   // resolved later when usernames available
                 .reactionCount(0L)
                 .commentCount(0L)

@@ -106,6 +106,25 @@ public interface MessageByConversationRepository
                              @Param("messageId") long messageId,
                              @Param("status") String status);
 
+    /**
+     * Text moderation v2: set the "limited" flag of a delivered message. Written USING TTL for a disappearing conversation, the same rule as
+     * {@link #editBodyWithTtl}: a plain UPDATE would leave one never-expiring cell behind and resurrect the row after it expired.
+     */
+    @Query("UPDATE messages_by_conversation USING TTL :ttl SET limited = true " +
+           "WHERE conversation_id = :cid AND bucket = :bucket AND message_id = :messageId")
+    void setLimitedWithTtl(@Param("cid") UUID conversationId,
+                           @Param("bucket") int bucket,
+                           @Param("messageId") long messageId,
+                           @Param("ttl") int ttl);
+
+    /** Text moderation v2: set the "limited" flag (no TTL), or clear it with null (a cell delete). */
+    @Query("UPDATE messages_by_conversation SET limited = :limited " +
+           "WHERE conversation_id = :cid AND bucket = :bucket AND message_id = :messageId")
+    void setLimited(@Param("cid") UUID conversationId,
+                    @Param("bucket") int bucket,
+                    @Param("messageId") long messageId,
+                    @Param("limited") Boolean limited);
+
     /** Soft delete: tombstone the row and null its content, keeping ordering intact. */
     @Query("UPDATE messages_by_conversation SET deleted = true, body = null, media = null " +
            "WHERE conversation_id = :cid AND bucket = :bucket AND message_id = :messageId")

@@ -1,0 +1,19 @@
+databaseChangeLog:
+  # Text moderation v2, Wave B (docs/moderation/PHASE3_BACKEND.md). ADDITIVE ONLY, on top of 044 and 045 (already applied on the dev database, never edited).
+  #   - user_profiles.bio_limited: the bio was LIMITED by the text check. A limited bio is shown to its owner only; guests, search and share cards get an
+  #     empty bio. Nullable with a default so an old reader (and the existing INSERT paths) never fail; NULL and false both mean "not limited".
+  #     Cassandra gets its own "limited" columns from the app's additive column initialisers, never from Liquibase.
+  - changeSet:
+      id: 046-text-moderation-wave-b
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS bio_limited boolean DEFAULT false;
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              ALTER TABLE user_profiles DROP COLUMN IF EXISTS bio_limited;
