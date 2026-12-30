@@ -105,6 +105,12 @@ public class MessageService {
     private final PollService pollService;
     /** CH1: attachments / voice / location seam (docs/chat/CHAT_MEDIA_LOCATION.md). No-ops when every flag is off. */
     private final ak.dev.nibras.app.chat.attachments.ChatMediaHooks mediaHooks;
+    /** Feed ranking: counts a shared post or reel (optional: absent in slices that do not load the feed). */
+    private ak.dev.nibras.app.feed.social.ShareSignalService shareSignals;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShareSignals(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.social.ShareSignalService shareSignals) { this.shareSignals = shareSignals; }
+
     /** SHARE cards: validates a reference on send (the sender must be able to see and share the item). */
     private final ak.dev.nibras.app.sharing.ShareCardService shareCards;
     private final ak.dev.nibras.app.chat.cassandra.repository.MediaByConversationRepository mediaGalleryRepo;
@@ -259,6 +265,12 @@ public class MessageService {
                     : previewOf(req.getBody(), type, media);
             dispatch(convo, senderId, directPeer, decision, request, requestJustCreated,
                     response, preview, req.isSilent());
+
+            // a post or reel sent in a chat is a share signal for the feed (once per person, post and day; best effort)
+            if (shareSignals != null && req.getType() == MessageType.SHARE && req.getShare() != null) {
+                try { shareSignals.messageShared(senderId, req.getShare().getContentType(), req.getShare().getContentId()); }
+                catch (RuntimeException ignored) { /* never fails the send */ }
+            }
 
             return response;
         } catch (RuntimeException e) {

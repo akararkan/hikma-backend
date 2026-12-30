@@ -1,0 +1,28 @@
+databaseChangeLog:
+  # Feed tabs (docs/feed-tabs/BACKEND.md). ADDITIVE ONLY.
+  #   post_share_signals: one row per person, per post, per kind (MESSAGE = sent in a chat, STORY = put on a story), per day.
+  #   The primary key IS the de-duplication: a share spree counts once per post per day, and the per-person daily cap reads
+  #   the same rows. Ids only, no text.
+  - changeSet:
+      id: 050-feed-share-signals
+      author: nibras
+      changes:
+        - sql:
+            splitStatements: false
+            stripComments: true
+            sql: |
+              CREATE TABLE IF NOT EXISTS post_share_signals (
+                  actor_id    uuid         NOT NULL,
+                  day         date         NOT NULL,
+                  post_id     uuid         NOT NULL,
+                  kind        varchar(12)  NOT NULL,
+                  created_at  timestamptz  NOT NULL DEFAULT now(),
+                  PRIMARY KEY (actor_id, day, post_id, kind)
+              );
+              CREATE INDEX IF NOT EXISTS idx_post_share_signals_post ON post_share_signals (post_id, day);
+      rollback:
+        - sql:
+            splitStatements: false
+            sql: |
+              DROP INDEX IF EXISTS idx_post_share_signals_post;
+              DROP TABLE IF EXISTS post_share_signals;

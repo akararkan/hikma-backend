@@ -100,3 +100,5 @@ databaseChangeLog:
       file: db/changelog/changes/048-post-actions.yaml
   - include:
       file: db/changelog/changes/049-post-actions-review-fixes.yaml
+  - include:
+      file: db/changelog/changes/050-feed-share-signals.yaml

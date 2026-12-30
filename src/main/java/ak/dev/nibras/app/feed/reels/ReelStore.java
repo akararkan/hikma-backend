@@ -154,6 +154,26 @@ public class ReelStore {
         return out;
     }
 
+    /**
+     * Completions per qualified view over the last 30 days, for the reels that have at least {@code minQualified} qualified
+     * views (a smaller sample says nothing and is left out, so the feed keeps its prior for them). Feeds the "watched to the end"
+     * term of the For You score.
+     */
+    public Map<UUID, Double> completionRates(Collection<UUID> reelIds, int minQualified) {
+        if (reelIds == null || reelIds.isEmpty()) return Map.of();
+        Map<UUID, Double> out = new HashMap<>();
+        jdbc.query("""
+                SELECT reel_id, COUNT(*) FILTER (WHERE qualified) AS q, COUNT(*) FILTER (WHERE qualified AND completed) AS c
+                  FROM reel_views WHERE reel_id = ANY(:ids) AND created_at >= :since GROUP BY reel_id
+                """, new MapSqlParameterSource("ids", uuids(reelIds))
+                .addValue("since", ReelDb.ts(Instant.now().minus(Duration.ofDays(30)))),
+                rs -> {
+                    long q = rs.getLong("q");
+                    if (q >= Math.max(1, minQualified)) out.put(ReelDb.uuid(rs, "reel_id"), Math.min(1.0, (double) rs.getLong("c") / q));
+                });
+        return out;
+    }
+
     /** Duration and content hash of media assets (first video of a Reel). The hash is the near-duplicate key. */
     public Map<UUID, MediaInfo> mediaInfo(Collection<UUID> mediaIds) {
         if (mediaIds == null || mediaIds.isEmpty()) return Map.of();

@@ -232,10 +232,9 @@ public class ShareService {
             }
             var sentMessage = messages.send(conversationId, sender, m);
 
-            boolean counted = rtype.equals("USER") && recordDelivery(shareId, sender, r.id(), type, contentKey);
-            if (counted && (type == ShareContentType.POST || type == ShareContentType.REEL)) {
-                try { postShares.recordShare(contentKey, sender, null); } catch (Exception e) { log.debug("[SHARE] count skipped: {}", e.getMessage()); }
-            }
+            if (rtype.equals("USER")) recordDelivery(shareId, sender, r.id(), type, contentKey);
+            // The share signal itself (public count, author, affinity, feed ranking) is counted where the card is sent
+            // (MessageService, which every chat share goes through): once per person, per post, per day (ShareSignalService).
             if (rtype.equals("USER")) notifyRecipient(r.id(), sender, conversationId);
             return new RecipientResult(rtype, r.id(), request ? "REQUEST" : "SENT", conversationId, sentMessage.messageId());
         } catch (ak.dev.nibras.app.common.exception.AppException e) {
@@ -327,11 +326,36 @@ public class ShareService {
                 links.urlOf(l), summary);
     }
 
+    /** Feed ranking: counts a post put on a story (optional: absent in slices that do not load the feed). */
+    private ak.dev.nibras.app.feed.social.ShareSignalService shareSignals;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShareSignals(@org.springframework.context.annotation.Lazy ak.dev.nibras.app.feed.social.ShareSignalService shareSignals) { this.shareSignals = shareSignals; }
+
     public void event(UUID userId, String event, String type, String id, String channel, String source) {
         if (event == null || event.isBlank() || event.length() > 40) return;
+        countStoryShare(userId, event, type, id);
         jdbc.update("INSERT INTO share_events (id, user_id, event, content_type, content_id, channel, source) VALUES (:i,:u,:e,:t,:c,:ch,:s)",
                 new MapSqlParameterSource("i", UUID.randomUUID()).addValue("u", userId).addValue("e", event)
                         .addValue("t", trunc(type, 16)).addValue("c", trunc(id, 128)).addValue("ch", trunc(channel, 16)).addValue("s", trunc(source, 8)));
+    }
+
+    /**
+     * "Add to story" has no server step of its own (the story is created through the story routes, with no link back to the
+     * post), so the client's {@code share_story_started} event is the only record of it. It counts as a share only when the item
+     * is a post or reel this person may see, may be put on a story, and is not their own (ShareSignalService de-duplicates).
+     */
+    private void countStoryShare(UUID userId, String event, String type, String id) {
+        if (shareSignals == null || userId == null || !"share_story_started".equals(event)) return;
+        try {
+            ShareContentType t = ShareContentType.parse(type).orElse(null);
+            if (t != ShareContentType.POST && t != ShareContentType.REEL) return;
+            ShareableContent c = content.resolve(t, id, userId);
+            if (!c.found() || !c.available() || c.viewerIsOwner() || !optionsFor(c, false).allowed().addToStory()) return;
+            shareSignals.storyShared(userId, t.name(), c.id());
+        } catch (Exception e) {
+            log.debug("[SHARE] story share not counted: {}", e.getMessage());
+        }
     }
 
     private static String trunc(String s, int n) { return s == null ? null : (s.length() <= n ? s : s.substring(0, n)); }

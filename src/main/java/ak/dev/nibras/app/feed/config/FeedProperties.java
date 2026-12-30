@@ -32,6 +32,9 @@ public class FeedProperties {
     private Session session = new Session();
     private Reels reels = new Reels();
     private Trending trending = new Trending();
+    private Timeline timeline = new Timeline();
+    private Paging paging = new Paging();
+    private Shares shares = new Shares();
 
     // ═══════════════════════════════════════════════════════════════════════
     //  §3  Social graph and social proof
@@ -185,6 +188,65 @@ public class FeedProperties {
         /** A Reels unit at most once per this many stories. */
         private int reelsUnitEvery = 10;
         private int pageSize = 20;
+        /**
+         * For You only: the share of every page reserved for the NEWEST public posts (chronological, whoever wrote them),
+         * so a new post appears even when it has no engagement yet. 0 turns it off. (docs/feed-tabs/BACKEND.md)
+         */
+        private double latestShare = 0.25;
+        /** How many newest public posts For You reads per page to fill those slots (and to never be empty). */
+        private int latestPool = 40;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  Followed timeline read-through (Following tab and the followed part of For You)
+    // ═══════════════════════════════════════════════════════════════════════
+    /** Keeps a page near its size when the first pass is thin (everything it found was filtered, seen or already delivered). */
+    @Getter @Setter
+    public static class Paging {
+        /** Extra passes after the first one, each continuing from the previous pass's cursor. 0 turns the refill off. */
+        private int maxRefills = 6;
+        /** Stop refilling after this long, whatever the count. */
+        private long refillBudgetMs = 2500;
+        /** For You and Friends refill when fewer than this share of the page came back; Following always fills the page. */
+        private double minFill = 0.75;
+    }
+
+    @Getter @Setter
+    public static class Timeline {
+        /**
+         * When the viewer's {@code feed_by_user} slice is thinner than the page (posts that were never fanned out, e.g. seeded
+         * data, a dropped fanout, an old follow), the followed authors' newest rows are read from {@code posts_by_author}.
+         */
+        private boolean pullEnabled = true;
+        /** At most this many followed authors are read (strongest relationships first). */
+        private int pullMaxAuthors = 150;
+        /** Newest rows read per author per page. */
+        private int pullPerAuthor = 8;
+        /** Concurrent read groups (the authors are split into this many sequential groups on the shared executor). */
+        private int pullParallelism = 8;
+        /** The whole pull gives up after this long and serves what finished. */
+        private long pullTimeoutMs = 1500;
+        /** The pull is switched off for {@code pullBreakerOpenMs} after this many consecutive failed or timed-out pulls. */
+        private int pullBreakerFailures = 3;
+        private long pullBreakerOpenMs = 30_000;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  Share signals (a post sent in a message, a post put on a story)
+    // ═══════════════════════════════════════════════════════════════════════
+    @Getter @Setter
+    public static class Shares {
+        /** Master switch for counting message and story shares as a share signal. */
+        private boolean enabled = true;
+        /**
+         * Weight of one counted share by kind, in units of an ordinary share (1.0). It scales the learned interest and the
+         * creator affinity the sharer gives the post; the public share count itself moves by one per counted share.
+         * 0 turns that kind off.
+         */
+        private double messageWeight = 1.0;
+        private double storyWeight = 1.0;
+        /** Counted shares per person per day, all kinds together: a share spree stops counting after this many. */
+        private int maxPerUserPerDay = 30;
     }
 
     // ═══════════════════════════════════════════════════════════════════════

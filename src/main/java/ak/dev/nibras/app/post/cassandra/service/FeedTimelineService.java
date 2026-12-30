@@ -27,6 +27,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Collection;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -384,6 +387,130 @@ public class FeedTimelineService {
         } catch (Exception e) {
             log.debug("[FEED] realtime push failed for {}: {}", viewerId, e.getMessage());
         }
+    }
+
+    // ── Followed timeline with read-through (Following tab, followed part of For You) ──────────────────────────
+
+    /** Feed settings (the read-through limits); absent in unit tests that build this class by hand, which then use the defaults. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.feed.config.FeedProperties feedProps;
+
+    private final AtomicInteger pullFailures = new AtomicInteger(0);
+    private final AtomicLong    pullOpenedAt = new AtomicLong(0L);
+
+    /**
+     * The viewer's followed timeline, newest first, strictly older than {@code before} (null = first page).
+     *
+     * <p>Exactly {@link #homeFeed} / {@link #homeFeedAfter} while {@code feed_by_user} fills the page. When that slice is THINNER
+     * than the page (posts that were never fanned out: seeded data, a dropped fanout, an old follow, the breaker above) the
+     * followed authors' newest rows are read from {@code posts_by_author} and merged: deduplicated by post id, newest first.
+     * The cursor contract stays loss-free: an author whose read returned a full {@code pullPerAuthor} rows may have older rows
+     * that were not read, so nothing older than that author's oldest row is returned in this page (the next page re-enters the
+     * window from the cursor). Audience, blocks, mutes, status and moderation are applied by the caller's eligibility gate
+     * exactly as for fanned-out rows; only {@code ONLY_ME} rows of other authors are dropped here.</p>
+     *
+     * @param followedSupplier the authors to read, strongest relationship first (asked only when the slice is thin); capped by
+     *                         {@code pullMaxAuthors}
+     */
+    public List<FeedByUserEntity> followingTimeline(UUID viewer, java.util.function.Supplier<Collection<UUID>> followedSupplier,
+                                                    Instant before, int pageSize) {
+        List<FeedByUserEntity> base = before == null ? homeFeed(viewer, pageSize) : homeFeedAfter(viewer, before, pageSize);
+        ak.dev.nibras.app.feed.config.FeedProperties.Timeline cfg = feedProps == null
+                ? new ak.dev.nibras.app.feed.config.FeedProperties.Timeline() : feedProps.getTimeline();
+        if (!cfg.isPullEnabled() || base.size() >= pageSize || pullBreakerOpen(cfg)) {
+            return base;                                        // cheap path: the fan-out slice already fills the page
+        }
+        try {
+            Collection<UUID> followed = followedSupplier == null ? null : followedSupplier.get();
+            if (followed == null || followed.isEmpty()) return base;
+            return pullAndMerge(viewer, followed, before, pageSize, base, cfg);
+        } catch (RuntimeException e) {
+            log.warn("[FEED] followed read-through failed, serving the fan-out slice: {}", e.toString());
+            return base;
+        }
+    }
+
+    private boolean pullBreakerOpen(ak.dev.nibras.app.feed.config.FeedProperties.Timeline cfg) {
+        long openedAt = pullOpenedAt.get();
+        if (openedAt <= 0L) return false;
+        if (System.currentTimeMillis() - openedAt < cfg.getPullBreakerOpenMs()) return true;
+        pullOpenedAt.compareAndSet(openedAt, 0L);          // half-open: the next pull is the probe
+        return false;
+    }
+
+    private List<FeedByUserEntity> pullAndMerge(UUID viewer, Collection<UUID> followed, Instant before, int pageSize,
+                                                List<FeedByUserEntity> base,
+                                                ak.dev.nibras.app.feed.config.FeedProperties.Timeline cfg) {
+        List<UUID> authors = new ArrayList<>(Math.min(followed.size(), cfg.getPullMaxAuthors()));
+        for (UUID a : followed) {
+            if (a == null || a.equals(viewer)) continue;
+            authors.add(a);
+            if (authors.size() >= Math.max(1, cfg.getPullMaxAuthors())) break;
+        }
+        if (authors.isEmpty()) return base;
+        int perAuthor = Math.max(1, cfg.getPullPerAuthor());
+        int groups = Math.max(1, Math.min(cfg.getPullParallelism(), authors.size()));
+
+        List<CompletableFuture<List<PostByAuthorEntity[]>>> futures = new ArrayList<>(groups);
+        for (int g = 0; g < groups; g++) {
+            final int slot = g;
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                List<PostByAuthorEntity[]> out = new ArrayList<>();
+                for (int i = slot; i < authors.size(); i += groups) {
+                    UUID author = authors.get(i);
+                    List<PostByAuthorEntity> rows = before == null
+                            ? postByAuthorRepo.firstPage(author, perAuthor)
+                            : postByAuthorRepo.nextPage(author, before, perAuthor);
+                    out.add(rows == null ? new PostByAuthorEntity[0] : rows.toArray(new PostByAuthorEntity[0]));
+                }
+                return out;
+            }, taskExecutor));
+        }
+        try {
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).get(cfg.getPullTimeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
+            // serve what finished; repeated trouble switches the pull off for a while
+            if (pullFailures.incrementAndGet() >= cfg.getPullBreakerFailures()
+                    && pullOpenedAt.compareAndSet(0L, System.currentTimeMillis())) {
+                log.error("[FEED] followed read-through breaker OPENED after {} consecutive failures; paused {} ms",
+                        pullFailures.get(), cfg.getPullBreakerOpenMs());
+            }
+            futures.forEach(f -> { if (!f.isDone()) f.cancel(true); });
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return base;
+        }
+
+        Instant horizon = null;                                     // nothing older than this is safe to return (see the Javadoc)
+        List<PostByAuthorEntity> pulled = new ArrayList<>();
+        boolean allDone = true;
+        for (CompletableFuture<List<PostByAuthorEntity[]>> f : futures) {
+            if (!f.isDone() || f.isCompletedExceptionally() || f.isCancelled()) { allDone = false; continue; }
+            for (PostByAuthorEntity[] rows : f.join()) {
+                for (PostByAuthorEntity r : rows) pulled.add(r);
+                if (rows.length >= perAuthor && rows[rows.length - 1].getCreatedAt() != null) {
+                    Instant oldest = rows[rows.length - 1].getCreatedAt();
+                    if (horizon == null || oldest.isAfter(horizon)) horizon = oldest;
+                }
+            }
+        }
+        if (allDone) pullFailures.set(0);
+
+        List<FeedByUserEntity> merged = new ArrayList<>(base.size() + pulled.size());
+        Set<UUID> seen = new HashSet<>();
+        for (FeedByUserEntity r : base) if (r.getPostId() != null && seen.add(r.getPostId())) merged.add(r);
+        for (PostByAuthorEntity p : pulled) {
+            if (p.getPostId() == null || p.getCreatedAt() == null || !seen.add(p.getPostId())) continue;
+            String vis = p.getVisibility() == null ? "PUBLIC" : p.getVisibility().toUpperCase();
+            if ("ONLY_ME".equals(vis) || "PRIVATE".equals(vis)) continue;
+            merged.add(FeedByUserEntity.builder()
+                    .userId(viewer).createdAt(p.getCreatedAt()).postId(p.getPostId()).authorId(p.getAuthorId())
+                    .postType(p.getPostType()).textPreview(p.getTextPreview()).mediaUrl(p.getMediaUrl()).entityType("POST").build());
+        }
+        final Instant h = horizon;
+        if (h != null) merged.removeIf(r -> r.getCreatedAt() != null && r.getCreatedAt().isBefore(h));
+        merged.sort(Comparator.comparing(FeedByUserEntity::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
+        return merged.size() > pageSize ? new ArrayList<>(merged.subList(0, pageSize)) : merged;
     }
 
     // ── Read path ───────────────────────────────────────────────────────────

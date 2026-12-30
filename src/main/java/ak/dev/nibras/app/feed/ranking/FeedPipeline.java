@@ -91,7 +91,7 @@ public class FeedPipeline {
     /** How many of the newest photo posts / reels a media-only Trending request adds to its pool. */
     private static final int MEDIA_POOL = 150;
 
-    private enum Src { FOLLOWED, SOCIAL, INTEREST, DISCOVERY, TRENDING, RESEARCH, QUESTION }
+    private enum Src { FOLLOWED, SOCIAL, INTEREST, DISCOVERY, TRENDING, RESEARCH, QUESTION, LATEST }
 
     /** A post on its way through the pipeline. */
     private static final class Cand {
@@ -142,6 +142,12 @@ public class FeedPipeline {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setDeclared(ak.dev.nibras.app.signup.interests.DeclaredInterestSource declared) { this.declared = declared; }
 
+    /** Reel watch outcomes (completions per qualified view). Optional: without it the prior completion rate is used, as before. */
+    private ak.dev.nibras.app.feed.reels.ReelStore reelStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setReelStore(ak.dev.nibras.app.feed.reels.ReelStore reelStore) { this.reelStore = reelStore; }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setCoverVariants(ak.dev.nibras.app.media.service.MediaVariantHydrator coverVariants) { this.coverVariants = coverVariants; }
 
@@ -176,6 +182,11 @@ public class FeedPipeline {
         FeedPage page;
         try {
             page = execute(req, requestId, sessionId);
+            // For You is never empty: with every source thin or already seen, the newest public posts come back once more
+            if (page.items().isEmpty() && req.surface() == Surface.FOR_YOU && (req.cursor() == null || req.cursor().isBlank())) {
+                page = execute(req, requestId, sessionId, true);
+            }
+            page = refill(req, requestId, sessionId, page);
         } catch (RuntimeException e) {
             // Safe fallback (§22.5): the personalised stages failed → chronological following + cached trending,
             // with eligibility intact (execute() applies it in every path), flagged degraded for monitoring.
@@ -187,6 +198,43 @@ public class FeedPipeline {
         sample.stop(meters.timer("feed.page.latency", "surface", req.surface().name(), "degraded", String.valueOf(page.degraded())));
         return page;
     }
+
+    /**
+     * A page must not come back short, or empty, while older rows exist. A pass can lose everything it found (rows of deleted or
+     * hidden posts, authors that are blocked, posts already delivered in this session), and then its cursor already points past them.
+     * The next pass simply continues from that cursor, for the missing number of cards, until the page is full, the sources are
+     * exhausted (no cursor), or the bounded budget is spent. The session carries "already delivered" across the passes, so nothing
+     * repeats, and the page's cursor is the last pass's cursor: every row read before it was consumed (exactly-once for Following).
+     */
+    private FeedPage refill(Request req, String requestId, String sessionId, FeedPage first) {
+        Surface surface = req.surface();
+        FeedProperties.Paging cfg = props.getPaging();
+        if (cfg.getMaxRefills() <= 0 || !(surface == Surface.FOR_YOU || surface == Surface.FOLLOWING || surface == Surface.FRIENDS)) return first;
+        int limit = Math.max(1, Math.min(req.limit(), 50));
+        int minWanted = surface == Surface.FOLLOWING ? limit : (int) Math.ceil(limit * Math.min(1.0, cfg.getMinFill()));
+        if (cards(first.items()) >= minWanted || first.nextCursor() == null) return first;
+
+        List<StoryDto> items = new ArrayList<>(first.items());
+        Set<String> shown = items.stream().filter(s -> s.post() != null).map(s -> s.post().id()).collect(Collectors.toCollection(HashSet::new));
+        String cursor = first.nextCursor();
+        boolean degraded = first.degraded();
+        long deadline = System.nanoTime() + cfg.getRefillBudgetMs() * 1_000_000L;
+        for (int round = 0; round < cfg.getMaxRefills() && cursor != null && cards(items) < minWanted && System.nanoTime() < deadline; round++) {
+            Request next = new Request(req.viewer(), surface, cursor, Math.max(1, limit - cards(items)), sessionId, req.top(), req.scope(), req.scopeId(), req.mediaOnly());
+            FeedPage p = execute(next, requestId, sessionId);
+            degraded |= p.degraded();
+            for (StoryDto s : p.items()) {
+                if (s.post() != null && !shown.add(s.post().id())) continue;
+                if (s.post() == null && items.stream().anyMatch(x -> x.post() == null)) continue;      // one Reels unit per page
+                items.add(s);
+            }
+            cursor = p.nextCursor();
+        }
+        meters.counter("feed.page.refilled", "surface", surface.name()).increment();
+        return new FeedPage(first.feedSessionId(), requestId, degraded, first.surface(), items, cursor, items.isEmpty() && cursor == null, first.serverTime());
+    }
+
+    private static int cards(List<StoryDto> items) { return (int) items.stream().filter(s -> s.post() != null).count(); }
 
     private FeedPage fallback(Request req, String requestId, String sessionId) {
         Request chrono = new Request(req.viewer(), Surface.FOLLOWING, req.cursor(), req.limit(), sessionId, false, null, null);
@@ -204,7 +252,10 @@ public class FeedPipeline {
     //  the pipeline
     // ═════════════════════════════════════════════════════════════════════════
 
-    private FeedPage execute(Request req, String requestId, String sessionId) {
+    private FeedPage execute(Request req, String requestId, String sessionId) { return execute(req, requestId, sessionId, false); }
+
+    /** @param revisitSeen the last resort for an empty For You: posts already seen may come back (behind what is new). */
+    private FeedPage execute(Request req, String requestId, String sessionId, boolean revisitSeen) {
         UUID viewer = req.viewer();
         Instant now = Instant.now();
         int limit = Math.max(1, Math.min(req.limit(), 50));
@@ -243,7 +294,7 @@ public class FeedPipeline {
         // (exactly-once delivery) — the remaining slots go to friend activity, interests, discovery and trending.
         int followedWanted = surface == Surface.FOLLOWING ? limit : (int) Math.ceil(limit * 0.45);
         CompletableFuture<List<FeedByUserEntity>> fTimeline = wantFollowed ? async(() ->
-                firstPage ? timeline.homeFeed(viewer, followedWanted) : timeline.homeFeedAfter(viewer, before, followedWanted),
+                timeline.followingTimeline(viewer, () -> followedAuthors(graph), firstPage ? null : before, followedWanted),
                 "timeline", degraded, true) : CompletableFuture.completedFuture(List.of());
         CompletableFuture<List<ActivityRow>> fSocial = wantSocial ? async(() -> socialRows(graph, before, limit * SOCIAL_FETCH_FACTOR),
                 "social", degraded, false) : CompletableFuture.completedFuture(List.of());
@@ -251,6 +302,9 @@ public class FeedPipeline {
                 "interest", degraded, false) : CompletableFuture.completedFuture(List.of());
         CompletableFuture<List<UUID>> fDiscovery = wantDiscovery ? async(() -> discoveryIds(viewer, before, limit),
                 "discovery", degraded, false) : CompletableFuture.completedFuture(List.of());
+        boolean wantLatest = surface == Surface.FOR_YOU && props.getMix().getLatestShare() > 0;
+        CompletableFuture<List<UUID>> fLatest = wantLatest ? async(() -> latestPublicIds(viewer, before, props.getMix().getLatestPool()),
+                "latest", degraded, false) : CompletableFuture.completedFuture(List.of());
         CompletableFuture<List<Map.Entry<UUID, Integer>>> fTrending = wantTrending ? async(() -> trendingIds(req, viewer),
                 "trending", degraded, false) : CompletableFuture.completedFuture(List.of());
         CompletableFuture<List<FeedByUserEntity>> fResearch = surface == Surface.RESEARCH
@@ -262,6 +316,7 @@ public class FeedPipeline {
         List<ActivityRow> socialRows = fSocial.join();
         List<UUID> interestIds = fInterest.join();
         List<UUID> discoveryIds = fDiscovery.join();
+        List<UUID> latestIds = fLatest.join();
         List<Map.Entry<UUID, Integer>> trending = fTrending.join();
         List<FeedByUserEntity> entityRows = fResearch.join();
 
@@ -314,11 +369,12 @@ public class FeedPipeline {
         socialRows.forEach(r -> socialSet.add(r.postId()));
         Set<UUID> interestSet = new HashSet<>(interestIds);
         Set<UUID> discoverySet = new HashSet<>(discoveryIds);
+        Set<UUID> latestSet = new HashSet<>(latestIds);
         Map<UUID, Integer> trendingN = new HashMap<>();
         trending.forEach(e -> trendingN.put(e.getKey(), e.getValue()));
 
         LinkedHashSet<UUID> toHydrate = new LinkedHashSet<>();
-        toHydrate.addAll(others); toHydrate.addAll(interestIds); toHydrate.addAll(discoveryIds); toHydrate.addAll(trendingN.keySet());
+        toHydrate.addAll(others); toHydrate.addAll(interestIds); toHydrate.addAll(discoveryIds); toHydrate.addAll(latestIds); toHydrate.addAll(trendingN.keySet());
         toHydrate.removeIf(pool::containsKey);
         for (FeedItemResponse i : hydrator.hydrateByIds(new ArrayList<>(toHydrate))) {
             Cand c = pool.computeIfAbsent(i.id(), Cand::new);
@@ -330,6 +386,7 @@ public class FeedPipeline {
             if (socialSet.contains(c.id)) c.src.add(Src.SOCIAL);
             if (interestSet.contains(c.id)) c.src.add(Src.INTEREST);
             if (discoverySet.contains(c.id)) c.src.add(Src.DISCOVERY);
+            if (latestSet.contains(c.id)) c.src.add(Src.LATEST);
             if (trendingN.containsKey(c.id)) c.src.add(Src.TRENDING);
             if (c.item != null && c.storyTime == null) c.storyTime = c.item.createdAt();
         }
@@ -383,7 +440,7 @@ public class FeedPipeline {
         // ── 4/5/6  features + value ─────────────────────────────────────────
         // Explore's grid (media=true) keeps what the viewer has already seen, ranked behind what is new (2026-12-25):
         // with "seen is never repeated" a small network's grid ran dry after a few visits and Explore showed nothing.
-        boolean keepSeen = req.mediaOnly() && surface == Surface.TRENDING;
+        boolean keepSeen = (req.mediaOnly() && surface == Surface.TRENDING) || revisitSeen;
         rank(pool.values(), viewer, graph, filter, session, now, surface, trendingN, keepSeen);
         pool.values().removeIf(c -> c.scored == null);
 
@@ -394,7 +451,7 @@ public class FeedPipeline {
         tStage = stage("compose", tStage);
         // ── 8  delivery ─────────────────────────────────────────────────────
         FeedPage delivered = deliver(req, requestId, sessionId, chosen, session, graph, filter, now, degraded[0],
-                oldestTimeline, oldestEntity, firstPage, offset, pool.size(), reelsEarly);
+                oldestTimeline, oldestEntity, firstPage, offset, pool.size(), reelsEarly, revisitSeen);
         stage("deliver", tStage);
         return delivered;
     }
@@ -467,6 +524,46 @@ public class FeedPipeline {
                 .map(PostDiscoveryService.DiscoveredPost::postId).toList();
         if (declared == null) return ids;
         try { return declared.withoutLess(viewer, ids); } catch (RuntimeException ex) { return ids; }
+    }
+
+    /**
+     * The followed authors the timeline read-through may read: everyone followed when that is within the cap, otherwise the
+     * strongest relationships first (the same ranking that picks friend-activity actors), padded with the rest up to the cap.
+     */
+    private List<UUID> followedAuthors(Graph g) {
+        int cap = Math.max(1, props.getTimeline().getPullMaxAuthors());
+        Set<UUID> following = g.following();
+        if (following.size() <= cap) return new ArrayList<>(following);
+        LinkedHashSet<UUID> out = new LinkedHashSet<>();
+        try {
+            for (UUID id : relationships.topActors(g, cap)) {
+                if (following.contains(id)) out.add(id);
+                if (out.size() >= cap) break;
+            }
+        } catch (RuntimeException e) { log.debug("[FEED] top actors for the read-through unavailable: {}", e.getMessage()); }
+        for (UUID id : following) { if (out.size() >= cap) break; out.add(id); }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * The newest public posts and reels by anyone but the viewer, newest first and strictly older than {@code before}. Read from
+     * {@code search_documents} (public + approved rows only), which needs no Elasticsearch; the discovery index answers when that
+     * query fails. Eligibility (blocks, mutes, audience, status) runs on the result like on every other source.
+     */
+    private List<UUID> latestPublicIds(UUID viewer, Instant before, int limit) {
+        int n = Math.max(1, Math.min(limit, 100));
+        try {
+            return jdbc.queryForList("""
+                    SELECT content_id FROM search_documents
+                     WHERE content_type IN ('POST','REEL') AND visibility = 'PUBLIC' AND moderation_state = 'APPROVED'
+                       AND author_id <> :v AND (CAST(:before AS timestamptz) IS NULL OR published_at < CAST(:before AS timestamptz))
+                     ORDER BY published_at DESC LIMIT :n
+                    """, new MapSqlParameterSource("v", viewer).addValue("n", n)
+                    .addValue("before", before == null ? null : java.sql.Timestamp.from(before)), UUID.class);
+        } catch (RuntimeException e) {
+            log.debug("[FEED] latest public posts from the search table unavailable, using discovery: {}", e.getMessage());
+            return discovery.recentPublicPosts(viewer, n, before).stream().map(PostDiscoveryService.DiscoveredPost::postId).toList();
+        }
     }
 
     /** Trending (§18): unique valid engagers in the window — never raw totals, anti-manipulation by uniqueness. */
@@ -670,6 +767,13 @@ public class FeedPipeline {
         Map<UUID, Long> qimp = sessions.qualifiedImpressions(cands.stream().map(c -> c.id).toList());
         Map<UUID, Instant> seenAt = sessions.seenAt(viewer, cands.stream().map(c -> c.id).toList());
         Map<UUID, Instant> deliveredAt = sessions.deliveredAt(viewer, cands.stream().map(c -> c.id).toList());
+        // watching: completions per qualified view of the reels in the pool (a small sample says nothing and is left out)
+        Map<UUID, Double> completion = Map.of();
+        if (reelStore != null) {
+            List<UUID> videoIds = cands.stream().filter(c -> isReel(c)).map(c -> c.id).toList();
+            try { completion = reelStore.completionRates(videoIds, 10); }
+            catch (RuntimeException e) { log.debug("[FEED] reel completion rates unavailable: {}", e.getMessage()); }
+        }
 
         Iterator<Cand> it = cands.iterator();
         while (it.hasNext()) {
@@ -727,7 +831,7 @@ public class FeedPipeline {
                     && FeedMath.ageHours(item.createdAt(), now) < 24;
 
             ValueModel.Features f = new ValueModel.Features(format(c), contentClass(c), FeedMath.ageHours(item.createdAt(), now),
-                    imp, item.reactionCount(), item.commentCount(), item.shareCount(), item.saveCount(), 0.0,
+                    imp, item.reactionCount(), item.commentCount(), item.shareCount(), item.saveCount(), completion.getOrDefault(c.id, 0.0),
                     topicRel, relRel, d == null ? 0 : d.socialBoost(), risk, Math.min(1.0, neg),
                     seenFlag || deliveredAt.containsKey(c.id), untested);
             ValueModel.Scored s = ValueModel.score(f, props);
@@ -775,6 +879,16 @@ public class FeedPipeline {
             return new ArrayList<>(all.stream().sorted(Comparator.comparing((Cand c) -> c.storyTime, Comparator.nullsLast(Comparator.reverseOrder())))
                     .limit(limit).toList());
         }
+        // For You keeps a fixed share of the page for the NEWEST public posts, chronological, whatever their score: a new post
+        // with no engagement yet must still show up. They are set aside here, the rest is composed as usual, and they are
+        // woven back in at even spacing at the end.
+        List<Cand> latest = s == Surface.FOR_YOU ? pickLatest(all, limit, session) : List.of();
+        if (!latest.isEmpty()) {
+            Set<UUID> latestIds = latest.stream().map(c -> c.id).collect(Collectors.toSet());
+            all = all.stream().filter(c -> !latestIds.contains(c.id)).collect(Collectors.toCollection(ArrayList::new));
+            byId = all.stream().collect(Collectors.toMap(c -> c.id, c -> c, (a, b) -> a, LinkedHashMap::new));
+        }
+        final Map<UUID, Cand> byIdFinal = byId;
         // §12.3 two-stage ranking: the light score already ran for everyone; only the best `preRankKeep` reach the
         // composer (followed rows are must-keep and always pass).
         List<Candidate> sorted = all.stream().map(c -> c.scored)
@@ -782,13 +896,13 @@ public class FeedPipeline {
                 .skip(s == Surface.TRENDING ? offset : 0)
                 .filter(new java.util.function.Predicate<>() {
                     int kept = 0;
-                    public boolean test(Candidate c) { return byId.get(c.postId()).timelineRow || kept++ < props.getRanking().getPreRankKeep(); }
+                    public boolean test(Candidate c) { return byIdFinal.get(c.postId()).timelineRow || kept++ < props.getRanking().getPreRankKeep(); }
                 }).toList();
 
         // must-keep: the followed timeline window (exactly-once); the rest compete for the remaining slots
-        List<Candidate> keep = sorted.stream().filter(c -> byId.get(c.postId()).timelineRow).toList();
-        List<Candidate> rest = sorted.stream().filter(c -> !byId.get(c.postId()).timelineRow).toList();
-        int extra = Math.max(0, limit - keep.size());
+        List<Candidate> keep = sorted.stream().filter(c -> byIdFinal.get(c.postId()).timelineRow).toList();
+        List<Candidate> rest = sorted.stream().filter(c -> !byIdFinal.get(c.postId()).timelineRow).toList();
+        int extra = Math.max(0, limit - keep.size() - latest.size());
 
         // Each composition category brings its best candidates to the contest — a global top-N by raw score would
         // starve the categories (friend activity, discovery) whose whole point is to add something the score alone
@@ -815,7 +929,7 @@ public class FeedPipeline {
         FeedComposer.Result fin = FeedComposer.compose(picked, picked.size(), session, props, mode);
         List<Cand> out = new ArrayList<>();
         for (Candidate c : fin.items()) {
-            Cand cand = byId.get(c.postId());
+            Cand cand = byIdFinal.get(c.postId());
             cand.scored = c;                                   // keeps demotion (RECOMMENDED) if the budget demoted it
             if (!c.isFriendStory() && cand.scored.storyType() == StoryType.RECOMMENDED && cand.decision != null
                     && cand.scored.category() == Category.INTEREST && !cand.timelineRow) {
@@ -823,8 +937,34 @@ public class FeedPipeline {
             }
             out.add(cand);
         }
-        return out;
+        return weaveLatest(out, latest);
     }
+
+    /**
+     * The newest public posts, one per author, at most {@code ceil(limit × mix.latestShare)}. Followed-timeline rows are not taken
+     * (they are already on the page); a post that is not publicly visible, or whose canonical row is unknown, is never a pick.
+     */
+    private List<Cand> pickLatest(List<Cand> all, int limit, SessionState session) {
+        int slots = LatestSlots.slots(limit, props.getMix().getLatestShare());
+        if (slots <= 0) return List.of();
+        List<Cand> eligible = new ArrayList<>();
+        for (Cand c : all) {
+            if (c.timelineRow || !c.src.contains(Src.LATEST) || c.scored == null || c.post == null || !"POST".equals(c.item.entityType())) continue;
+            if (session.deliveredPosts.contains(c.id)) continue;          // one story per post per session, like every other pick
+            String vis = c.post.getVisibility();
+            if (vis != null && !"PUBLIC".equalsIgnoreCase(vis)) continue;
+            eligible.add(c);
+        }
+        List<Cand> picked = LatestSlots.pick(eligible, slots, c -> c.item.createdAt(), c -> c.item.authorId());
+        for (Cand c : picked) {                                                 // they bypass the composer, so the session is told here
+            session.deliveredPosts.add(c.id);
+            session.delivered++;
+            session.sinceReelsUnit++;
+        }
+        return picked;
+    }
+
+    private static List<Cand> weaveLatest(List<Cand> composed, List<Cand> latest) { return LatestSlots.weave(composed, latest); }
 
     // ═════════════════════════════════════════════════════════════════════════
     //  delivery
@@ -833,13 +973,13 @@ public class FeedPipeline {
     private FeedPage deliver(Request req, String requestId, String sessionId, List<Cand> chosen, SessionState session,
                              Graph graph, ViewerFilter filter, Instant now, boolean degraded,
                              Instant oldestTimeline, Instant oldestEntity, boolean firstPage, int offset, int poolSize,
-                             CompletableFuture<List<?>> reelsEarly) {
+                             CompletableFuture<List<?>> reelsEarly, boolean revisitSeen) {
         UUID viewer = req.viewer();
         long tp = System.nanoTime();
 
         // resurfacing guard: a seen post may only come back once per 24 h — except on Explore's grid (media=true), which
         // keeps seen posts behind the new ones (rank: keepSeen) so it never runs dry
-        if (!(req.mediaOnly() && req.surface() == Surface.TRENDING)) {
+        if (!revisitSeen && !(req.mediaOnly() && req.surface() == Surface.TRENDING)) {
             Map<UUID, Instant> seenNow = sessions.seenAt(viewer, chosen.stream().map(c -> c.id).toList());
             chosen.removeIf(c -> seenNow.containsKey(c.id) && !c.timelineRow && !sessions.tryResurface(viewer, c.id));
         }
