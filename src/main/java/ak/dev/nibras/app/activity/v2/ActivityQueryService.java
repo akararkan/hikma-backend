@@ -112,6 +112,7 @@ public class ActivityQueryService {
             case COMMENTS -> scan(lo, hi, start, asc, limit,
                     typeSource(userId, UserActivityType.POST_COMMENT.name()), rows -> mapComments(userId, rows));
             case SEARCHES -> searches(userId, type, lo, hi, start, asc, limit);
+            case MY_POSTS, MY_COMMENTS, MY_LIKES -> throw ActivityErrors.notFound();   // served by ManageQueryService
         };
         String next = page.next == null ? null : cursors.encode(userId, filters, page.next);
         log.debug("[ACTIVITY] list {} user={} items={} scanned={} more={} in {} ms", c.key(), userId,

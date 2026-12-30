@@ -471,6 +471,29 @@ public class PostHydrator {
         return enrichFeedItems(out, canonical, reelVariants, viewerId);
     }
 
+    /**
+     * Of these post ids, the ones {@code viewerId} may open right now: the row exists, it is published, its author is not a private
+     * account the viewer may not see, and it is inside the audience the author chose. This is the gate every list in this class
+     * applies ({@code isServable}, {@code hiddenAuthors}, {@code outsideAudience}), asked without building any content: one bulk
+     * read of {@code posts_by_id} and the two shared checks. Used by the activity tab counts. Block and active-account checks are
+     * not part of this class (see {@code ActivityContentResolver.availableIds}).
+     *
+     * @return servable post id to its author id
+     */
+    public Map<UUID, UUID> servableIds(UUID viewerId, java.util.Collection<UUID> postIds) {
+        if (postIds == null || postIds.isEmpty()) return Map.of();
+        Map<UUID, PostByIdEntity> canonical = bulkLoadPosts(new LinkedHashSet<>(postIds));
+        if (canonical.isEmpty()) return Map.of();
+        Set<UUID> hidden = hiddenAuthors(viewerId, canonical.values().stream().map(PostByIdEntity::getAuthorId).toList());
+        Set<UUID> unseen = outsideAudience(viewerId, canonical.values());
+        Map<UUID, UUID> out = new LinkedHashMap<>(canonical.size());
+        for (PostByIdEntity live : canonical.values()) {
+            if (!isServable(live) || hidden.contains(live.getAuthorId()) || unseen.contains(live.getId())) continue;
+            out.put(live.getId(), live.getAuthorId());
+        }
+        return out;
+    }
+
     @Transactional(readOnly = true)
     public List<FeedItemResponse> hydrateReels(List<ReelsByDayEntity> rows) {
         if (rows == null || rows.isEmpty()) return List.of();

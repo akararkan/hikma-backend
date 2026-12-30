@@ -76,6 +76,30 @@ public class ActivityContentResolver {
         return out;
     }
 
+    /**
+     * Which of these posts the viewer may see right now, without building any content: the hydrator's servable gate
+     * ({@link PostHydrator#servableIds}) plus the two checks {@link #available} adds (block in either direction, author
+     * active). Chunks of 100 ids. For the tab counts, which must not cost a full hydration per row. Fails closed.
+     */
+    public Set<UUID> availableIds(UUID viewerId, Collection<UUID> postIds) {
+        Set<UUID> ids = distinct(postIds);
+        Set<UUID> out = new LinkedHashSet<>();
+        List<UUID> all = new ArrayList<>(ids);
+        for (int i = 0; i < all.size(); i += 100) {
+            List<UUID> chunk = all.subList(i, Math.min(all.size(), i + 100));
+            Map<UUID, UUID> servable = hydrator.servableIds(viewerId, chunk);      // post id -> author id
+            if (servable.isEmpty()) continue;
+            Set<UUID> authorIds = new HashSet<>(servable.values());
+            authorIds.remove(null);
+            Set<UUID> blocked = blockedAmong(viewerId, authorIds);
+            Set<UUID> active = activeAmong(authorIds);
+            servable.forEach((postId, authorId) -> {
+                if (authorId != null && !blocked.contains(authorId) && active.contains(authorId)) out.add(postId);
+            });
+        }
+        return out;
+    }
+
     private static Set<UUID> distinct(Collection<UUID> postIds) {
         Set<UUID> ids = new LinkedHashSet<>();
         if (postIds != null) for (UUID id : postIds) if (id != null) ids.add(id);

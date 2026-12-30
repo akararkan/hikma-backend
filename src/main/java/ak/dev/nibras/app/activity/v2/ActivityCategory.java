@@ -13,7 +13,11 @@ public enum ActivityCategory {
     POSTS("posts", Set.of()),
     LIKES("likes", Set.of("post", "reel")),
     COMMENTS("comments", Set.of()),
-    SEARCHES("searches", Set.of("text", "hashtag"));
+    SEARCHES("searches", Set.of("text", "hashtag")),
+    /** The three manage tabs (docs/activity-manage/). Never reachable through {@code GET /{category}}: see {@link #of}. */
+    MY_POSTS("manage.posts", Set.of("post", "reel", "story")),
+    MY_COMMENTS("manage.comments", Set.of("comment", "reply")),
+    MY_LIKES("manage.likes", Set.of("post", "reel", "comment"));
 
     private final String key;
     private final Set<String> types;
@@ -22,6 +26,9 @@ public enum ActivityCategory {
         this.key = key;
         this.types = types;
     }
+
+    /** True for the three manage tabs, which have their own endpoints. */
+    public boolean isManage() { return this == MY_POSTS || this == MY_COMMENTS || this == MY_LIKES; }
 
     public String key() { return key; }
 
@@ -42,7 +49,7 @@ public enum ActivityCategory {
     public static Optional<ActivityCategory> of(String raw) {
         if (raw == null) return Optional.empty();
         String k = raw.trim().toLowerCase(Locale.ROOT);
-        for (ActivityCategory c : values()) if (c.key.equals(k)) return Optional.of(c);
+        for (ActivityCategory c : values()) if (!c.isManage() && c.key.equals(k)) return Optional.of(c);
         return Optional.empty();
     }
 }

@@ -1,6 +1,11 @@
 package ak.dev.nibras.app.activity.v2;
 
+import ak.dev.nibras.app.common.dto.ApiErrorResponse;
+import ak.dev.nibras.app.common.exception.RateLimitExceededException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -28,5 +33,23 @@ public final class ActivityHttp {
 
     public static String iso(Instant t) {
         return t == null ? null : ISO_MS.format(t.truncatedTo(ChronoUnit.MILLIS));
+    }
+
+    /** {@code 429 RATE_LIMITED} in the app's error shape, plus the {@code Retry-After} the contract asks for. */
+    public static ResponseEntity<ApiErrorResponse> rateLimited(RateLimitExceededException ex, HttpServletRequest request) {
+        Object ra = ex.getDetails().get("retryAfterSeconds");
+        long retryAfter = ra instanceof Number n ? Math.max(1L, n.longValue()) : 60L;
+        ApiErrorResponse body = ApiErrorResponse.builder()
+                .status(HttpStatus.TOO_MANY_REQUESTS.value())
+                .error(HttpStatus.TOO_MANY_REQUESTS.getReasonPhrase())
+                .message(ex.getMessage())
+                .path(request.getRequestURI())
+                .errorCode(ex.getErrorCode())
+                .details(ex.getDetails())
+                .traceId(ak.dev.nibras.app.common.web.RequestIdFilter.current())
+                .build();
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(retryAfter))
+                .body(body);
     }
 }

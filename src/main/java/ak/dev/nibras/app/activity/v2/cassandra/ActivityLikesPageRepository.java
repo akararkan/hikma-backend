@@ -36,6 +36,10 @@ public interface ActivityLikesPageRepository extends CassandraRepository<Reactio
     List<ReactionByUserEntity> tiesAsc(@Param("u") UUID userId, @Param("at") Instant at,
                                        @Param("id") UUID afterId, @Param("n") int limit);
 
+    /** One like row by its full key (manage bulk remove of a like whose post is gone, when the client knows the like time). */
+    @Query("SELECT * FROM reactions_by_user WHERE user_id = :u AND created_at = :at AND post_id = :id")
+    java.util.Optional<ReactionByUserEntity> findRow(@Param("u") UUID userId, @Param("at") Instant at, @Param("id") UUID postId);
+
     /** Newest rows, capped: the hub count, and the orphan scan on remove. */
     @Query("SELECT * FROM reactions_by_user WHERE user_id = :u LIMIT :n")
     List<ReactionByUserEntity> newest(@Param("u") UUID userId, @Param("n") int limit);

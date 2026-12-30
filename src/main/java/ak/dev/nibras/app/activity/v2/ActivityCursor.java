@@ -26,21 +26,32 @@ import java.util.UUID;
  *
  * <p>Layout (51 bytes, base64url without padding): version, category ordinal, sort, time (8), tie id (16),
  * filter hash (8), HMAC-SHA256 truncated to 16 bytes.</p>
+ *
+ * <p>Version 2 (manage lists that merge two tables, docs/activity-manage/): the same body plus one {@code src} byte
+ * (which table the last row came from), 52 bytes. A position with {@code src == 0} is always written as version 1, so
+ * every cursor of the existing lists is byte-for-byte what it was.</p>
  */
 @Slf4j
 @Component
 public class ActivityCursor {
 
     private static final byte VERSION = 1;
+    private static final byte VERSION_SRC = 2;
     private static final int  BODY = 1 + 1 + 1 + 8 + 16 + 8;
+    private static final int  BODY_SRC = BODY + 1;
     private static final int  MAC_LEN = 16;
 
-    /** Where a page stopped: the last row's time and tie-break id. */
-    public record Position(Instant at, UUID tie) {
+    /**
+     * Where a page stopped: the last row's time and tie-break id. {@code src} is the source table of that row in a list
+     * that merges two (0 = the first or only one).
+     */
+    public record Position(Instant at, UUID tie, int src) {
         public Position {
             Objects.requireNonNull(at, "at");
             Objects.requireNonNull(tie, "tie");
+            if (src < 0 || src > 255) throw new IllegalArgumentException("src");
         }
+        public Position(Instant at, UUID tie) { this(at, tie, 0); }
     }
 
     /** Sort values, as stored in the cursor's sort byte. */
@@ -75,15 +86,18 @@ public class ActivityCursor {
     }
 
     public String encode(UUID userId, Filters f, Position p) {
-        ByteBuffer b = ByteBuffer.allocate(BODY + MAC_LEN);
-        b.put(VERSION);
+        boolean withSrc = p.src() != 0;
+        int bodyLen = withSrc ? BODY_SRC : BODY;
+        ByteBuffer b = ByteBuffer.allocate(bodyLen + MAC_LEN);
+        b.put(withSrc ? VERSION_SRC : VERSION);
         b.put((byte) f.category().ordinal());
         b.put((byte) f.sort());
         b.putLong(p.at().toEpochMilli());
         b.putLong(p.tie().getMostSignificantBits());
         b.putLong(p.tie().getLeastSignificantBits());
         b.putLong(filterHash(f));
-        byte[] body = Arrays.copyOf(b.array(), BODY);
+        if (withSrc) b.put((byte) p.src());
+        byte[] body = Arrays.copyOf(b.array(), bodyLen);
         b.put(mac(userId, body));
         return Base64.getUrlEncoder().withoutPadding().encodeToString(b.array());
     }
@@ -97,24 +111,30 @@ public class ActivityCursor {
         } catch (IllegalArgumentException e) {
             throw ActivityErrors.invalidCursor();
         }
-        if (raw.length != BODY + MAC_LEN) throw ActivityErrors.invalidCursor();
-        byte[] body = Arrays.copyOf(raw, BODY);
-        byte[] sig  = Arrays.copyOfRange(raw, BODY, BODY + MAC_LEN);
+        boolean withSrc;
+        if (raw.length == BODY + MAC_LEN) withSrc = false;
+        else if (raw.length == BODY_SRC + MAC_LEN) withSrc = true;
+        else throw ActivityErrors.invalidCursor();
+        int bodyLen = withSrc ? BODY_SRC : BODY;
+        byte[] body = Arrays.copyOf(raw, bodyLen);
+        byte[] sig  = Arrays.copyOfRange(raw, bodyLen, bodyLen + MAC_LEN);
         if (!MessageDigest.isEqual(sig, mac(userId, body))) throw ActivityErrors.invalidCursor();
 
         ByteBuffer b = ByteBuffer.wrap(body);
-        if (b.get() != VERSION) throw ActivityErrors.invalidCursor();
+        if (b.get() != (withSrc ? VERSION_SRC : VERSION)) throw ActivityErrors.invalidCursor();
         if (b.get() != (byte) f.category().ordinal()) throw ActivityErrors.invalidCursor();
         if (b.get() != (byte) f.sort()) throw ActivityErrors.invalidCursor();
         long at = b.getLong();
         UUID tie = new UUID(b.getLong(), b.getLong());
         if (b.getLong() != filterHash(f)) throw ActivityErrors.invalidCursor();
+        int src = withSrc ? (b.get() & 0xFF) : 0;
+        if (withSrc && src == 0) throw ActivityErrors.invalidCursor();     // version 2 always carries a non-zero source
         Instant t = Instant.ofEpochMilli(at);
-        if (f.relevant()) return new Position(t, tie);                    // a score, not a time: no window check
+        if (f.relevant()) return new Position(t, tie, src);               // a score, not a time: no window check
         // A position outside the requested window cannot have come from this list.
         if (f.from() != null && t.isBefore(f.from())) throw ActivityErrors.invalidCursor();
         if (f.to() != null && !t.isBefore(f.to())) throw ActivityErrors.invalidCursor();
-        return new Position(t, tie);
+        return new Position(t, tie, src);
     }
 
     static long filterHash(Filters f) {

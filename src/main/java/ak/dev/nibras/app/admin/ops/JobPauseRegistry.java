@@ -37,6 +37,8 @@ public class JobPauseRegistry {
             "analytics-daily-rollup", "analytics-weekly-cohorts", "analytics-anomaly-scan",
             "trending-rebuild", "trending-digest",
             "notification-cleanup", "account-purge", "conversation-purge", "research-scheduled-publish", "post-purge",
+            // Your activity, manage tabs: the one-off backfill of comments_by_author and comment_reactions_by_user (docs/activity-manage/).
+            "activity-manage-backfill",
             // Automated moderation (docs/moderation/MODERATION_ROADMAP.md §5.6, §12.4).
             // Pausing the SLA sweeper stops held content from being force-resolved —
             // useful while the inference container is being rolled — but it also

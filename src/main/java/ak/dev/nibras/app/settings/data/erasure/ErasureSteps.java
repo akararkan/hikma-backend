@@ -145,6 +145,16 @@ public class ErasureSteps {
         });
     }
 
+    /** Your activity, manage tabs: the author's "my comments" and "comments I liked" index partitions (docs/activity-manage/). */
+    @Bean
+    AccountErasure.Step activityManageEraseStep(ak.dev.nibras.app.activity.v2.cassandra.CommentByAuthorRepository comments,
+                                                ak.dev.nibras.app.activity.v2.cassandra.CommentReactionByUserRepository commentLikes) {
+        return new SimpleStep("activity.manage", AccountErasure.Phase.ERASE, u -> {
+            comments.deletePartition(u);
+            commentLikes.deletePartition(u);
+        });
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────
 
     static List<UUID> postIdsOf(PostByAuthorRepository posts, UUID author) {

@@ -93,6 +93,33 @@ public class CassandraCommentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ak.dev.nibras.app.create.postsettings.PostSettingsService postSettings;
 
+    /**
+     * Your activity (docs/activity-manage/): "my comments" index, written with every comment and reply and removed with every delete.
+     * Optional like {@code postSettings}: absent in unit tests. A failed write never fails the comment; the backfill repairs it.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.activity.v2.cassandra.CommentByAuthorRepository byAuthorRepo;
+
+    private void indexAuthor(UUID authorId, Instant createdAt, UUID commentId, UUID postId, UUID parentId, boolean reply) {
+        if (byAuthorRepo == null || authorId == null) return;
+        try {
+            byAuthorRepo.put(ak.dev.nibras.app.activity.v2.cassandra.CommentByAuthorEntity.builder()
+                    .authorId(authorId).createdAt(createdAt).commentId(commentId)
+                    .postId(postId).parentId(parentId).reply(reply).build());
+        } catch (RuntimeException e) {
+            log.warn("[COMMENT] my-comments index not written ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    private void unindexAuthor(UUID authorId, Instant createdAt, UUID commentId) {
+        if (byAuthorRepo == null || authorId == null || createdAt == null) return;
+        try {
+            byAuthorRepo.deleteRow(authorId, createdAt, commentId);
+        } catch (RuntimeException e) {
+            log.warn("[COMMENT] my-comments index row not removed ({})", e.getClass().getSimpleName());
+        }
+    }
+
     /** Comments turned off by the creator: new comments and replies are refused; existing ones stay readable. */
     private void requireCommentsOn(UUID postId) {
         if (postSettings == null) return;
@@ -145,6 +172,7 @@ public class CassandraCommentService {
                 .moderationStatus(heldMarker(moderation))
                 .limited(limitedFlag(moderation))
                 .build());
+        indexAuthor(authorId, now, commentId, postId, null, false);
 
         // The counter is bumped even while held. It is a thread-size hint the
         // author can already see on their own comment, and leaving it until
@@ -276,6 +304,7 @@ public class CassandraCommentService {
                 .moderationStatus(heldMarker(moderation))
                 .limited(limitedFlag(moderation))
                 .build());
+        indexAuthor(authorId, now, replyId, postId, truParentId, true);
 
         counterService.incrementCommentReplies(truParentId);
         counterService.incrementPostComments(postId);
@@ -419,6 +448,7 @@ public class CassandraCommentService {
             lookupRepo.deleteById(commentId);
             counterService.decrementCommentReplies(meta.getParentId());
             counterService.decrementPostComments(meta.getPostId());
+            unindexAuthor(authorId, meta.getCreatedAt(), commentId);
         } else {
             long replyCount = commentCounterRepo.findByCommentId(commentId)
                     .map(c -> c.getReplyCount() == null ? 0L : c.getReplyCount())
@@ -428,6 +458,7 @@ public class CassandraCommentService {
             replyRepo.deleteAllUnder(commentId);
             counterService.decrementPostComments(meta.getPostId());
             counterService.decrementPostCommentsBy(meta.getPostId(), replyCount);
+            unindexAuthor(authorId, meta.getCreatedAt(), commentId);
         }
 
         broadcast(meta.getPostId(), commentId, meta.getParentId(), authorId, null, null, null,

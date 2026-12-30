@@ -66,6 +66,32 @@ public class CassandraReactionService {
     private final AuthorAffinityService     affinityService;
     /** Feed v2: turns the like into social context + learned topic interest (asynchronous, best-effort). */
     private final FeedSignals               feedSignals;
+    /**
+     * Your activity (docs/activity-manage/): "comments I liked, newest first", written next to every comment like and removed next
+     * to every unlike. Optional like the other late additions (absent in unit tests); a failed write never fails the like and the
+     * backfill repairs it.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ak.dev.nibras.app.activity.v2.cassandra.CommentReactionByUserRepository commentReactionByUserRepo;
+
+    private void indexCommentLike(UUID userId, Instant at, UUID commentId, UUID postId) {
+        if (commentReactionByUserRepo == null || userId == null || at == null) return;
+        try {
+            commentReactionByUserRepo.save(ak.dev.nibras.app.activity.v2.cassandra.CommentReactionByUserEntity.builder()
+                    .userId(userId).createdAt(at).commentId(commentId).postId(postId).build());
+        } catch (RuntimeException e) {
+            log.warn("[REACT] my-comment-likes index not written ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    private void unindexCommentLike(UUID userId, Instant at, UUID commentId) {
+        if (commentReactionByUserRepo == null || userId == null || at == null) return;
+        try {
+            commentReactionByUserRepo.deleteRow(userId, at, commentId);
+        } catch (RuntimeException e) {
+            log.warn("[REACT] my-comment-likes index row not removed ({})", e.getClass().getSimpleName());
+        }
+    }
 
     // ── POSTS ────────────────────────────────────────────────────────────────
 
@@ -109,20 +135,60 @@ public class CassandraReactionService {
      * @return true when THIS call created the like, false when it already existed
      */
     public boolean addPostReaction(UUID postId, UUID userId) {
-        Instant now = Instant.now();
+        return addPostReaction(postId, userId, Instant.now(), true);
+    }
+
+    /**
+     * The one like path. {@code notify} is false only for "Undo unlike" (docs/activity-manage/): the person already liked this once, so
+     * the author is not told again and the affinity score is not raised a second time; everything else (row, by-user history row with
+     * the ORIGINAL time, counter, realtime, feed signal) is exactly a like.
+     */
+    private boolean addPostReaction(UUID postId, UUID userId, Instant at, boolean notify) {
         boolean inserted = cqlOperations.execute(
                 "INSERT INTO reactions_by_post (post_id, user_id, created_at) " +
                         "VALUES (?, ?, ?) IF NOT EXISTS",
-                postId, userId, now);
+                postId, userId, at);
         if (!inserted) return false;   // already liked: the other request owns the side effects
         reactionByUserRepo.save(ReactionByUserEntity.builder()
-                .userId(userId).createdAt(now).postId(postId).build());
+                .userId(userId).createdAt(at).postId(postId).build());
         counterService.incrementPostReactions(postId);
         broadcastPostReaction(postId, userId, PostRealtimeEventType.REACTION_ADDED);
-        notifyPostReaction(postId, userId);
-        affinityService.recordForPost(userId, postId, AuthorAffinityService.WEIGHT_REACTION);
+        if (notify) {
+            notifyPostReaction(postId, userId);
+            affinityService.recordForPost(userId, postId, AuthorAffinityService.WEIGHT_REACTION);
+        }
         feedSignals.liked(userId, postId);
         return true;
+    }
+
+    /**
+     * "Undo" of an unlike (docs/activity-manage/): the like comes back with its original time ({@code likedAt}, never in the future),
+     * with no notification and no affinity weight. @return true when this call created the like.
+     */
+    public boolean restorePostReaction(UUID postId, UUID userId, Instant likedAt) {
+        return addPostReaction(postId, userId, clampLikeTime(likedAt), false);
+    }
+
+    /** "Undo" of a comment unlike: same rules as {@link #restorePostReaction}. @return true when this call created the like. */
+    public boolean restoreCommentReaction(UUID commentId, UUID postId, UUID userId, Instant likedAt) {
+        Instant at = clampLikeTime(likedAt);
+        boolean inserted = cqlOperations.execute(
+                "INSERT INTO comment_reactions_by_comment (comment_id, user_id, created_at) " +
+                        "VALUES (?, ?, ?) IF NOT EXISTS",
+                commentId, userId, at);
+        if (!inserted) return false;
+        indexCommentLike(userId, at, commentId, postId);
+        counterService.incrementCommentReactions(commentId);
+        broadcastCommentReaction(postId, commentId, userId, PostRealtimeEventType.COMMENT_REACTION_ADDED);
+        return true;
+    }
+
+    /** Millisecond precision (Cassandra's), never after now; a missing time means now. */
+    static Instant clampLikeTime(Instant likedAt) {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        if (likedAt == null) return now;
+        Instant t = likedAt.truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        return t.isAfter(now) ? now : t;
     }
 
     public boolean hasUserReacted(UUID postId, UUID userId) {
@@ -137,12 +203,14 @@ public class CassandraReactionService {
 
     /** Idempotent unlike — no-op if the user isn't currently liking this comment. */
     public void removeCommentReaction(UUID commentId, UUID postId, UUID userId) {
-        if (commentReactionRepo.find(commentId, userId).isEmpty()) return;
+        Optional<CommentReactionEntity> prior = commentReactionRepo.find(commentId, userId);
+        if (prior.isEmpty()) return;
         boolean removed = cqlOperations.execute(
                 "DELETE FROM comment_reactions_by_comment " +
                         "WHERE comment_id = ? AND user_id = ? IF EXISTS",
                 commentId, userId);
         if (!removed) return;   // lost the race
+        unindexCommentLike(userId, prior.get().getCreatedAt(), commentId);
         counterService.decrementCommentReactions(commentId);
         broadcastCommentReaction(postId, commentId, userId,
                                  PostRealtimeEventType.COMMENT_REACTION_REMOVED);
@@ -167,6 +235,7 @@ public class CassandraReactionService {
                             "WHERE comment_id = ? AND user_id = ? IF EXISTS",
                     commentId, userId);
             if (!removed) return false;   // lost the race; state already unliked
+            unindexCommentLike(userId, existing.get().getCreatedAt(), commentId);
             counterService.decrementCommentReactions(commentId);
             broadcastCommentReaction(postId, commentId, userId,
                                      PostRealtimeEventType.COMMENT_REACTION_REMOVED);
@@ -179,6 +248,7 @@ public class CassandraReactionService {
                         "VALUES (?, ?, ?) IF NOT EXISTS",
                 commentId, userId, now);
         if (!inserted) return true;       // lost the race; state already liked
+        indexCommentLike(userId, now, commentId, postId);
         counterService.incrementCommentReactions(commentId);
         broadcastCommentReaction(postId, commentId, userId,
                                  PostRealtimeEventType.COMMENT_REACTION_ADDED);

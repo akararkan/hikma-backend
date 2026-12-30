@@ -64,6 +64,7 @@ public class ActivityRemovalService {
             case LIKES -> removeLike(userId, id);
             case COMMENTS -> removeComment(userId, id);
             case SEARCHES -> removeSearch(userId, id);
+            case MY_POSTS, MY_COMMENTS, MY_LIKES -> throw ActivityErrors.notFound();   // the manage tabs have their own endpoints
         };
         if (removed) {
             redisState.markRemoved(userId, c, id.toString());

@@ -72,6 +72,48 @@ public class ActivityRedisState {
         }
     }
 
+    // ── manage tab counts (docs/activity-manage/): posts, comments, likes; 60 s, evicted by every bulk action ──
+
+    static final List<String> MANAGE_KEYS = List.of("posts", "comments", "likes");
+
+    static String manageSummaryKey(UUID userId) { return "activity:v2:manage:summary:" + userId; }
+
+    public Optional<Map<String, Long>> cachedManageCounts(UUID userId) {
+        try {
+            String v = redis.opsForValue().get(manageSummaryKey(userId));
+            if (v == null) return Optional.empty();
+            String[] parts = v.split(",");
+            if (parts.length != MANAGE_KEYS.size()) return Optional.empty();
+            Map<String, Long> out = new LinkedHashMap<>();
+            for (int i = 0; i < parts.length; i++) out.put(MANAGE_KEYS.get(i), Long.parseLong(parts[i]));
+            return Optional.of(out);
+        } catch (Exception e) {
+            log.debug("[ACTIVITY] manage summary cache read skipped: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    public void cacheManageCounts(UUID userId, Map<String, Long> counts) {
+        StringBuilder sb = new StringBuilder();
+        for (String k : MANAGE_KEYS) {
+            if (!sb.isEmpty()) sb.append(',');
+            sb.append(counts.getOrDefault(k, 0L));
+        }
+        try {
+            redis.opsForValue().set(manageSummaryKey(userId), sb.toString(), SUMMARY_TTL);
+        } catch (Exception e) {
+            log.debug("[ACTIVITY] manage summary cache write skipped: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    public void evictManageCounts(UUID userId) {
+        try {
+            redis.delete(manageSummaryKey(userId));
+        } catch (Exception e) {
+            log.debug("[ACTIVITY] manage summary cache evict skipped: {}", e.getClass().getSimpleName());
+        }
+    }
+
     // ── removed markers ──────────────────────────────────────────────────────
 
     static String removedKey(UUID userId, ActivityCategory c, String id) {
