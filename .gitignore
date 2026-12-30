@@ -64,3 +64,5 @@ files_list_src_clean.txt
 scripts/seed_data/media/
 scripts/seed_data/.seed_state.json
 scripts/seed_data/.seed_multilingual_state.json
+__pycache__/
+.pytest_cache/
