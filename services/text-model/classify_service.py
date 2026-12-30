@@ -22,10 +22,10 @@ MAX_ITEMS = 10             # a text of 6000 code points is at most 10 pieces (te
 MAX_ITEM_CHARS = 1200      # code points; the API cuts at 1000 (CHUNK_CHARS), this leaves a little room
 MAX_GUARD_CHARS = 6000     # MAX_TEXT_CHARS
 NEUTRAL_MAX = 0.5          # a harmless sentence must score below this, or the label order is probably wrong
-NEUTRAL_CHECKS = (         # three harmless greetings: English, Arabic, Sorani ("Good morning, how are you today?")
+NEUTRAL_CHECKS = (         # three harmless sentences: English, Arabic, Sorani ("Thank you for your help, I am very happy"). The earlier Sorani greeting scored 0.57 with this model (a calibration weakness, see the README), so it cannot serve as a label-order probe
     "Good morning, how are you today?",
     "\u0635\u0628\u0627\u062D \u0627\u0644\u062E\u064A\u0631\u060C \u0643\u064A\u0641 \u062D\u0627\u0644\u0643 \u0627\u0644\u064A\u0648\u0645\u061F",
-    "\u0628\u06D5\u06CC\u0627\u0646\u06CC \u0628\u0627\u0634\u060C \u0686\u06C6\u0646\u06CC \u0626\u06D5\u0645\u0695\u06C6\u061F",
+    "\u0633\u0648\u067E\u0627\u0633 \u0628\u06C6 \u0647\u0627\u0648\u06A9\u0627\u0631\u06CC\u06CC\u06D5\u06A9\u06D5\u062A\u060C \u0632\u06C6\u0631 \u062F\u06B5\u062E\u06C6\u0634\u0645",
 )
 
 
