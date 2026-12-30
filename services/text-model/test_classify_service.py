@@ -395,3 +395,70 @@ def test_readyz_tells_a_wrong_key_from_no_key():
         assert c.get("/readyz", headers={"X-Internal-Key": ""}).status_code == 401
     with client(fake_scorer(default=0.99)) as c:                                            # not ready stays 503 for the right key
         assert c.get("/readyz", headers=H).status_code == 503
+
+
+# ───────────── a fine-tuned model in a local folder (digest pin) ─────────────
+import hashlib
+
+
+def local_dir(tmp_path, data=b"placeholder weights, not a real model"):
+    d = tmp_path / "model-v1"
+    d.mkdir()
+    (d / "model.safetensors").write_bytes(data)
+    return d
+
+
+def test_is_local_model_only_for_absolute_paths():
+    assert cs.is_local_model("/models/model-v1") and cs.is_local_model("/")
+    for hub in ("textdetox/xlmr-large-toxicity-classifier-v2", "m/x", "model-v1", "./model-v1", "../x", ""):
+        assert not cs.is_local_model(hub)
+
+
+def test_local_model_pin_is_the_first_40_hex_of_the_sha256(tmp_path):
+    d = local_dir(tmp_path)
+    expect = hashlib.sha256(b"placeholder weights, not a real model").hexdigest()[:40]
+    assert cs.local_model_pin(str(d)) == expect and len(expect) == 40
+    settings(model_id=str(d), model_revision=expect).check()       # a pin of this shape passes the same settings check as a commit hash
+
+
+def test_local_model_pin_reads_big_files_in_pieces(tmp_path):
+    data = b"x" * ((1 << 20) * 2 + 17)
+    d = local_dir(tmp_path, data)
+    assert cs.local_model_pin(str(d)) == hashlib.sha256(data).hexdigest()[:40]
+
+
+def test_verify_local_model_accepts_the_right_digest_and_refuses_everything_else(tmp_path):
+    d = local_dir(tmp_path)
+    pin = cs.local_model_pin(str(d))
+    cs.verify_local_model(str(d), pin)
+    with pytest.raises(RuntimeError, match="does not match"):
+        cs.verify_local_model(str(d), "0" * 40)
+    with pytest.raises(RuntimeError, match="does not match"):
+        cs.verify_local_model(str(d), pin[:-1] + ("0" if pin[-1] != "0" else "1"))
+    (d / "model.safetensors").write_bytes(b"tampered")
+    with pytest.raises(RuntimeError, match="does not match"):
+        cs.verify_local_model(str(d), pin)
+    with pytest.raises(RuntimeError, match="not a folder"):
+        cs.verify_local_model(str(tmp_path / "missing"), pin)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(RuntimeError, match="no model.safetensors"):
+        cs.verify_local_model(str(empty), pin)
+
+
+def test_load_scorer_checks_the_digest_before_it_loads_anything(tmp_path):
+    d = local_dir(tmp_path)
+    st = settings(model_id=str(d), model_revision="0" * 40)
+    with pytest.raises(RuntimeError, match="does not match"):      # raised before torch or transformers are imported (this test needs neither)
+        cs.load_scorer(st)
+
+
+def test_the_answer_names_a_local_model_without_its_path(tmp_path):
+    d = local_dir(tmp_path)
+    st = settings(model_id=str(d), model_revision=cs.local_model_pin(str(d)))
+    assert st.model_label == "local:model-v1" and str(tmp_path) not in st.model_label
+    assert settings().model_label == "m/x"                         # a hub id is sent back unchanged
+    with client(st=st) as c:
+        r = c.post("/v1/classify", json={"texts": ["hello"]}, headers=H)
+    assert r.status_code == 200 and r.json()["model"] == "local:model-v1" and r.json()["revision"] == st.model_revision
+    assert str(tmp_path) not in r.text

@@ -5,6 +5,7 @@ Run (after Phase 3 has measured it):  uvicorn classify_service:app --host 0.0.0.
 The two functions that load real models (load_scorer, load_guard) were NOT run where this file was written (no network to the model hub). Everything else is covered by test_classify_service.py with stand-in models."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import re
@@ -70,6 +71,11 @@ class Settings:
         s.check()
         return s
 
+    @property
+    def model_label(self) -> str:
+        """The name sent back to the API: the hub id, or for a local directory only its last folder name (never the path)."""
+        return "local:" + os.path.basename(self.model_id.rstrip("/")) if is_local_model(self.model_id) else self.model_id
+
     def check(self) -> None:
         if len(self.internal_key) < 32:
             raise ValueError("INTERNAL_KEY must be at least 32 characters")
@@ -109,12 +115,46 @@ def parse_guard_output(raw: object) -> Optional[dict]:
     return {"verdict": verdict, "categories": mapped, "ignored": ignored}
 
 
-# ───────────── real models (NOT run where this was written) ─────────────
+# ───────────── a fine-tuned model kept in a local folder ─────────────
+LOCAL_WEIGHTS = "model.safetensors"
+
+
+def is_local_model(model_id: str) -> bool:
+    """MODEL_ID is a local folder only when it is an ABSOLUTE path. A hub id ("owner/name") is never read from the disk by accident."""
+    return os.path.isabs(model_id)
+
+
+def local_model_pin(model_dir: str) -> str:
+    """The pin of a local model: the first 40 hex characters of the SHA-256 of model.safetensors (the same length as a hub commit hash)."""
+    h = hashlib.sha256()
+    with open(os.path.join(model_dir, LOCAL_WEIGHTS), "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:40]
+
+
+def verify_local_model(model_dir: str, revision: str) -> None:
+    """Refuses (RuntimeError) a folder that is missing, has no model.safetensors, or whose weights do not match MODEL_REVISION."""
+    if not os.path.isdir(model_dir):
+        raise RuntimeError("MODEL_ID is a local path but not a folder")
+    if not os.path.isfile(os.path.join(model_dir, LOCAL_WEIGHTS)):
+        raise RuntimeError("the model folder has no model.safetensors")
+    if not hmac.compare_digest(local_model_pin(model_dir), revision):
+        raise RuntimeError("model.safetensors does not match MODEL_REVISION: refusing to load")
+
+
+# ───────────── real models (the hub path was run once on 2026-12-30; the local path is covered by tests of everything but the weights) ─────────────
 def load_scorer(s: Settings, max_tokens: int = 512) -> Scorer:
+    if is_local_model(s.model_id):
+        verify_local_model(s.model_id, s.model_revision)      # the digest is checked BEFORE anything is loaded
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(s.model_id, revision=s.model_revision)
-    model = AutoModelForSequenceClassification.from_pretrained(s.model_id, revision=s.model_revision).eval()
+    if is_local_model(s.model_id):                            # offline, safetensors only (no pickle), no revision argument
+        tok = AutoTokenizer.from_pretrained(s.model_id, local_files_only=True)
+        model = AutoModelForSequenceClassification.from_pretrained(s.model_id, local_files_only=True, use_safetensors=True).eval()
+    else:
+        tok = AutoTokenizer.from_pretrained(s.model_id, revision=s.model_revision)
+        model = AutoModelForSequenceClassification.from_pretrained(s.model_id, revision=s.model_revision).eval()
     if model.config.num_labels != 2:
         raise RuntimeError("expected a two-label model")
 
@@ -262,7 +302,7 @@ def create_app(scorer: Scorer, guard: Optional[GuardRunner], settings: Settings)
         if len(res) != len(body.texts):
             return refuse(503, "scorer_failed")
         results = [None if r is None else {"score": round(r.score, 6), "tokens": r.tokens, "truncated": r.truncated} for r in res]
-        return {"model": settings.model_id, "revision": settings.model_revision, "results": results}
+        return {"model": settings.model_label, "revision": settings.model_revision, "results": results}
 
     @app.post("/v1/guard")
     def check_guard(body: GuardIn, x_internal_key: Optional[str] = Header(default=None)):
