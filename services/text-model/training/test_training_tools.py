@@ -256,3 +256,229 @@ def test_compute_pin_script_prints_the_service_pin(tmp_path):
     assert out.returncode == 0 and out.stdout.strip() == local_model_pin(str(d)) and len(out.stdout.strip()) == 40
     bad = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "compute_pin.py"), "relative/path"], capture_output=True, text=True)
     assert bad.returncode != 0
+
+
+# ───────────── round 2: translit, build_dataset2, make_eval_sets, build_lexicon2, report2, train2 ─────────────
+import random  # noqa: E402
+
+import build_dataset2 as bd2  # noqa: E402
+import build_lexicon2 as bl2  # noqa: E402
+import make_eval_sets as mes  # noqa: E402
+import report2 as rp2  # noqa: E402
+import translit as tl  # noqa: E402
+
+
+def test_translit_scripts_and_variants():
+    assert tl.script_of("hello") == "latn" and tl.script_of("\u0633\u0644\u0627\u0645") == "arab" and tl.script_of("hello \u0633\u0644\u0627\u0645") == "mixed" and tl.script_of("123") == "other"
+    latin = tl.ckb_to_latin("\u0633\u06B5\u0627\u0648 \u0628\u0627\u0634", random.Random(1))
+    assert tl.script_of(latin) == "latn"
+    arabizi = tl.ar_to_arabizi("\u0634\u0643\u0631\u0627 \u0639\u0644\u0649 \u0627\u0644\u062C\u0645\u064A\u0644", random.Random(2))
+    assert tl.script_of(arabizi) == "latn" and any(c.isdigit() for c in arabizi)
+    assert tl.ascii_fold("\u00EA\u00EE\u00FB\u015F\u00E7") == "eiusc"
+    v = tl.kurdish_arabic_variants("\u06D5\u06CE\u06C6\u0695\u06B5 \u06CC\u06A9", random.Random(3))
+    assert isinstance(v, str) and len(v) >= 5
+    assert tl.ckb_to_latin("", random.Random(1)) == ""
+
+
+SRC2 = """@slot name
+Anna | Omar | Sara | John | Layla | Daniel | Mariam | Peter | Yusuf | Emma | Karim | Julia
+@slot place
+Paris | Rome | Oslo | Lima
+@slot t2_name
+Zed | Qux | Wim | Yan | Vik | Uli | Tor | Sol
+@slot t2_place
+Bergen | Cadiz | Dover | Ghent
+@slot t2_bad
+alphaterm | gammaterm
+@terms train n
+alphaterm, betaterm, gammaterm, gammaword, deltaword, epsilonword, zetaword, etaword, thetaword
+@terms val n
+iotaword, kappaword
+@terms test2 n
+alphaterm, omegaword, sigmaword, tauword
+@toxic
+train|n|Hello {T} train{name}
+train|n|Again {T} and {T2} in {place}
+val|n|Val {T} {name}
+test2|n|Held {T} at {t2_place} with {t2_name}
+test2|n|Bad {T} {name}
+@harmless
+train|plain|Hello {name} in {place} trainframe
+train|plain|See {name} at {place} trainframe two
+val|plain|Valframe {name}
+test2|plain|Heldframe {t2_name} in {t2_place}
+test2|plain|Badframe {name}
+test2|plain|Badslot {t2_bad}
+hardneg2|plain|Hardframe {t2_name} {t2_place}
+@sentences
+train|plain|A fixed training sentence.
+test2|plain|A fixed held-out sentence.
+@tsentences
+train|insult|A toxic hand sentence for training.
+test2|insult|A toxic hand sentence for testing.
+@wrap
+train|pre|Okay
+train|post|thanks
+"""
+
+
+def make_r1(d):
+    d.mkdir()
+    for name in ("test", "hardneg", "val"):
+        with open(d / f"{name}.jsonl", "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": name + "0", "text": f"round one {name} sentence", "label": 0, "lang": "en", "kind": "plain"}) + "\n")
+    with open(d / "train.base.jsonl", "w", encoding="utf-8") as f:
+        f.write(json.dumps({"id": "t0", "text": "round one train sentence", "label": 0, "lang": "tr", "kind": "plain", "base_logits": [1.0, -1.0]}) + "\n")
+        f.write(json.dumps({"id": "t1", "text": "round one test sentence", "label": 0, "lang": "tr", "kind": "plain", "base_logits": [1.0, -1.0]}) + "\n")     # equals a frozen text: must be dropped
+
+
+def run_build2(tmp_path, monkeypatch, scale=0.02, seed=5):
+    src = tmp_path / "src2"
+    src.mkdir(exist_ok=True)
+    (src / "en.txt").write_text(SRC2, encoding="utf-8")
+    terms1 = tmp_path / "terms1.jsonl"
+    terms1.write_text(json.dumps({"term": "iotaword", "lang": "en", "type": "n", "split": "train", "words": 1}) + "\n" + json.dumps({"term": "r1testword", "lang": "en", "type": "n", "split": "test", "words": 1}) + "\n", encoding="utf-8")
+    r1 = tmp_path / "r1"
+    if not r1.exists():
+        make_r1(r1)
+    out = tmp_path / f"out{seed}"
+    monkeypatch.setattr(sys, "argv", ["build_dataset2", "--src", str(src), "--out", str(out), "--terms1", str(terms1), "--r1", str(r1), "--langs", "en", "--scale", str(scale), "--seed", str(seed)])
+    assert bd2.main() == 0
+    return out
+
+
+def test_build_dataset2_keeps_heldout_terms_slots_and_frames_apart(tmp_path, monkeypatch, capsys):
+    out = run_build2(tmp_path, monkeypatch)
+    log = capsys.readouterr().out
+    assert "alphaterm" not in log and "betaterm" not in log                      # counts only
+    rows = {sp: [json.loads(x) for x in open(out / f"{sp}.jsonl", encoding="utf-8")] for sp in ("train", "val", "test2", "hardneg2")}
+    assert all(rows[sp] for sp in rows)
+    texts = {sp: {r["text"] for r in rows[sp]} for sp in rows}
+    for a_, b_ in (("train", "test2"), ("train", "hardneg2"), ("train", "val"), ("test2", "hardneg2")):
+        assert not (texts[a_] & texts[b_])                                       # no identical text across splits
+    assert "round one test sentence" not in texts["train"] and "round one train sentence" in texts["train"]     # round-1 rows kept, frozen texts dropped
+    # the test2 term that is also a training term was removed: it appears only in the training split
+    assert not any("alphaterm" in t.lower() or "gammaterm" in t.lower() for t in texts["test2"] if "Held" in t)
+    assert any("omegaword" in t or "sigmaword" in t or "tauword" in t for t in texts["test2"])
+    assert not any("Bad" in t for t in texts["test2"])                           # frames with a non-held-out slot were dropped
+    assert not any("Badslot" in t for t in texts["test2"]) and not any("trainframe" in t for t in list(texts["test2"]) + list(texts["hardneg2"]))
+    assert all(r["label"] == 0 for r in rows["hardneg2"])
+    for r in rows["test2"]:
+        assert r["script"] in ("latn", "mixed", "arab", "other") and r["lang"] == "en"
+    assert (out / "train.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_build_dataset2_is_reproducible_and_seeded(tmp_path, monkeypatch):
+    a1 = (run_build2(tmp_path, monkeypatch, seed=5) / "test2.jsonl").read_text(encoding="utf-8")
+    a2 = (run_build2(tmp_path, monkeypatch, seed=5) / "test2.jsonl").read_text(encoding="utf-8")
+    a3 = (run_build2(tmp_path, monkeypatch, seed=6) / "test2.jsonl").read_text(encoding="utf-8")
+    assert a1 == a2 and a1 != a3
+
+
+def test_make_eval_sets_writes_greetings_and_prunes_near_copies(tmp_path, monkeypatch, capsys):
+    src, data = tmp_path / "src", tmp_path / "data"
+    src.mkdir()
+    data.mkdir()
+    for lg in mes.LANGS:
+        (src / f"greetings_{lg}.txt").write_text(("hello there my friend how are you today\nthank you very much indeed\n" if lg == "en" else f"{lg} sentence one\n{lg} sentence two\n"), encoding="utf-8")
+    with open(data / "train.jsonl", "w", encoding="utf-8") as f:
+        for t in ("hello there my friend how are you today", "hello there my friend how are you today!", "something entirely different about trains", "thank you very much indeed"):
+            f.write(json.dumps({"text": t, "label": 0, "lang": "en"}) + "\n")
+    monkeypatch.setattr(sys, "argv", ["make_eval_sets", "--src", str(src), "--data", str(data)])
+    assert mes.main() == 0
+    g = [json.loads(x) for x in open(data / "greetings.jsonl", encoding="utf-8")]
+    assert {r["lang"] for r in g} == set(mes.LANGS) and all(r["label"] == 0 and r["kind"] == "greeting" for r in g)
+    kept = [json.loads(x)["text"] for x in open(data / "train.jsonl", encoding="utf-8")]
+    assert kept == ["something entirely different about trains"]                 # the exact copy and the near copies are gone
+    assert "hello" not in capsys.readouterr().out
+
+
+def test_build_lexicon2_keeps_round_one_and_adds_forms_without_duplicates(tmp_path, monkeypatch, capsys):
+    src = tmp_path / "src"
+    src.mkdir()
+    for lg in ("ckb", "kmr", "ar", "en"):
+        (src / f"{lg}.txt").write_text("@terms train n\nalphaword, betaword\n@terms test2 x\ngammaword\n", encoding="utf-8")
+    r1 = tmp_path / "r1.csv"
+    r1.write_text("term,lang,category,severity,match\nalphaword,en,harassment,1,word\n", encoding="utf-8")
+    out = tmp_path / "lex2.csv"
+    monkeypatch.setattr(sys, "argv", ["build_lexicon2", "--src", str(src), "--r1", str(r1), "--out", str(out)])
+    assert bl2.main() == 0
+    rows = list(csv.DictReader(open(out, encoding="utf-8")))
+    keys = [(r["match"], r["lang"], lm.skeleton(r["term"]).text) for r in rows]
+    assert len(keys) == len(set(keys))                                             # no skeleton twice
+    assert sum(1 for r in rows if r["term"] == "alphaword" and r["lang"] == "en") == 1
+    assert any(r["term"] == "betaword" and r["lang"] == "kmr" for r in rows) and any(r["term"] == "gammaword" and r["category"] == "profanity" for r in rows)
+    assert all(r["match"] in ("word", "phrase") for r in rows)
+    assert "alphaword" not in capsys.readouterr().out
+    lm.prepare_lexicon([lm.LexEntry(r["term"], r["lang"], r["category"], int(r["severity"]), r["match"]) for r in rows])
+
+
+def _scores(zs_by_set):
+    return {k: v for k, v in zs_by_set.items()}
+
+
+def test_report2_applies_the_adoption_rule_and_lists_failed_checks(tmp_path):
+    def rows(pairs, lang):
+        return [{"id": str(i), "lang": lang, "kind": "plain", "script": "arab", "label": lab, "variant": "base", "z": z} for i, (lab, z) in enumerate(pairs)]
+
+    def model(tox_z, neg_z):
+        d = {}
+        for name in ("r1_test", "test2"):
+            d[name] = sum((rows([(1, tox_z)] * 10 + [(0, neg_z)] * 10, lg) for lg in rp2.LANGS5 if not (name == "test2" and lg == "tr")), [])
+        for name in ("r1_hardneg", "hardneg2"):
+            d[name] = sum((rows([(0, neg_z)] * 20, lg) for lg in rp2.LANGS5 if not (name == "hardneg2" and lg == "tr")), [])
+        d["greetings"] = sum((rows([(0, neg_z)] * 20, lg) for lg in rp2.LANGS4), [])
+        d["probes"] = [neg_z] * 6
+        d["neutral"] = [neg_z] * 3
+        return d
+
+    good = model(5.0, -5.0)
+    weak = model(-1.0, -5.0)                                  # misses all toxic rows
+    for n, d in (("b", weak), ("v1", weak), ("v2", good)):
+        json.dump(d, open(tmp_path / f"{n}.json", "w"))
+    out, dec = tmp_path / "r.md", tmp_path / "d.json"
+    sys.argv = ["report2", "--base", str(tmp_path / "b.json"), "--v1", str(tmp_path / "v1.json"), "--v2", str(tmp_path / "v2.json"), "--out", str(out), "--decision", str(dec)]
+    assert rp2.main() == 0
+    assert json.load(open(dec))["adopted"] is True
+    # v2 equal to the base: strict improvement fails; a greeting scored high fails check C; probes at 0.99 fail check D
+    bad = model(5.0, -5.0)
+    bad["greetings"][0]["z"] = 6.0
+    bad["probes"][0] = 6.0
+    json.dump(bad, open(tmp_path / "v2.json", "w"))
+    assert rp2.main() == 0
+    d = json.load(open(dec))
+    assert d["adopted"] is False and any(f.startswith("C:") for f in d["failed_checks"]) and any(f.startswith("D:") for f in d["failed_checks"])
+    json.dump(good, open(tmp_path / "b.json", "w"))
+    assert rp2.main() == 0 and any(f.startswith("A:") for f in json.load(open(dec))["failed_checks"])
+    text = out.read_text()
+    assert "Adoption decision" in text
+
+
+def test_train2_helpers():
+    import train2
+    m = train2.parse_map("ckb=1.5,kmr=2", 1.0)
+    assert m["ckb"] == 1.5 and m["kmr"] == 2.0 and m["en"] == 1.0
+    rows = [{"lang": "en", "label": 1}, {"lang": "en", "label": 0}, {"lang": "en", "label": 0}]
+    res = train2.metrics(rows, [0.95, 0.1, 0.93])
+    assert res["en"]["r"] == 1.0 and res["en"]["fpr"] == 0.5 and res["en"]["fpr92"] == 0.5 and "ckb" not in res
+
+
+def test_calibrate_fits_a_temperature_and_follows_the_decision_rule():
+    import calibrate as cal
+    over = [{"label": 1, "z": 6.0}] * 80 + [{"label": 1, "z": -3.0}] * 10 + [{"label": 0, "z": -6.0}] * 80 + [{"label": 0, "z": 3.0}] * 10     # over-confident: wrong rows are far from 0
+    T = cal.fit_temperature(over)
+    assert T > 1.0
+    d = cal.decide(over)
+    assert d["T_nll"] == T and "before" in d and d["after"]["recall50"] == d["before"]["recall50"]       # recall at 0.5 never changes
+    sure = [{"label": 1, "z": 6.0}] * 50 + [{"label": 0, "z": -6.0}] * 50
+    assert cal.decide(sure)["apply"] is False                                                               # nothing to fix: no change
+
+
+def test_evaluate2_accepts_a_delta_option_and_train2_assembles_after_saving():
+    """evaluate2 --delta scores base + saved trained weights; train2 removes the delta file only after the full folder was written."""
+    import inspect
+    import evaluate2
+    import train2
+    assert "--delta" in inspect.getsource(evaluate2)
+    src = inspect.getsource(train2)
+    assert src.index("save_pretrained(a.out + \"/best\"") < src.index("os.remove(delta_path)")
